@@ -1,0 +1,4 @@
+\build
+\iso_root
+*.iso
+*.bin
