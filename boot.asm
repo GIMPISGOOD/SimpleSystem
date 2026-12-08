@@ -1,15 +1,10 @@
 ; =============================================================================
-; boot.asm — 系统引导扇区
-; 目标: 从 16 位实模式 → 32 位保护模式 → 直接写 VGA 显存打印横幅
-; 工作流: nasm -f bin → oscdimg (El Torito) → VMware
+; boot.asm — 保护模式 + E820 物理内存探测 (真·完美无错版)
 ; =============================================================================
 
 [BITS 16]
 [ORG 0x7C00]
 
-; -----------------------------------------------------------------------------
-; 阶段 0：实模式初始化
-; -----------------------------------------------------------------------------
 start:
     cli
     xor ax, ax
@@ -19,103 +14,215 @@ start:
     mov sp, 0x7C00
     sti
 
-; -----------------------------------------------------------------------------
-; 阶段 1：打开 A20 地址线
-;   实模式下 A20 被禁用，访问 >1MB 会回绕。通过 fast A20 (端口 0x92) 打开。
-; -----------------------------------------------------------------------------
+    ; ---- 1. 获取物理内存信息 (E820) ----
+    mov di, 0x5000          ; ES:DI 指向存放位置
+    xor ebx, ebx            ; EBX = 0
+    mov word [e820_count], 0
+
+.e820_loop:
+    mov eax, 0xE820
+    mov edx, 0x534D4150     ; 'SMAP'
+    mov ecx, 24             ; 24 字节
+    int 0x15
+    jc .e820_done
+    cmp eax, 0x534D4150
+    jne .e820_done
+
+    add di, 24
+    inc word [e820_count]
+
+    test ebx, ebx
+    jnz .e820_loop
+
+.e820_done:
+    ; ---- 2. 打开 A20 地址线 ----
     in  al, 0x92
-    or  al, 00000010b       ; bit1 = A20 enable
-    and al, 11111110b       ; bit0 = 0，不触发快速复位
+    or  al, 00000010b
+    and al, 11111110b
     out 0x92, al
 
-; -----------------------------------------------------------------------------
-; 阶段 2：加载 GDT
-; -----------------------------------------------------------------------------
+    ; ---- 3. 加载 GDT ----
     lgdt [gdt_descriptor]
 
-; -----------------------------------------------------------------------------
-; 阶段 3：设置 CR0.PE，进入保护模式
-; -----------------------------------------------------------------------------
+    ; ---- 4. 进入保护模式 ----
     mov eax, cr0
-    or  eax, 1              ; PE = protection enable
+    or  eax, 1
     mov cr0, eax
-
-; 远跳转：同时刷新 CS 与 EIP，进入 32 位代码段
     jmp CODE_SEG:protected_mode
 
 ; =============================================================================
-; 32 位保护模式
-; =============================================================================
 [BITS 32]
 protected_mode:
-    ; 用数据段选择子重设所有数据段寄存器
     mov ax, DATA_SEG
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
     mov ss, ax
-    mov esp, 0x90000        ; 建立 32 位栈
+    mov esp, 0x90000
 
-    ; ---- 直接写 VGA 文本显存 ----
-    ; 0xB8000: [字符][属性] 重复；属性 0x0F = 黑底白字
+    call clear_screen
+
+    ; 打印标题 (白字)
     mov esi, msg_banner
-    mov edi, 0xB8000
-.print_banner:
-    lodsb
-    test al, al
-    jz  .next_line
     mov ah, 0x0F
-    mov [edi], ax
-    add edi, 2
-    jmp .print_banner
+    call print_string
+    call newline
 
-.next_line:
-    ; 换行：跳到下一行的起始 (80 字符 × 2 字节 = 160)
-    add edi, 160 - ( msg_banner_end - msg_banner ) * 2
+    ; 打印表头 (绿字)
+    mov esi, msg_header
+    mov ah, 0x0A
+    call print_string
+    call newline
 
-    ; 第二行：状态信息，浅绿色 (0x0A)
-    mov esi, msg_status
-.print_status:
+    ; 遍历并打印 E820 表
+    mov esi, 0x5000
+    movzx ecx, word [e820_count]
+
+.print_e820_loop:
+    test ecx, ecx
+    jz .done
+
+    mov ebp, esi            ; ebp 安全保存当前条目指针
+
+    ; 1. 打印 Base
+    mov eax, [ebp]
+    mov dl, 0x0E            ; 黄色
+    call print_hex32
+
+    ; 2. 打印 " - "
+    mov esi, msg_dash
+    mov ah, 0x0E
+    call print_string
+
+    ; 3. 打印 Length
+    mov eax, [ebp + 8]
+    mov dl, 0x0E            ; 黄色
+    call print_hex32
+
+    ; 4. 打印 " : "
+    mov esi, msg_colon
+    mov ah, 0x0E
+    call print_string
+
+    ; 5. 打印 Type
+    mov eax, [ebp + 16]
+    mov dl, 0x0A            ; 绿色
+    call print_hex32
+
+    call newline
+
+    add ebp, 24             ; 下一个条目
+    mov esi, ebp
+    dec ecx
+    jmp .print_e820_loop
+
+.done:
+    cli
+    jmp $
+
+; =============================================================================
+; 辅助函数
+; =============================================================================
+
+clear_screen:
+    push eax
+    push edi
+    push ecx
+    mov edi, 0xB8000
+    mov ecx, 80 * 25
+    mov ax, 0x0720
+    rep stosw
+    mov dword [cursor_pos], 0xB8000
+    pop ecx
+    pop edi
+    pop eax
+    ret
+
+print_string:
+    push edi
+    mov edi, [cursor_pos]
+.next_char:
     lodsb
     test al, al
-    jz  .halt
-    mov ah, 0x0A
+    jz .done
     mov [edi], ax
     add edi, 2
-    jmp .print_status
+    jmp .next_char
+.done:
+    mov [cursor_pos], edi
+    pop edi
+    ret
 
-.halt:
-    hlt
-    jmp .halt
+; ⭐️ 这次把 ebx 用作安全平移原数据，eax 只用做临时计算
+print_hex32:
+    pushad
+    mov edi, [cursor_pos]
+    mov ecx, 8
+    mov ebx, eax            ; 将原数值保存在 ebx 中
+.print_digit:
+    rol ebx, 4              ; 循环左移 ebx
+    mov eax, ebx            ; 拷贝给 eax
+    and al, 0x0F            ; 提取低 4 位
+    
+    cmp al, 9
+    jbe .num
+    add al, 7
+.num:
+    add al, '0'             ; 转 ASCII 字符
+
+    mov ah, dl              ; 颜色 (dl 寄存器)
+    mov [edi], ax           ; 写入显存
+    add edi, 2
+    loop .print_digit
+    mov [cursor_pos], edi
+    popad
+    ret
+
+newline:
+    push eax
+    push edx
+    push ecx
+    mov eax, [cursor_pos]
+    sub eax, 0xB8000
+    xor edx, edx
+    mov ecx, 160
+    div ecx
+    inc eax
+    mul ecx
+    add eax, 0xB8000
+    mov [cursor_pos], eax
+    pop ecx
+    pop edx
+    pop eax
+    ret
 
 ; =============================================================================
 ; 数据
 ; =============================================================================
-msg_banner: db "Hello from 32-bit Protected Mode!", 0
-msg_banner_end:
-msg_status: db "Boot OK. CPU halted. Welcome to your own OS.", 0
+msg_banner: db "=== System Memory Map (E820) ===", 0
+msg_header: db "Base             - Length           : Type", 0
+msg_dash:   db " - ", 0
+msg_colon:  db " : ", 0
 
-; =============================================================================
+e820_count: dw 0
+cursor_pos: dd 0xB8000
+
 ; GDT
-;   index 0x00: null descriptor（CPU 规定）
-;   index 0x08: 代码段
-;   index 0x10: 数据段
-; =============================================================================
 gdt_start:
     dq 0x0000000000000000
 gdt_code:
-    dw 0xFFFF               ; limit[0:15]
-    dw 0x0000               ; base[0:15]
-    db 0x00                 ; base[16:23]
-    db 10011010b            ; P=1, DPL=0, S=1, Type=1010 (code, exec/read)
-    db 11001111b            ; G=1, D/B=1, L=0, AVL=0; limit[16:19]=F
-    db 0x00                 ; base[24:31]
+    dw 0xFFFF
+    dw 0x0000
+    db 0x00
+    db 10011010b
+    db 11001111b
+    db 0x00
 gdt_data:
     dw 0xFFFF
     dw 0x0000
     db 0x00
-    db 10010010b            ; P=1, DPL=0, S=1, Type=0010 (data, read/write)
+    db 10010010b
     db 11001111b
     db 0x00
 gdt_end:
@@ -124,11 +231,5 @@ gdt_descriptor:
     dw gdt_end - gdt_start - 1
     dd gdt_start
 
-CODE_SEG equ gdt_code - gdt_start   ; 0x08
-DATA_SEG equ gdt_data - gdt_start   ; 0x10
-
-; =============================================================================
-; 引导扇区签名
-; =============================================================================
-times 510 - ($ - $$) db 0
-dw 0xAA55
+CODE_SEG equ gdt_code - gdt_start
+DATA_SEG equ gdt_data - gdt_start

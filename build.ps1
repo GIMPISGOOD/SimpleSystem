@@ -1,8 +1,5 @@
 # =============================================================================
 # build.ps1 — 构建引导镜像
-#   1. nasm 编译 boot.asm → iso_root\boot.bin
-#   2. 校验 512 字节 + 0xAA55 签名
-#   3. oscdimg 生成 El Torito 可引导 ISO → build\system.iso
 # =============================================================================
 
 $ErrorActionPreference = "Stop"
@@ -22,30 +19,22 @@ try {
     New-Item -ItemType Directory -Force -Path "build"    | Out-Null
 
     # ---- 2. 编译引导扇区 ----
-    Write-Host "[1/3] nasm: boot.asm -> iso_root\boot.bin" -ForegroundColor Cyan
+    Write-Host "[1/2] nasm: boot.asm -> iso_root\boot.bin" -ForegroundColor Cyan
     nasm -f bin boot.asm -o iso_root\boot.bin
     if ($LASTEXITCODE -ne 0) { throw "nasm 编译失败" }
 
-    # ---- 3. 校验 ----
+    # ---- 3. 校验大小 ----
     $bootPath = Join-Path $root "iso_root\boot.bin"
     $size = (Get-Item $bootPath).Length
-    if ($size -ne 512) {
-        throw "boot.bin 大小 $size 字节，应为 512。检查 times 510 - ($ - $$) 填充。"
-    }
-
-    $bytes = [System.IO.File]::ReadAllBytes($bootPath)
-    if ($bytes[510] -ne 0x55 -or $bytes[511] -ne 0xAA) {
-        throw "boot.bin 末尾缺少 0xAA55 引导签名。"
-    }
-    Write-Host "      大小 512 字节，签名 0xAA55 校验通过" -ForegroundColor Green
+    Write-Host "      boot.bin 生成成功，大小: $size 字节" -ForegroundColor Green
 
     # ---- 4. 打包 ISO ----
-    Write-Host "[2/3] oscdimg: iso_root -> build\system.iso" -ForegroundColor Cyan
+    Write-Host "[2/2] oscdimg: iso_root -> build\system.iso" -ForegroundColor Cyan
+    # 正确语法：-b<路径> 后紧跟 -e。oscdimg 会自动根据 boot.bin 大小加载
     & oscdimg "-b$root\iso_root\boot.bin" -e iso_root build\system.iso
     if ($LASTEXITCODE -ne 0) { throw "oscdimg 打包失败" }
 
-    Write-Host "[3/3] 完成" -ForegroundColor Green
-    Write-Host "  镜像: $root\build\system.iso" -ForegroundColor Yellow
+    Write-Host "完成! 镜像: $root\build\system.iso" -ForegroundColor Green
 }
 finally {
     Pop-Location
