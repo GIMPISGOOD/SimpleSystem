@@ -123,7 +123,12 @@ kernel/
     keyboard.c       PS/2 键盘 IRQ1，扫描码集 1 → ASCII
     ata.c            ATA PIO，28 位 LBA
   fs/
-    fat16.c          FAT16 读写：BPB、目录遍历、簇链、长文件名
+    fs_internal.h   FAT 层内部契约：卷几何、目录项结构、跨文件函数
+    mount.c         BPB 解析、几何校验、变体判定（FAT16/32 的入口）
+    table.c         FAT 表读写、簇分配与释放、链遍历
+    dir.c           目录遍历、槽位读写、查找、扩簇、删除
+    name.c          8.3 短名派生、LFN 编解码与校验和
+    api.c           路径解析 + 对外接口（list/stat/read/write/delete）
   lib/
     string.c         memset/memcpy/strlen 等最小实现
 programs/
@@ -321,6 +326,11 @@ M3（定时器 + 抢占）要解决的。
 **写盘先改 FAT、再写目录项**。创建一个文件的顺序是：分配簇并串链 → 写数据扇区 →
 写 LFN 条目 → 最后写短名条目。短名条目是提交点，前面任何一步失败都不会留下
 "有目录项但数据没写"的文件。每个 FAT 扇区都是"读-改-写"，并且同步所有 FAT 副本。
+
+**文件系统按职责分文件，不按行数**。`fs_internal.h` 是唯一的内部分契约，六个文件
+各管一件事：卷几何（`mount.c`）、FAT 表（`table.c`）、目录结构与槽位（`dir.c`）、
+名字编码（`name.c`）、路径解析与对外接口（`api.c`）。这样加 FAT32 时只动前两个，
+把名字上限从 63 提到 255 时只动 `name.c`——而不是在一千多行里找位置。
 
 **长名是派生的，不是权威的**。名字超过 8.3、含小写或空格时才生成 LFN 目录项，
 短名由 `make_short_name()` 按 Windows 的 `NAME~1.TXT` 规则派生并查重。
