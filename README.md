@@ -35,15 +35,25 @@ program exited with status 0
 
 ## 构建与运行
 
-依赖：`nasm`、`gcc`（MinGW，需支持 `-m32`）、`ld`、`objcopy`、`objdump`、
-`oscdimg`（Windows ADK）、`python` 3.8+、QEMU（可选，用于运行）。
+依赖：`mingw32-make`、`nasm`、`gcc`（MinGW，需支持 `-m32`）、`ld`、`objcopy`、
+`objdump`、`oscdimg`（Windows ADK）、`python` 3.8+、QEMU（可选，用于运行）。
+
+构建规则在 `Makefile` 里（增量编译 + `-MMD` 头文件依赖 + 并行），`build.ps1`
+只是它的薄包装：
 
 ```powershell
-.\build.ps1              # 构建 ISO + 数据盘
+mingw32-make -j8         # 增量构建（也可以直接用 build.ps1）
+mingw32-make clean       # 清空 build/
+mingw32-make run         # 构建并启动 QEMU
+
+.\build.ps1              # 等价于 mingw32-make -j<N> all
 .\build.ps1 -Run         # 构建并启动 QEMU
 .\build.ps1 -Clean       # 先清空 build/ 再构建
 .\tools\smoke_test.ps1   # 端到端回归测试（需要 QEMU）
 ```
+
+改一个 `.c` 只重编那一个编译单元；改一个 `.h` 会重编所有包含它的单元——
+后者靠 `gcc -MMD -MP` 生成的 `.d` 文件，不是靠时间戳猜的。全量构建约 1.4 秒。
 
 产物全部在 `build/` 下：`system.iso`（可引导光盘）、`disk.img`（FAT16 数据盘）。
 手工启动：
@@ -91,6 +101,7 @@ VMware 不能直接加载 raw 镜像，需要先转成 VMDK：
 ## 目录结构
 
 ```
+Makefile           构建规则：增量编译、头文件依赖、并行、断言
 boot/
   boot.asm          两阶段引导器：E820 收集、boot_info、A20、最小 GDT、进保护模式
   entry.asm         C 入口桩，_start 固定在镜像首字节 0x9000
@@ -119,9 +130,11 @@ programs/
   hello.c            ring 3 示例：打印、算数、拒绝非法指针、sys_exit
   crash.c            故意触发 #GP，验证"只杀程序不杀内核"
 tools/
-  mkdisk.py          把 fsroot/ 打包成 FAT16 镜像
-  check_ascii.py     检查会被打印的字符串是否为 ASCII
-  smoke_test.ps1     QEMU 端到端回归测试
+  mkdisk.py         把 fsroot/ 打包成 FAT16 镜像
+  mkiso.py          调 oscdimg 打包 ISO（ISO 被虚拟机占用时给可读的提示）
+  check_layout.py   构建期布局断言（链接地址、镜像覆盖、栈顶、入口位置）
+  check_ascii.py    检查会被打印的字符串是否为 ASCII
+  smoke_test.ps1    QEMU 端到端回归测试
 fsroot/             数据盘里的文件（改这里，重新构建即可）
 docs/
   ROADMAP.md        M1.5--M5 的实现方案与路线图（计划，未实施）
@@ -265,6 +278,12 @@ M3（定时器 + 抢占）要解决的。
 ---
 
 ## 几个刻意的设计决定
+
+**构建声明只有一个来源**。所有规则都在 `Makefile` 里，`build.ps1` 只负责找到
+`mingw32-make` 并把 `-Clean`/`-Run` 转过去——两套构建脚本迟早会分叉（改了一边忘
+了另一边）。四条布局断言住在 `tools/check_layout.py`，make 和 PowerShell 调的是
+同一份。数据盘不做增量：`fsroot/` 里有带空格的文件名，make 的 `$(wildcard)` 会被
+空格切碎，而重建整个盘只要 0.08 秒，用 `FORCE` 更简单也更可靠。
 
 **`.bss` 物化进镜像**。内核没有清零 `.bss` 的代码（PE 镜像也没有加载器来做这件事），
 所以构建时用 `objcopy --set-section-flags .bss=alloc,load,contents` 把 `.bss`

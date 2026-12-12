@@ -1,0 +1,174 @@
+# =============================================================================
+# Makefile — 引导器 + 内核 + 示例程序 + FAT16 镜像 + 可引导 ISO
+# =============================================================================
+# 用法（Windows；make 由 MinGW 提供，可执行文件叫 mingw32-make）:
+#   mingw32-make            # 增量构建
+#   mingw32-make -j8        # 并行构建
+#   mingw32-make clean      # 删掉 build/
+#   mingw32-make run        # 构建并启动 QEMU
+#
+# build.ps1 只是这个文件的薄包装：-Clean → clean，-Run → 构建后启动 QEMU。
+#
+# 依赖跟踪必须靠 -MMD -MP：只比较 .c 的时间戳会漏掉"改了头文件"的情况，
+# 而那种漏编比全量构建慢要糟糕得多（改了 program.h，程序却还是旧的）。
+# =============================================================================
+
+# 显式钉住 cmd.exe：机器上若装了 Git/MSYS 的 sh.exe，make 会改用 sh，
+# 下面这些 Windows 语法（if not exist / mkdir / cd X && Y）就全废了。
+SHELL := cmd.exe
+
+CC      := gcc
+LD      := ld
+OBJCOPY := objcopy
+NASM    := nasm
+PYTHON  := python
+QEMU    := qemu-system-i386
+
+BUILD    := build
+OBJDIR   := $(BUILD)/obj
+PROGDIR  := $(BUILD)/programs
+
+KERNEL_ELF := $(BUILD)/kernel.elf
+KERNEL_BIN := $(BUILD)/kernel.bin
+BOOT_BIN   := $(BUILD)/boot.bin
+DISK_IMG   := $(BUILD)/disk.img
+ISO        := $(BUILD)/system.iso
+
+# 必须与 boot/boot.asm 的 KERNEL_BASE 一致。写错了不会静默通过：
+# check_layout.py 会拿 boot.asm 的值和链接结果比对，boot.bin 的大小断言也会失败。
+KERNEL_BASE    := 0x9000
+KERNEL_IMGBASE := 0x8000     # PE 首个节区落在 base+0x1000，.text 恰好是 0x9000
+PROGRAM_BASE   := 0x400000
+PROGRAM_IMGBASE := 0x3FF000  # 同理，程序的 .text 落在 0x400000
+
+CFLAGS := -m32 -ffreestanding -fno-pic -fno-stack-protector -nostdlib \
+          -fno-common -fno-tree-loop-distribute-patterns -mno-sse -mno-mmx \
+          -O2 -Wall -Wextra -Ikernel/include -MMD -MP
+
+# 程序额外需要固定函数顺序：program_entry 必须是镜像的第一个字节
+PROG_CFLAGS := -fno-toplevel-reorder
+
+# ---- 源文件 -> 目标文件 ----
+# $(sort ...) 不只是去重：它让链接顺序与之前的构建脚本完全一致，
+# 这样从脚本迁到 make 不会因为目标文件顺序变化而改变镜像布局。
+KERNEL_SRC := $(sort $(wildcard kernel/*.c) $(wildcard kernel/*/*.c))
+KERNEL_OBJ := $(patsubst %.c,$(OBJDIR)/%.o,$(KERNEL_SRC))
+ARCH_SRC := $(sort $(wildcard kernel/arch/*.asm))
+# 汇编对象放进 asm/ 子树：kernel/arch 下同时有 gdt.c 和 gdt.asm，
+# 扁平命名会让两个目标文件撞成同一个路径。
+ARCH_OBJ := $(patsubst %.asm,$(OBJDIR)/asm/%.o,$(ARCH_SRC))
+
+ENTRY_OBJ := $(OBJDIR)/asm/entry.o
+PROG_SRC  := $(sort $(wildcard programs/*.c))
+PROG_OBJ  := $(patsubst %.c,$(OBJDIR)/%.o,$(PROG_SRC))
+PROG_BIN  := $(patsubst programs/%.c,$(PROGDIR)/%.bin,$(PROG_SRC))
+
+# entry.o 必须排在所有目标文件之前，_start 才会落在镜像首字节
+LINK_OBJ := $(ENTRY_OBJ) $(ARCH_OBJ) $(KERNEL_OBJ)
+
+# 编译到 .o 再到 .elf 是两段模式规则，make 会把中间的 .o 当成"中间文件"，
+# 构建结束就删掉——那样每次增量都得重编示例程序。这里显式保留。
+.SECONDARY:
+
+.DELETE_ON_ERROR:
+
+.PHONY: all lint clean run help FORCE
+
+all: lint $(ISO) $(DISK_IMG)
+	@echo.
+	@echo 构建完成:
+	@echo   镜像   : $(ISO)
+	@echo   数据盘 : $(DISK_IMG)
+
+# VGA 文本模式只有 ASCII 字形，内核与用户程序的字符串都必须是 ASCII。
+# 这个目标每次构建都跑（0.1 秒），因为它不是产物，是一道门槛。
+lint:
+	@$(PYTHON) tools/check_ascii.py kernel programs
+
+# ---- 目录 ----
+$(BUILD) $(OBJDIR) $(PROGDIR):
+	@if not exist "$@" mkdir "$@"
+
+# ---- 编译 ----
+$(OBJDIR)/%.o: %.c
+	@if not exist "$(@D)" mkdir "$(@D)"
+	@echo   CC      $<
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJDIR)/asm/%.o: %.asm
+	@if not exist "$(@D)" mkdir "$(@D)"
+	@echo   ASM     $<
+	@$(NASM) -f win32 $< -o $@
+
+# 更具体的模式（更短的通配部分）优先，所以程序对象会走这条
+$(OBJDIR)/programs/%.o: programs/%.c
+	@if not exist "$(@D)" mkdir "$(@D)"
+	@echo   CC      $<
+	@$(CC) $(CFLAGS) $(PROG_CFLAGS) -c $< -o $@
+
+$(ENTRY_OBJ): boot/entry.asm | $(OBJDIR)
+	@echo   ASM     boot/entry.asm
+	@$(NASM) -f win32 $< -o $@
+
+# ---- 链接内核 ----
+$(KERNEL_ELF): $(LINK_OBJ) | $(BUILD)
+	@echo   LINK    kernel.elf
+	@$(LD) -m i386pe --image-base=$(KERNEL_IMGBASE) -e _start -o $@ $(LINK_OBJ)
+
+# .bss 默认是 NOBITS，不物化的话内核的全局变量不会被清零。
+# 物化之后再断言镜像覆盖到最高节区末端，并确认没越过栈顶。
+# boot.asm 也是依赖：它里面的 KERNEL_BASE 是断言的一半，改了就要重新校验，
+# 否则只能等到 boot.bin 的大小断言才暴露出来（信息不够直接）。
+$(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm
+	@echo   OBJCOPY kernel.bin
+	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents $< $(BUILD)/kernel.stage.elf
+	@$(OBJCOPY) -O binary $(BUILD)/kernel.stage.elf $@
+	@$(PYTHON) tools/check_layout.py kernel boot/boot.asm $< $@
+
+# ---- 示例程序（平铺二进制，链接在 0x400000）----
+$(OBJDIR)/programs/%.elf: $(OBJDIR)/programs/%.o | $(OBJDIR)
+	@echo   LD      $*.elf
+	@$(LD) -m i386pe --image-base=$(PROGRAM_IMGBASE) -e _program_entry -o $@ $<
+
+$(PROGDIR)/%.bin: $(OBJDIR)/programs/%.elf | $(PROGDIR)
+	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents $< $(OBJDIR)/programs/$*.stage.elf
+	@$(OBJCOPY) -O binary $(OBJDIR)/programs/$*.stage.elf $@
+	@$(PYTHON) tools/check_layout.py program $< $(PROGRAM_BASE) $@
+
+# ---- 引导器（incbin kernel.bin，必须在 build/ 目录下汇编）----
+# 注意：recipe 里的 echo 不要出现 > < |，cmd.exe 会当成重定向/管道。
+$(BOOT_BIN): boot/boot.asm $(KERNEL_BIN) | $(BUILD)
+	@echo   NASM    boot/boot.asm
+	@cd $(BUILD) && $(NASM) -f bin ../boot/boot.asm -o boot.bin
+	@$(PYTHON) tools/check_layout.py boot $@ $(KERNEL_BIN) $(KERNEL_BASE)
+
+# ---- FAT16 数据盘 ----
+# 数据盘不做增量：fsroot/ 里有带空格的文件名，make 的 $(wildcard) 会被空格切碎，
+# 用 FORCE 每次重生成反而更简单也更可靠——它只要 0.08 秒。
+FORCE:
+
+$(DISK_IMG): FORCE tools/mkdisk.py $(PROG_BIN) | $(BUILD)
+	@echo   DISK    disk.img
+	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --out $@
+
+# ---- 可引导 ISO ----
+$(ISO): tools/mkiso.py $(BOOT_BIN) | $(BUILD)
+	@echo   ISO     system.iso
+	@$(PYTHON) tools/mkiso.py $(BOOT_BIN) $(BUILD)/iso $@
+
+# ---- 其他 ----
+run: all
+	@$(QEMU) -cdrom $(ISO) -drive "file=$(DISK_IMG),format=raw,if=ide,index=0" \
+	         -boot order=d -m 128
+
+clean:
+	@powershell -NoProfile -Command "if (Test-Path $(BUILD)) { Remove-Item $(BUILD) -Recurse -Force }"
+
+help:
+	@echo targets:
+	@echo   all   增量构建（默认）
+	@echo   lint  只做 ASCII 检查
+	@echo   clean 删掉 $(BUILD)/
+	@echo   run   构建并启动 QEMU
+
+-include $(KERNEL_OBJ:.o=.d) $(PROG_OBJ:.o=.d)
