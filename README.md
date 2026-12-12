@@ -116,6 +116,7 @@ fsroot/             数据盘里的文件（改这里，重新构建即可）
 | `cat <文件>` | 打印文件内容，如 `cat docs/notes.txt` |
 | `write <文件> [文本...]` | 创建或覆盖文件，如 `write notes.txt hello` |
 | `rm <文件>...` | 删除文件，可以一次删多个 |
+| `run <文件.bin>` | 加载并执行一个平铺二进制程序 |
 | `mem` | 打印 E820 内存表（64 位地址） |
 | `info` | 磁盘型号、容量、FAT16 参数 |
 | `clear` | 清屏 |
@@ -130,6 +131,47 @@ system> write "my report.txt" hello
 ```
 
 ---
+
+---
+
+## 程序加载（M0）
+
+`run hello.bin` 会把文件读进 0x400000 然后调用它——这是内核第一次执行
+"不属于自己"的代码。
+
+```
+system> run hello.bin
+Hello from a loaded program!
+I am a flat binary read from the FAT16 disk,
+loaded at 0x400000 and called by the kernel.
+
+sum of squares 1..10 = 385
+checksum("hello") = 99162322
+done, returning to the kernel
+program exited with status 0
+```
+
+程序与内核之间的契约只有 `kernel/include/program.h` 里的一个结构体：
+
+```c
+typedef struct {
+    uint32_t magic;                    /* PROGRAM_API_MAGIC */
+    void (*write)(const char *text);   /* 输出到控制台 */
+} program_api_t;
+
+int program_entry(const program_api_t *api);   /* 入口，return 即退出 */
+```
+
+约束（构建脚本会断言，不满足直接报错）：
+
+1. 平铺二进制，入口必须落在镜像偏移 0，即 0x400000；
+2. 入口符号固定为 `program_entry`，且是源文件里第一个定义的函数
+   （编译加 `-fno-toplevel-reorder` 固定顺序）；
+3. `.bss` 同样用 `objcopy` 物化进镜像。
+
+**这个阶段的已知限制**：程序跑在 ring 0、和内核共享地址空间。它写坏内存或者
+死循环，内核会一起挂掉。这不是疏忽，是 M0 的定位——先验证"能加载、能执行"，
+隔离和系统调用留给 M1。
 
 ---
 

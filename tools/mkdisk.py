@@ -168,9 +168,11 @@ def validate(path: str, name: str):
         raise ValueError(f"文件名必须是 ASCII（VGA 字体没有中文字形）: {name}")
 
 
-def scan_directory(path: str) -> list:
+def scan_directory(path: str, taken=None) -> list:
+    """扫描一个目录。taken 由调用方传入时，短名查重可以跨目录进行。"""
     entries = []
-    taken = set()
+    if taken is None:
+        taken = set()
 
     for name in sorted(os.listdir(path)):
         validate(path, name)
@@ -383,17 +385,31 @@ def find_parent(roots: list, target: Entry):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="生成 FAT16 磁盘镜像")
-    parser.add_argument("--src", required=True, help="源目录")
+    parser.add_argument("--src", required=True, action="append",
+                        help="源目录，可以给多次（后给的会合并进同一个根目录）")
     parser.add_argument("--out", required=True, help="输出镜像路径")
     parser.add_argument("--size-mb", type=int, default=16, help="镜像大小(MiB)，默认 16")
     args = parser.parse_args()
 
-    if not os.path.isdir(args.src):
-        print(f"error: source directory not found: {args.src}", file=sys.stderr)
-        return 1
+    for root in args.src:
+        if not os.path.isdir(root):
+            print(f"error: source directory not found: {root}", file=sys.stderr)
+            return 1
 
     try:
-        entries = scan_directory(args.src)
+        # 多个 --src 合并成同一个根目录；短名查重要跨目录共享，
+        # 否则两个目录里的同名文件会生成相同的 8.3 别名。
+        entries = []
+        taken = set()
+        seen = set()
+        for root in args.src:
+            for entry in scan_directory(root, taken):
+                key = entry.name.lower()
+                if key in seen:
+                    raise ValueError(f"多个 --src 中存在重名项: {entry.name}")
+                seen.add(key)
+                entries.append(entry)
+        entries.sort(key=lambda item: item.name.lower())
         total_sectors = args.size_mb * 1024 * 1024 // SECTOR_SIZE
         image = build_image(entries, total_sectors)
     except (ValueError, OSError) as error:

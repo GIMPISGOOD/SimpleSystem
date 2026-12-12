@@ -49,7 +49,7 @@ try {
     }
 
     # ---- 1. 源码检查 + 编译 C 源文件 ----
-    Write-Host "[1/6] 检查源码并编译内核" -ForegroundColor Cyan
+    Write-Host "[1/7] 检查源码并编译内核" -ForegroundColor Cyan
 
     # VGA 文本模式只有 ASCII 字形，内核里任何会被打印的字符串都必须是 ASCII。
     # 注释里的中文不受影响（工具会先剥掉注释再扫描）。
@@ -79,15 +79,58 @@ try {
         Write-Host ("      " + $relative)
     }
 
-    # ---- 2. 汇编 ----
-    Write-Host "[2/6] 汇编入口桩与中断桩" -ForegroundColor Cyan
+    # ---- 3. 编译示例程序 ----
+    # 程序是平铺二进制：链接在 PROGRAM_BASE，入口必须是镜像的第一个字节。
+    Write-Host "[3/7] 编译示例程序" -ForegroundColor Cyan
+    $programDir = Join-Path $buildDir "programs"
+    New-Item -ItemType Directory -Force -Path $programDir | Out-Null
+    $programBase = 0x400000
+
+    foreach ($source in (Get-ChildItem -Path "programs" -Filter *.c | Sort-Object Name)) {
+        $name = [System.IO.Path]::GetFileNameWithoutExtension($source.Name)
+        $obj  = Join-Path $objDir ("prog_" + $name + ".o")
+        $elf  = Join-Path $objDir ("prog_" + $name + ".elf")
+        $bin  = Join-Path $programDir ($name + ".bin")
+
+        # -fno-toplevel-reorder：GCC 默认会把静态函数挪到前面，
+        # 那样 program_entry 就不在镜像开头了。固定顺序 + 下面的地址断言双保险。
+        Invoke-Tool "gcc" ($cflags + @("-fno-toplevel-reorder", "-c", $source.FullName, "-o", $obj))
+
+        # 和内核一样的坑：PE 首个节区落在 base + 0x1000，所以要减掉 0x1000
+        $imageBase = $programBase - 0x1000
+        Invoke-Tool "ld" @("-m", "i386pe", ("--image-base=0x{0:X}" -f $imageBase),
+                           "-e", "_program_entry", "-o", $elf, $obj)
+
+        $progTextLine = ((& objdump -h $elf) | Select-String -Pattern '^\s*\d+\s+\.text\s').ToString()
+        $progTextVma  = [Convert]::ToUInt32((($progTextLine.Trim() -split '\s+')[3]), 16)
+        $progEntryHex = (((& objdump -f $elf) | Select-String -Pattern 'start address').ToString() -split '\s+')[-1]
+        $progEntry    = [Convert]::ToUInt32($progEntryHex, 16)
+
+        if ($progTextVma -ne $programBase) {
+            throw ("程序 {0}: .text 在 0x{1:X}，应为 0x{2:X}" -f $name, $progTextVma, $programBase)
+        }
+        if ($progEntry -ne $programBase) {
+            throw ("程序 {0}: 入口在 0x{1:X}，应为 0x{2:X}（program_entry 必须是第一个函数）" -f $name, $progEntry, $programBase)
+        }
+
+        # 与内核一致：.bss 是 NOBITS，不物化的话程序的全局变量不会被清零
+        $stageElf = Join-Path $objDir ("prog_" + $name + ".stage.elf")
+        Copy-Item $elf $stageElf -Force
+        Invoke-Tool "objcopy" @("--set-section-flags", ".bss=alloc,load,contents", $stageElf)
+        Invoke-Tool "objcopy" @("-O", "binary", $stageElf, $bin)
+
+        Write-Host ("      {0}.bin {1} 字节 @ 0x{2:X}" -f $name, (Get-Item $bin).Length, $programBase)
+    }
+
+    # ---- 4. 汇编 ----
+    Write-Host "[3/7] 汇编入口桩与中断桩" -ForegroundColor Cyan
     $entryObj = Join-Path $objDir "entry.o"
     $isrObj   = Join-Path $objDir "isr.o"
     Invoke-Tool "nasm" @("-f", "win32", "boot/entry.asm", "-o", $entryObj)
     Invoke-Tool "nasm" @("-f", "win32", "kernel/arch/isr.asm", "-o", $isrObj)
 
     # ---- 3. 链接（entry.o 必须排第一，_start 才会落在镜像首字节）----
-    Write-Host "[3/6] 链接 kernel.elf" -ForegroundColor Cyan
+    Write-Host "[4/7] 链接 kernel.elf" -ForegroundColor Cyan
     $kernelElf = Join-Path $buildDir "kernel.elf"
     $linkObjects = @($entryObj, $isrObj) + $objects
     # --image-base=0x8000: PE 首个节区落在 base+0x1000，.text 恰好是 0x9000
@@ -138,7 +181,7 @@ try {
     Write-Host ("      kernel.bin {0} 字节, 覆盖到 0x{1:X4}（含 .bss 零填充）" -f $actualBinarySize, $maxEnd)
 
     # ---- 5. 引导器 ----
-    Write-Host "[4/6] 汇编引导器" -ForegroundColor Cyan
+    Write-Host "[5/7] 汇编引导器" -ForegroundColor Cyan
     $bootBin = Join-Path $buildDir "boot.bin"
     Push-Location $buildDir                      # incbin "kernel.bin" 相对于工作目录
     try {
@@ -155,12 +198,13 @@ try {
     }
 
     # ---- 6. 生成 FAT16 数据盘 ----
-    Write-Host "[5/6] 生成 FAT16 磁盘镜像" -ForegroundColor Cyan
+    Write-Host "[6/7] 生成 FAT16 磁盘镜像" -ForegroundColor Cyan
     $diskImage = Join-Path $buildDir "disk.img"
-    Invoke-Tool "python" @("tools/mkdisk.py", "--src", "fsroot", "--out", $diskImage)
+    Invoke-Tool "python" @("tools/mkdisk.py", "--src", "fsroot", "--src", $programDir,
+                           "--out", $diskImage)
 
     # ---- 7. 打包 ISO ----
-    Write-Host "[6/6] 打包 ISO" -ForegroundColor Cyan
+    Write-Host "[7/7] 打包 ISO" -ForegroundColor Cyan
     $isoPath = Join-Path $buildDir "system.iso"
 
     # 虚拟机常常还挂着上一次的 ISO，这时文件是只读打开的，删不掉也改不了名。

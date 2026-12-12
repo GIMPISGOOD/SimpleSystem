@@ -10,6 +10,7 @@
 #include "fat16.h"
 #include "io.h"
 #include "keyboard.h"
+#include "loader.h"
 #include "string.h"
 #include "types.h"
 
@@ -34,6 +35,7 @@ static int cmd_ls(int argc, char **argv);
 static int cmd_cat(int argc, char **argv);
 static int cmd_write(int argc, char **argv);
 static int cmd_rm(int argc, char **argv);
+static int cmd_run(int argc, char **argv);
 static int cmd_mem(int argc, char **argv);
 static int cmd_info(int argc, char **argv);
 static int cmd_clear(int argc, char **argv);
@@ -45,6 +47,7 @@ static const command_t commands[] = {
     { "cat",    "cat <file>",  "print a file",           cmd_cat    },
     { "write",  "write <file> [text]", "create/overwrite a file", cmd_write },
     { "rm",     "rm <file>...", "delete files",          cmd_rm     },
+    { "run",    "run <file.bin>", "load and run a program", cmd_run  },
     { "mem",    "mem",         "show the E820 memory map", cmd_mem   },
     { "info",   "info",        "show disk and filesystem info", cmd_info },
     { "clear",  "clear",       "clear the screen",       cmd_clear  },
@@ -215,6 +218,23 @@ static int cmd_rm(int argc, char **argv)
         }
     }
     return failed;
+}
+
+static int cmd_run(int argc, char **argv)
+{
+    if (argc < 2) {
+        kprintf("usage: run <file.bin>\n");
+        return 1;
+    }
+
+    int status = 0;
+    int result = program_run(argv[1], &status);
+    if (result != FS_OK) {
+        kprintf("run: %s: %s\n", argv[1], fs_error_text(result));
+        return 1;
+    }
+    kprintf("program exited with status %d\n", status);
+    return 0;
 }
 
 static int cmd_mem(int argc, char **argv)

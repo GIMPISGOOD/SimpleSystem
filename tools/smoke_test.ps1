@@ -167,6 +167,8 @@ $cases = @(
     @{ tag = "cat_sub";   input = "cat docs/made.txt"; expect = "in a subdir" },
     @{ tag = "rm";        input = "rm notes.txt docs/made.txt"; expect = "removed" },
     @{ tag = "rm_gone";   input = "cat notes.txt";    expect = "no such file" },
+    @{ tag = "run";       input = "run hello.bin";    expect = "sum of squares 1..10 = 385" },
+    @{ tag = "run_exit";  input = "run hello.bin";    expect = "program exited with status 0" },
     @{ tag = "mem";       input = "mem";              expect = "E820 memory map" },
     @{ tag = "bad";       input = "foo";              expect = "unknown command: foo" }
 )
