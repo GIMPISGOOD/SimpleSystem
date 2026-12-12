@@ -1,0 +1,21 @@
+This file tests long file name support.
+
+Its real name is "a long file name.txt" - more than 8.3, with spaces
+and lower case letters. FAT stores two names for it:
+
+  1. a short 8.3 alias, something like A_LONG~1.TXT
+  2. one or more LFN (VFAT) directory entries holding the long name
+
+The kernel reads both and shows the long one. You can reach the file
+by either name:
+
+    cat "a long file name.txt"
+    cat a_long~1.txt
+
+Try creating your own with the write command:
+
+    write notes.txt hello from the shell
+    cat notes.txt
+    ls
+    rm notes.txt
+Last line marker: bye for now

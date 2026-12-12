@@ -114,12 +114,22 @@ fsroot/             数据盘里的文件（改这里，重新构建即可）
 | `help` | 列出所有命令 |
 | `ls [路径]` | 列出目录内容，如 `ls`、`ls docs` |
 | `cat <文件>` | 打印文件内容，如 `cat docs/notes.txt` |
+| `write <文件> [文本...]` | 创建或覆盖文件，如 `write notes.txt hello` |
+| `rm <文件>...` | 删除文件，可以一次删多个 |
 | `mem` | 打印 E820 内存表（64 位地址） |
 | `info` | 磁盘型号、容量、FAT16 参数 |
 | `clear` | 清屏 |
 | `reboot` | 重启机器 |
 
 路径查找忽略大小写，`cat README.TXT` 与 `cat readme.txt` 等价。
+长文件名带空格时用双引号包起来：
+
+```
+system> cat "a long file name.txt"
+system> write "my report.txt" hello
+```
+
+---
 
 ---
 
@@ -161,14 +171,24 @@ fsroot/             数据盘里的文件（改这里，重新构建即可）
 **中断处理只做最少的事**。IRQ1 处理器只取出扫描码、翻译成字符、塞进环形缓冲，
 不碰控制台，避免在中断上下文里产生重入。shell 主循环用 `hlt` 睡眠等待。
 
+**写盘先改 FAT、再写目录项**。创建一个文件的顺序是：分配簇并串链 → 写数据扇区 →
+写 LFN 条目 → 最后写短名条目。短名条目是提交点，前面任何一步失败都不会留下
+"有目录项但数据没写"的文件。每个 FAT 扇区都是"读-改-写"，并且同步所有 FAT 副本。
+
+**长名是派生的，不是权威的**。名字超过 8.3、含小写或空格时才生成 LFN 目录项，
+短名由 `make_short_name()` 按 Windows 的 `NAME~1.TXT` 规则派生并查重。
+读取时用 LFN 里的校验和比对短名，校验不过就退回短名——这样即使遇到别的系统
+写的、LFN 损坏的镜像，也仍然能按短名访问文件。
+
 ---
 
 ## 范围（有意不做的部分）
 
 | 不做 | 原因 |
 |------|------|
-| 写文件系统 | 需要空闲簇管理、目录项复用、崩溃一致性，是独立课题 |
-| 长文件名 (LFN) | 只解析 8.3 短名，遇到 LFN 项直接跳过 |
+| 建目录 / 改名 / 截断 | 只做了"建文件、覆盖、删除"三件事 |
+| 崩溃一致性 | 写到一半掉电可能留下孤儿簇，没有日志或双写 |
+| 超过 63 字符的长名 | 内核按 63 字符截断显示 |
 | 多任务 / 用户态 / 分页 | 当前阶段不需要，加了会把重点淹没 |
 | 定时器 IRQ | 除 IRQ1 外全部屏蔽，shell 不需要 tick |
 | 64 位 | 按要求保持 32 位 |
@@ -181,16 +201,22 @@ fsroot/             数据盘里的文件（改这里，重新构建即可）
 然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）：
 
 ```
-[ PASS ] boot         期望包含 'FAT16 filesystem'
-[ PASS ] help         期望包含 'list all commands'
-[ PASS ] ls           期望包含 'README.TXT'
-[ PASS ] ls_docs      期望包含 'NOTES.TXT'
-[ PASS ] cat          期望包含 'hobby kernel'
-[ PASS ] cat_nested   期望包含 'Deliberate non-goals'
-[ PASS ] info         期望包含 'label 'SYSTEM''
-[ PASS ] mem          期望包含 'E820 memory map'
-[ PASS ] bad          期望包含 'unknown command: foo'
+[ 1/17] PASS  boot          包含 'FAT16 filesystem'
+[ 2/17] PASS  help          包含 'list all commands'
+...
+[ 8/17] PASS  lfn           包含 'a long file name.txt'
+[ 9/17] PASS  cat_lfn       包含 'bye for now'
+[10/17] PASS  write         包含 'wrote'
+[11/17] PASS  cat_new       包含 'hello smoke'
+[12/17] PASS  write_sub     包含 'wrote'
+[13/17] PASS  cat_sub       包含 'in a subdir'
+[14/17] PASS  rm            包含 'removed'
+[15/17] PASS  rm_gone       包含 'no such file'
+...
 ```
+
+写测试会改动数据盘，所以每次都先把 `build/disk.img` 复制一份再跑，保证测试可重复、
+仓库里的镜像不被污染。
 
 生成的 `disk.img` 也可以用 7-Zip 独立校验，确认 FAT16 结构本身合法：
 

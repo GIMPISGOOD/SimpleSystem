@@ -23,4 +23,7 @@ const ata_device_t *ata_device(void);
 /* 从 lba 起读 count 个扇区到 buf（buf 至少 count 字节）。成功返回 0 */
 int ata_read(uint32_t lba, uint8_t count, void *buf);
 
+/* 从 buf 写 count 个扇区到 lba 起的位置，返回前会发 FLUSH CACHE。成功返回 0 */
+int ata_write(uint32_t lba, uint8_t count, const void *buf);
+
 #endif /* KERNEL_ATA_H */

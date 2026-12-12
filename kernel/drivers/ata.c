@@ -27,8 +27,10 @@
 #define ATA_SR_DRQ   0x08
 #define ATA_SR_ERR   0x01
 
-#define ATA_CMD_READ_PIO 0x20
-#define ATA_CMD_IDENTIFY 0xEC
+#define ATA_CMD_READ_PIO  0x20
+#define ATA_CMD_WRITE_PIO 0x30
+#define ATA_CMD_FLUSH     0xE7
+#define ATA_CMD_IDENTIFY  0xEC
 
 #define ATA_DRIVE_MASTER 0xA0
 #define ATA_DRIVE_SLAVE  0xB0
@@ -170,4 +172,39 @@ int ata_read(uint32_t lba, uint8_t count, void *buffer)
         }
     }
     return 0;
+}
+
+int ata_write(uint32_t lba, uint8_t count, const void *buffer)
+{
+    const uint16_t *src = (const uint16_t *)buffer;
+
+    if (!primary_device.present || count == 0) {
+        return -1;
+    }
+
+    outb(ATA_IO_BASE + ATA_REG_DRIVE, (uint8_t)(primary_select | 0x40 | ((lba >> 24) & 0x0F)));
+    for (int i = 0; i < 4; i++) {
+        UNUSED(ata_status());
+    }
+
+    outb(ATA_IO_BASE + ATA_REG_SECCOUNT, count);
+    outb(ATA_IO_BASE + ATA_REG_LBA_LOW,  (uint8_t)(lba & 0xFF));
+    outb(ATA_IO_BASE + ATA_REG_LBA_MID,  (uint8_t)((lba >> 8) & 0xFF));
+    outb(ATA_IO_BASE + ATA_REG_LBA_HIGH, (uint8_t)((lba >> 16) & 0xFF));
+    outb(ATA_IO_BASE + ATA_REG_COMMAND, ATA_CMD_WRITE_PIO);
+
+    for (uint32_t sector = 0; sector < count; sector++) {
+        if (ata_wait_drq() != 0) {
+            return -2;
+        }
+        for (uint32_t i = 0; i < ATA_SECTOR_SIZE / 2; i++) {
+            outw(ATA_IO_BASE + ATA_REG_DATA, src[sector * (ATA_SECTOR_SIZE / 2) + i]);
+        }
+        /* 一个扇区搬完后设备会进入写盘忙状态，下一轮 ata_wait_drq 会等它 */
+        UNUSED(ata_status());
+    }
+
+    /* 刷缓存：保证数据真正落到介质上，而不是停在设备的写缓存里 */
+    outb(ATA_IO_BASE + ATA_REG_COMMAND, ATA_CMD_FLUSH);
+    return ata_wait_ready();
 }

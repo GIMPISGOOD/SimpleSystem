@@ -17,6 +17,7 @@
 #define SHELL_ARG_MAX    8
 #define SHELL_LIST_MAX   32
 #define SHELL_READ_MAX   2048
+#define SHELL_TEXT_MAX   512
 
 typedef int (*command_fn_t)(int argc, char **argv);
 
@@ -31,6 +32,8 @@ typedef struct {
 static int cmd_help(int argc, char **argv);
 static int cmd_ls(int argc, char **argv);
 static int cmd_cat(int argc, char **argv);
+static int cmd_write(int argc, char **argv);
+static int cmd_rm(int argc, char **argv);
 static int cmd_mem(int argc, char **argv);
 static int cmd_info(int argc, char **argv);
 static int cmd_clear(int argc, char **argv);
@@ -40,6 +43,8 @@ static const command_t commands[] = {
     { "help",   "help",        "list all commands",       cmd_help   },
     { "ls",     "ls [path]",   "list directory contents", cmd_ls     },
     { "cat",    "cat <file>",  "print a file",           cmd_cat    },
+    { "write",  "write <file> [text]", "create/overwrite a file", cmd_write },
+    { "rm",     "rm <file>...", "delete files",          cmd_rm     },
     { "mem",    "mem",         "show the E820 memory map", cmd_mem   },
     { "info",   "info",        "show disk and filesystem info", cmd_info },
     { "clear",  "clear",       "clear the screen",       cmd_clear  },
@@ -60,6 +65,20 @@ static void print_padded(const char *text, int width)
     console_write(text);
     for (int i = length; i < width; i++) {
         console_putc(' ');
+    }
+}
+
+/* 把文件系统的错误码翻译成一句话，避免每个命令各写一套 */
+static const char *fs_error_text(int status)
+{
+    switch (status) {
+    case FS_ERR_NOT_FOUND:   return "no such file or directory";
+    case FS_ERR_IS_DIR:      return "is a directory";
+    case FS_ERR_NO_SPACE:    return "no space left on device";
+    case FS_ERR_IO:          return "I/O error";
+    case FS_ERR_BAD_NAME:    return "invalid name";
+    case FS_ERR_NOT_MOUNTED: return "filesystem not mounted";
+    default:                 return "unknown error";
     }
 }
 
@@ -94,7 +113,7 @@ static int cmd_ls(int argc, char **argv)
 
     int count = fs_list(path, entries, SHELL_LIST_MAX);
     if (count < 0) {
-        kprintf("ls: cannot open '%s'\n", path);
+        kprintf("ls: %s: %s\n", path, fs_error_text(count));
         return 1;
     }
     if (count == 0) {
@@ -103,7 +122,9 @@ static int cmd_ls(int argc, char **argv)
     }
 
     for (int i = 0; i < count; i++) {
-        print_padded(entries[i].name, 14);
+        /* 长名可能比列宽还长，至少要保证名字和后面的大小之间有一个空格 */
+        int width = (int)strlen(entries[i].name) + 1;
+        print_padded(entries[i].name, (width < 22) ? 22 : width);
         if ((entries[i].attr & FS_ATTR_DIR) != 0) {
             kprintf("<DIR>\n");
         } else {
@@ -125,7 +146,7 @@ static int cmd_cat(int argc, char **argv)
 
     int length = fs_read(argv[1], buffer, SHELL_READ_MAX - 1);
     if (length < 0) {
-        kprintf("cat: cannot read '%s'\n", argv[1]);
+        kprintf("cat: %s: %s\n", argv[1], fs_error_text(length));
         return 1;
     }
     buffer[length] = '\0';
@@ -141,6 +162,59 @@ static int cmd_cat(int argc, char **argv)
         console_putc('\n');
     }
     return 0;
+}
+
+static int cmd_write(int argc, char **argv)
+{
+    static char text[SHELL_TEXT_MAX] = { 0 };
+
+    if (argc < 2) {
+        kprintf("usage: write <file> [text...]\n");
+        return 1;
+    }
+
+    /* 把剩余参数用单个空格拼起来，末尾补换行，方便 cat 直接看 */
+    int length = 0;
+    for (int i = 2; i < argc; i++) {
+        if (i > 2 && length < SHELL_TEXT_MAX - 1) {
+            text[length++] = ' ';
+        }
+        for (const char *p = argv[i]; *p != '\0' && length < SHELL_TEXT_MAX - 1; p++) {
+            text[length++] = *p;
+        }
+    }
+    if (length < SHELL_TEXT_MAX - 1) {
+        text[length++] = '\n';
+    }
+    text[length] = '\0';
+
+    int status = fs_write(argv[1], text, (uint32_t)length);
+    if (status != FS_OK) {
+        kprintf("write: %s: %s\n", argv[1], fs_error_text(status));
+        return 1;
+    }
+    kprintf("wrote %d bytes to %s\n", length, argv[1]);
+    return 0;
+}
+
+static int cmd_rm(int argc, char **argv)
+{
+    if (argc < 2) {
+        kprintf("usage: rm <file>...\n");
+        return 1;
+    }
+
+    int failed = 0;
+    for (int i = 1; i < argc; i++) {
+        int status = fs_delete(argv[i]);
+        if (status == FS_OK) {
+            kprintf("removed %s\n", argv[i]);
+        } else {
+            kprintf("rm: %s: %s\n", argv[i], fs_error_text(status));
+            failed = 1;
+        }
+    }
+    return failed;
 }
 
 static int cmd_mem(int argc, char **argv)
@@ -266,12 +340,24 @@ static int tokenize(char *line, char **arguments, int capacity)
         if (count >= capacity) {
             break;
         }
-        arguments[count++] = cursor;
-        while (*cursor != '\0' && *cursor != ' ') {
+        if (*cursor == '"') {
+            /* "long file name.txt"：引号内的空格不再作为分隔符 */
             cursor++;
-        }
-        if (*cursor != '\0') {
-            *cursor++ = '\0';
+            arguments[count++] = cursor;
+            while (*cursor != '\0' && *cursor != '"') {
+                cursor++;
+            }
+            if (*cursor == '"') {
+                *cursor++ = '\0';
+            }
+        } else {
+            arguments[count++] = cursor;
+            while (*cursor != '\0' && *cursor != ' ') {
+                cursor++;
+            }
+            if (*cursor != '\0') {
+                *cursor++ = '\0';
+            }
         }
     }
     return count;

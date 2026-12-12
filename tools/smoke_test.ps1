@@ -42,6 +42,10 @@ if (-not $Qemu) {
 $tempDir = Join-Path $root "build\smoke"
 New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 
+# 写测试会改动数据盘，所以每次都在副本上跑，保证 build/disk.img 不被污染、测试可重复
+$workDisk = Join-Path $tempDir "disk-working.img"
+Copy-Item $Disk $workDisk -Force
+
 # ---------------------------------------------------------------- 显存解码
 
 function Read-ScreenText([string]$path) {
@@ -65,7 +69,7 @@ function Read-ScreenText([string]$path) {
 
 $process = Start-Process -FilePath $Qemu -ArgumentList @(
     "-cdrom", $iso,
-    "-drive", "file=$disk,format=raw,if=ide,index=0",
+    "-drive", "file=$workDisk,format=raw,if=ide,index=0",
     "-boot", "order=d",
     "-display", "none",
     "-monitor", "tcp:127.0.0.1:$Port,server,nowait",
@@ -82,13 +86,13 @@ $client = New-Object System.Net.Sockets.TcpClient
 $client.ReceiveTimeout = 1500
 $client.Connect("127.0.0.1", $Port)
 $stream = $client.GetStream()
-$stream.ReadTimeout = 1200
+$stream.ReadTimeout = 200
 $writer = New-Object System.IO.StreamWriter($stream)
 $writer.AutoFlush = $true
 
 function Clear-Buffer {
     $buffer = New-Object byte[] 8192
-    $deadline = (Get-Date).AddMilliseconds(600)
+    $deadline = (Get-Date).AddMilliseconds(250)
     while ((Get-Date) -lt $deadline) {
         try {
             $count = $stream.Read($buffer, 0, $buffer.Length)
@@ -99,8 +103,7 @@ function Clear-Buffer {
 
 function Send-Key([string]$key) {
     $writer.WriteLine("sendkey $key 40")
-    Start-Sleep -Milliseconds 70
-    Clear-Buffer
+    Start-Sleep -Milliseconds 60
 }
 
 function Send-Line([string]$text) {
@@ -111,21 +114,38 @@ function Send-Line([string]$text) {
             '^/$'        { 'slash'; break }
             '^\.$'       { 'dot';   break }
             '^-$'        { 'minus'; break }
+            '^"$'        { 'shift-apostrophe'; break }
+            '^_$'        { 'shift-minus'; break }
             default      { throw "测试脚本尚未映射字符: '$character'" }
         }
         Send-Key $keyName
     }
     Send-Key "ret"
-    Start-Sleep -Milliseconds 350
+    Clear-Buffer
+    Start-Sleep -Milliseconds 300
 }
 
 function Save-Screen([string]$tag) {
     $path = Join-Path $tempDir "vga_$tag.bin"
     Remove-Item $path -ErrorAction SilentlyContinue
     $writer.WriteLine("pmemsave 0xb8000 4000 $path")
-    Start-Sleep -Milliseconds 600
+    Start-Sleep -Milliseconds 300
     Clear-Buffer
     return (Read-ScreenText $path)
+}
+
+# 反复抓屏直到出现期望文本，避免依赖"等多久才稳定"这种脆弱假设
+function Wait-ForText([string]$needle, [string]$tag, [int]$timeoutMs = 5000) {
+    $deadline = (Get-Date).AddMilliseconds($timeoutMs)
+    $screen = ""
+    do {
+        $screen = Save-Screen $tag
+        if ($screen -like "*$needle*") {
+            return $screen
+        }
+        Start-Sleep -Milliseconds 150
+    } while ((Get-Date) -lt $deadline)
+    return $screen
 }
 
 # ---------------------------------------------------------------- 测试用例
@@ -138,6 +158,15 @@ $cases = @(
     @{ tag = "cat";       input = "cat readme.txt";   expect = "hobby kernel" },
     @{ tag = "cat_nested";input = "cat docs/notes.txt"; expect = "Deliberate non-goals" },
     @{ tag = "info";      input = "info";             expect = "label 'SYSTEM'" },
+    @{ tag = "lfn";       input = "ls";               expect = "a long file name.txt" },
+    # 这个文件比屏幕长，只能校验结尾附近的文字，开头会被滚出可视区
+    @{ tag = "cat_lfn";   input = 'cat "a long file name.txt"'; expect = "bye for now" },
+    @{ tag = "write";     input = "write notes.txt hello smoke"; expect = "wrote" },
+    @{ tag = "cat_new";   input = "cat notes.txt";    expect = "hello smoke" },
+    @{ tag = "write_sub"; input = "write docs/made.txt in a subdir"; expect = "wrote" },
+    @{ tag = "cat_sub";   input = "cat docs/made.txt"; expect = "in a subdir" },
+    @{ tag = "rm";        input = "rm notes.txt docs/made.txt"; expect = "removed" },
+    @{ tag = "rm_gone";   input = "cat notes.txt";    expect = "no such file" },
     @{ tag = "mem";       input = "mem";              expect = "E820 memory map" },
     @{ tag = "bad";       input = "foo";              expect = "unknown command: foo" }
 )
@@ -145,15 +174,17 @@ $cases = @(
 $failures = 0
 Clear-Buffer
 
+$caseIndex = 0
 foreach ($case in $cases) {
+    $caseIndex++
     if ($case.input) {
         Send-Line $case.input
     }
-    $screen = Save-Screen $case.tag
+    $screen = Wait-ForText $case.expect $case.tag
     if ($screen -like "*$($case.expect)*") {
-        Write-Host ("[ PASS ] {0,-12} 期望包含 '{1}'" -f $case.tag, $case.expect) -ForegroundColor Green
+        Write-Host ("[{0,2}/{1}] PASS  {2,-12} 包含 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Green
     } else {
-        Write-Host ("[ FAIL ] {0,-12} 未找到 '{1}'" -f $case.tag, $case.expect) -ForegroundColor Red
+        Write-Host ("[{0,2}/{1}] FAIL  {2,-12} 缺少 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Red
         $failures++
     }
 }
