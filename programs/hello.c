@@ -1,56 +1,81 @@
-/* hello.c — M0 示例程序
+/* hello.c — M1 示例程序：跑在 ring 3，所有输出都走 int 0x80
  *
- * 编译成平铺二进制，由内核加载到 0x400000 并调用。
- * 注意 program_entry 必须是文件里定义的第一个函数：构建脚本会断言它落在
- * 镜像偏移 0，也就是加载地址本身。辅助函数因此放在它后面并前置声明。
+ * program_entry 必须是文件里定义的第一个函数（入口要落在镜像偏移 0），
+ * 辅助函数因此放在它后面并前置声明。
+ * 它不能 return——用户栈上没有返回地址——结束程序只能靠 sys_exit()。
  */
 #include "program.h"
+#include "syscall.h"
 
-static uint32_t checksum(const char *text);
-static void write_uint(const program_api_t *api, uint32_t value);
+static void     write_str(const char *text);
+static void     write_uint(uint32_t value);
+static void     write_hex(uint32_t value);
+static uint32_t read_cs(void);
+static uint32_t text_length(const char *text);
 
-int program_entry(const program_api_t *api)
+void program_entry(void)
 {
-    if (api == NULL || api->magic != PROGRAM_API_MAGIC) {
-        return 1;                               /* API 版本不对，直接退出 */
-    }
+    uint32_t cs = read_cs();
 
-    api->write("Hello from a loaded program!\n");
-    api->write("I am a flat binary read from the FAT16 disk,\n");
-    api->write("loaded at 0x400000 and called by the kernel.\n\n");
+    write_str("Hello from ring 3!\n");
+    write_str("my cs = ");
+    write_hex(cs);
+    write_str(", cpl = ");
+    write_uint(cs & 3u);
+    write_str("\n\n");
 
-    /* 算点东西，证明是真的在执行指令，而不是把字符串搬上屏幕 */
+    write_str("Every line here went through int 0x80: no direct access\n");
+    write_str("to the VGA buffer, the disk, or any I/O port.\n\n");
+
     uint32_t total = 0;
     for (uint32_t i = 1; i <= 10; i++) {
         total += i * i;
     }
+    write_str("sum of squares 1..10 = ");
+    write_uint(total);
+    write_str("\n");
 
-    api->write("sum of squares 1..10 = ");
-    write_uint(api, total);
-    api->write("\n");
+    static const char payload[] = "payload\n";
+    int written = sys_write(payload, text_length(payload));
+    write_str("sys_write() returned ");
+    write_uint((uint32_t)written);
+    write_str(" bytes\n");
 
-    api->write("checksum(\"hello\") = ");
-    write_uint(api, checksum("hello"));
-    api->write("\n");
+    /* 故意传一个内核地址：系统调用应该在入口就把它挡下来 */
+    int rejected = sys_write((const char *)(uintptr_t)0x9000u, 4);
+    write_str("write to kernel memory rejected: ");
+    write_str((rejected < 0) ? "yes" : "no");
+    write_str("\n");
 
-    api->write("done, returning to the kernel\n");
-    return 0;
+    write_str("calling sys_exit(0)\n");
+    sys_exit(0);
 }
 
-/* 简单的字符串散列，用来产出一些不可预知的数字 */
-static uint32_t checksum(const char *text)
+/* cs 的低两位就是当前特权级：0 = 内核，3 = 用户 */
+static uint32_t read_cs(void)
 {
-    uint32_t sum = 0;
+    uint32_t cs;
 
-    while (*text != '\0') {
-        sum = sum * 31u + (uint32_t)(uint8_t)*text;
-        text++;
-    }
-    return sum;
+    __asm__ __volatile__("mov %%cs, %0" : "=r"(cs));
+    return cs;
 }
 
-/* 程序里没有 kprintf，自己实现一个十进制输出：这本身就是"程序自带运行时"的雏形 */
-static void write_uint(const program_api_t *api, uint32_t value)
+static void write_str(const char *text)
+{
+    sys_write(text, text_length(text));
+}
+
+static uint32_t text_length(const char *text)
+{
+    uint32_t length = 0;
+
+    while (text[length] != '\0') {
+        length++;
+    }
+    return length;
+}
+
+static void write_uint(uint32_t value)
 {
     char buffer[12];
     int length = 0;
@@ -65,7 +90,18 @@ static void write_uint(const program_api_t *api, uint32_t value)
         buffer[i] = buffer[length - 1 - i];
         buffer[length - 1 - i] = swap;
     }
-    buffer[length] = '\0';
+    sys_write(buffer, (uint32_t)length);
+}
 
-    api->write(buffer);
+static void write_hex(uint32_t value)
+{
+    static const char digits[] = "0123456789abcdef";
+    char buffer[6];
+
+    buffer[0] = '0';
+    buffer[1] = 'x';
+    for (int i = 0; i < 4; i++) {
+        buffer[2 + i] = digits[(value >> (12 - i * 4)) & 0xFu];
+    }
+    sys_write(buffer, 6);
 }

@@ -13,6 +13,7 @@
 extern _isr_dispatch
 global _isr_stub_table
 global _isr_spurious
+global _isr_syscall
 
 section .text
 
@@ -81,6 +82,14 @@ ISR_NOERR 44
 ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
+
+; ---- 系统调用 int 0x80 ----
+; 和普通中断的唯一区别是 IDT 里这一项的 DPL=3（见 idt_set_user_gate），
+; 这样 ring 3 才被允许执行 int 0x80。栈帧格式完全一样，所以复用 isr_common。
+_isr_syscall:
+    push dword 0
+    push dword 0x80
+    jmp isr_common
 
 ; 向量 48~255 本不该被触发（PIC 已全部屏蔽），指向这里便于定位问题
 _isr_spurious:

@@ -1,22 +1,34 @@
 # SYSTEM — 一个 x86-32 玩具内核
 
-从裸机引导到带交互式 shell 的 32 位内核：自带 FAT16 文件系统驱动、PS/2 键盘驱动，
-以及一套 E820 内存布局查询。不用任何操作系统、libc 或运行时。
+从裸机引导到带交互式 shell 的 32 位内核：自带 FAT16 文件系统驱动、PS/2 键盘驱动、
+E820 内存布局查询，以及一套"用户段 + TSS + `int 0x80`"的 ring 3 执行环境。
+不用任何操作系统、libc 或运行时。
 
 ```
+[ ok ] GDT + TSS (ring 3 segments)
 [ ok ] IDT
+[ ok ] int 0x80 (DPL 3)
 [ ok ] 8259A remap
 [ ok ] PS/2 keyboard (IRQ1)
 [ ok ] ATA disk
 [ ok ] FAT16 filesystem
+[ ok ] user program area (E820)
 
 Type 'help' for a list of commands.
 
 system> ls
-DOCS          <DIR>
-HELLO.TXT     450 bytes
-README.TXT    600 bytes
-3 entries
+a long file name.txt  585 bytes
+crash.bin             12300 bytes
+DOCS                  <DIR>
+hello.bin             12344 bytes
+HELLO.TXT             450 bytes
+README.TXT            600 bytes
+6 entries
+system> run hello.bin
+Hello from ring 3!
+my cs = 0x001b, cpl = 3
+...
+program exited with status 0
 ```
 
 ---
@@ -80,28 +92,36 @@ VMware 不能直接加载 raw 镜像，需要先转成 VMDK：
 
 ```
 boot/
-  boot.asm          两阶段引导器：E820 收集、boot_info、A20、GDT、进保护模式
+  boot.asm          两阶段引导器：E820 收集、boot_info、A20、最小 GDT、进保护模式
   entry.asm         C 入口桩，_start 固定在镜像首字节 0x9000
 kernel/
   main.c            初始化顺序与启动自检
   shell.c           命令行：命令表 + 分发 + 行编辑
+  loader.c          把平铺二进制读进 0x400000，然后切到 ring 3
+  syscall.c         int 0x80 分发与实现（exit / write）
   include/          各模块头文件（内核对外契约都在这里）
   arch/
-    isr.asm         48 个中断/异常入口桩，统一栈帧
-    idt.c           IDT 安装与中断分发、异常恐慌
-    pic.c           8259A 重映射与屏蔽控制
+    gdt.c           完整 GDT + TSS：用户段、esp0、无 I/O 位图
+    gdt.asm         装载 GDT（含远跳转重载 cs）与 ltr
+    usermode.asm     user_enter/user_exit：ring 0 <-> ring 3 与栈/eflags 恢复
+    isr.asm          48 个异常/IRQ 桩 + int 0x80 桩，统一栈帧
+    idt.c            IDT 安装（含 DPL3 门）、中断分发、异常处理
+    pic.c            8259A 重映射与屏蔽控制
   drivers/
-    console.c       VGA 文本控制台 + kprintf
-    keyboard.c      PS/2 键盘 IRQ1，扫描码集 1 → ASCII
-    ata.c           ATA PIO，28 位 LBA
+    console.c        VGA 文本控制台 + kprintf
+    keyboard.c       PS/2 键盘 IRQ1，扫描码集 1 → ASCII
+    ata.c            ATA PIO，28 位 LBA
   fs/
-    fat16.c         FAT16 只读：BPB、目录遍历、簇链、路径解析
+    fat16.c          FAT16 读写：BPB、目录遍历、簇链、长文件名
   lib/
-    string.c        memset/memcpy/strlen 等最小实现
+    string.c         memset/memcpy/strlen 等最小实现
+programs/
+  hello.c            ring 3 示例：打印、算数、拒绝非法指针、sys_exit
+  crash.c            故意触发 #GP，验证"只杀程序不杀内核"
 tools/
-  mkdisk.py         把 fsroot/ 打包成 FAT16 镜像
-  check_ascii.py    检查会被打印的字符串是否为 ASCII
-  smoke_test.ps1    QEMU 端到端回归测试
+  mkdisk.py          把 fsroot/ 打包成 FAT16 镜像
+  check_ascii.py     检查会被打印的字符串是否为 ASCII
+  smoke_test.ps1     QEMU 端到端回归测试
 fsroot/             数据盘里的文件（改这里，重新构建即可）
 ```
 
@@ -116,7 +136,7 @@ fsroot/             数据盘里的文件（改这里，重新构建即可）
 | `cat <文件>` | 打印文件内容，如 `cat docs/notes.txt` |
 | `write <文件> [文本...]` | 创建或覆盖文件，如 `write notes.txt hello` |
 | `rm <文件>...` | 删除文件，可以一次删多个 |
-| `run <文件.bin>` | 加载并执行一个平铺二进制程序 |
+| `run <文件.bin>` | 在 ring 3 运行一个平铺二进制程序 |
 | `mem` | 打印 E820 内存表（64 位地址） |
 | `info` | 磁盘型号、容量、FAT16 参数 |
 | `clear` | 清屏 |
@@ -132,46 +152,81 @@ system> write "my report.txt" hello
 
 ---
 
----
+## 用户态与系统调用（M1）
 
-## 程序加载（M0）
-
-`run hello.bin` 会把文件读进 0x400000 然后调用它——这是内核第一次执行
-"不属于自己"的代码。
+`run hello.bin` 现在真的把程序扔进 ring 3：内核装好带 DPL=3 段的 GDT 和 TSS，
+用 `iret` 切特权级，程序的所有输出都必须经过 `int 0x80`。
 
 ```
 system> run hello.bin
-Hello from a loaded program!
-I am a flat binary read from the FAT16 disk,
-loaded at 0x400000 and called by the kernel.
+Hello from ring 3!
+my cs = 0x001b, cpl = 3
+
+Every line here went through int 0x80: no direct access
+to the VGA buffer, the disk, or any I/O port.
 
 sum of squares 1..10 = 385
-checksum("hello") = 99162322
-done, returning to the kernel
+payload
+sys_write() returned 8 bytes
+write to kernel memory rejected: yes
+calling sys_exit(0)
 program exited with status 0
 ```
 
-程序与内核之间的契约只有 `kernel/include/program.h` 里的一个结构体：
+`cs = 0x001b` 的低两位就是 CPL，3 表示这段代码确实跑在用户态——这个数字是
+程序自己用 `mov %cs` 读出来打印的，不是内核替它说的。
+
+### 系统调用 ABI
+
+参数全走寄存器（照 Linux i386 的习惯），返回值放 `eax`：
+
+| 调用 | 号 | ebx | ecx | 返回 |
+|------|----|-----|-----|------|
+| `SYS_EXIT` | 1 | 退出码 | — | 不返回 |
+| `SYS_WRITE` | 2 | 缓冲区 | 长度 | 写入的字节数 |
+
+错误统一为负数：`SYS_ERR_INVALID = -1`（未知调用号）、`SYS_ERR_FAULT = -2`
+（缓冲区越界），用户程序判断 `< 0` 即可。内核不会直接相信用户指针：缓冲区必须
+整个落在程序自己的地址范围里（镜像窗口 `0x400000` 起 512 KiB，或用户栈
+`0x7F0000`~`0x800000`），否则拒绝——`write to kernel memory rejected: yes`
+那一行就是拿内核地址 `0x9000` 试出来的。
+
+程序侧不需要任何库，`kernel/include/syscall.h` 里的两个 `static inline` 包装
+各自只有一条 `int $0x80`：
 
 ```c
-typedef struct {
-    uint32_t magic;                    /* PROGRAM_API_MAGIC */
-    void (*write)(const char *text);   /* 输出到控制台 */
-} program_api_t;
-
-int program_entry(const program_api_t *api);   /* 入口，return 即退出 */
+sys_write("Hello from ring 3!\n", 20);   /* 一条 int 0x80，没有 printf */
+sys_exit(0);
 ```
 
-约束（构建脚本会断言，不满足直接报错）：
+### 程序侧的约束
 
-1. 平铺二进制，入口必须落在镜像偏移 0，即 0x400000；
-2. 入口符号固定为 `program_entry`，且是源文件里第一个定义的函数
-   （编译加 `-fno-toplevel-reorder` 固定顺序）；
-3. `.bss` 同样用 `objcopy` 物化进镜像。
+1. 平铺二进制，入口符号固定为 `program_entry`，且必须是源文件里第一个定义的
+   函数（编译加 `-fno-toplevel-reorder`，构建脚本断言它落在 `0x400000`）；
+2. 签名是 `void program_entry(void)`，并且**不能 return**：用户栈上没有返回地址，
+   `ret` 只会跳到垃圾地址。结束程序只能调用 `sys_exit()`；
+3. 只有 `sys_exit` / `sys_write` 两个调用，没有 libc、没有文件系统、没有堆；
+4. `.bss` 同样用 `objcopy` 物化进镜像。
 
-**这个阶段的已知限制**：程序跑在 ring 0、和内核共享地址空间。它写坏内存或者
-死循环，内核会一起挂掉。这不是疏忽，是 M0 的定位——先验证"能加载、能执行"，
-隔离和系统调用留给 M1。
+### 用户态出错会怎样
+
+`run crash.bin` 在 ring 3 执行 `cli`（特权指令，IOPL=0 时不允许），CPU 抛 `#GP`：
+
+```
+system> run crash.bin
+about to execute 'cli' in ring 3...
+[user] program terminated: General Protection (#13) at eip=0x00400012
+program exited with status -14
+system> ls
+```
+
+内核只终止这一个程序，shell 继续可用：异常处理看到 `cs` 的 CPL=3，就把栈直接
+恢复到 `program_run` 的调用点，退出码是 `-(向量号 + 1)`。
+
+**这个阶段的已知限制**：没有分页，ring 3 仍然能读写内核内存、直接跳到内核代码里
+执行。M1 买到的是**特权隔离**（不能关中断、不能碰端口、只能通过系统调用请求服务），
+不是内存隔离；程序死循环也仍然会卡住整个机器。前者是 M2（分页）要解决的，后者是
+M3（定时器 + 抢占）要解决的。
 
 ---
 
@@ -182,11 +237,21 @@ int program_entry(const program_api_t *api);   /* 入口，return 即退出 */
 0x04000   boot_info     引导器写给内核的交接信息（见 include/boot_info.h）
 0x05000   E820 表       最多 64 条，每条 24 字节
 0x07C00   stage1        引导扇区
-0x07E00   stage2        GDT + 进入保护模式
-0x09000   kernel        内核镜像（.text 起点，16 字节对齐）
-0x90000   栈顶          ESP 初始值，向下生长
+0x07E00   stage2        最小 GDT + 进入保护模式
+0x09000   kernel        内核镜像（.text 起点），含 GDT/TSS、IDT 和用户态入口栈
+0x90000   内核栈顶      ESP 初始值，向下生长
 0xB8000   VGA 文本缓冲
+0x400000  程序镜像      run 加载的平铺二进制，最大 512 KiB
+0x7F0000  用户栈        64 KiB，栈顶 0x800000，向下生长
 ```
+
+为什么内核有两块栈：`0x90000` 是 `_start` 拿到的引导栈，shell 的整条调用链都压在
+它下面；TSS 的 `esp0` 指向 `.bss` 里另一块 16 KiB 的栈，用户态被中断或执行
+`int 0x80` 时 CPU 从 `esp0` 开始压栈。两块不能是同一处——否则压进去的栈帧会正好
+覆盖 shell 里挂起的调用帧，程序退出后回到的就是一个被写烂的现场。
+
+`build.ps1` 会断言内核镜像末端（含 `.bss`）留在 `0x90000` 之下，保证这两块栈不会
+互相踩到。
 
 `0x9000` 这个地址由三处约定共同保证，`build.ps1` 会逐一断言：
 
@@ -213,6 +278,25 @@ int program_entry(const program_api_t *api);   /* 入口，return 即退出 */
 **中断处理只做最少的事**。IRQ1 处理器只取出扫描码、翻译成字符、塞进环形缓冲，
 不碰控制台，避免在中断上下文里产生重入。shell 主循环用 `hlt` 睡眠等待。
 
+**用户程序就是一次嵌套调用**。没有调度器，`user_enter()` 用 `iret` 掉进 ring 3，
+`sys_exit` 把 `esp` 恢复到 `user_enter` 的调用点再 `ret`，于是 `program_run()`
+看到的就是一个普通函数调用，返回值就是退出码。这条路上有两个必须手工维护的细节：
+
+- **`eflags` 要自己恢复**：`int 0x80` 用的是中断门，CPU 进来时清掉 IF，平时靠
+  `iret` 恢复，但 `user_exit` 直接 `ret` 回去、不经过 `iret`。一开始没恢复，
+  结果第一个程序退出后内核就在关中断状态下跑，键盘彻底不响应（屏幕上什么都正常，
+  只有输入没了）。
+- **被调用者保存寄存器要备份**：`ebx/esi/edi/ebp` 在 C 调用约定里由被调用者保存，
+  而用户程序可以随便踩它们。
+
+**用户态异常只杀程序**。异常处理先看 `cs` 的低两位：CPL=3 就打印一行诊断、把栈
+恢复到调用点、退出码设为 `-(向量号 + 1)`；CPL=0 才打印完整现场并停机。这样一个
+有 bug 的程序不会顺手带走整个系统。
+
+**TSS 只在必要的地方用**。没有硬件任务切换（不 `ljmp` 到 TSS 选择子），TSS 只提供
+`ss0/esp0` 和"没有 I/O 位图"两件事——后者让 ring 3 的 `in`/`out` 一律 `#GP`，
+用户程序想碰硬件只能走系统调用。
+
 **写盘先改 FAT、再写目录项**。创建一个文件的顺序是：分配簇并串链 → 写数据扇区 →
 写 LFN 条目 → 最后写短名条目。短名条目是提交点，前面任何一步失败都不会留下
 "有目录项但数据没写"的文件。每个 FAT 扇区都是"读-改-写"，并且同步所有 FAT 副本。
@@ -231,7 +315,9 @@ int program_entry(const program_api_t *api);   /* 入口，return 即退出 */
 | 建目录 / 改名 / 截断 | 只做了"建文件、覆盖、删除"三件事 |
 | 崩溃一致性 | 写到一半掉电可能留下孤儿簇，没有日志或双写 |
 | 超过 63 字符的长名 | 内核按 63 字符截断显示 |
-| 多任务 / 用户态 / 分页 | 当前阶段不需要，加了会把重点淹没 |
+| 分页 / 内存隔离 | M2 的事：现在 ring 3 仍能直接读写内核内存 |
+| 多任务 / 抢占 | M3 的事：没有定时器，程序死循环会卡住整个系统 |
+| 程序读写文件 | 只有 `exit` 和 `write` 两个系统调用，文件相关调用留给 M4 |
 | 定时器 IRQ | 除 IRQ1 外全部屏蔽，shell 不需要 tick |
 | 64 位 | 按要求保持 32 位 |
 
@@ -240,22 +326,26 @@ int program_entry(const program_api_t *api);   /* 入口，return 即退出 */
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）：
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 25 项，其中 7 项专测
+ring 3 与系统调用：
 
 ```
-[ 1/17] PASS  boot          包含 'FAT16 filesystem'
-[ 2/17] PASS  help          包含 'list all commands'
+[ 1/25] PASS  boot          包含 'FAT16 filesystem'
+[ 2/25] PASS  help          包含 'list all commands'
 ...
-[ 8/17] PASS  lfn           包含 'a long file name.txt'
-[ 9/17] PASS  cat_lfn       包含 'bye for now'
-[10/17] PASS  write         包含 'wrote'
-[11/17] PASS  cat_new       包含 'hello smoke'
-[12/17] PASS  write_sub     包含 'wrote'
-[13/17] PASS  cat_sub       包含 'in a subdir'
-[14/17] PASS  rm            包含 'removed'
-[15/17] PASS  rm_gone       包含 'no such file'
+[16/25] PASS  run           包含 'Hello from ring 3!'
+[17/25] PASS  run_ring3     包含 'cs = 0x001b'
+[18/25] PASS  run_reject    包含 'write to kernel memory rejected: yes'
+[19/25] PASS  run_exit      包含 'program exited with status 0'
+[20/25] PASS  run_crash     包含 'program terminated'
+[21/25] PASS  run_fault     包含 'General Protection (#13)'
+[22/25] PASS  run_status    包含 'program exited with status -14'
+[23/25] PASS  alive         包含 'README.TXT'
 ...
 ```
+
+`run_ring3` 校验程序自己读出的 `cs`，`alive` 在崩溃之后接着执行 `ls`——这两条
+一起证明了"确实进了用户态"和"用户态崩溃没有带走内核"。
 
 写测试会改动数据盘，所以每次都先把 `build/disk.img` 复制一份再跑，保证测试可重复、
 仓库里的镜像不被污染。

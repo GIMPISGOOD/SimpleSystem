@@ -3,9 +3,11 @@
 #include "console.h"
 #include "io.h"
 #include "pic.h"
+#include "usermode.h"
 
-#define IDT_GATE_INTERRUPT 0x8E   /* 存在位 | DPL0 | 32 位中断门 */
-#define KERNEL_CODE_SEL    0x08   /* boot.asm 中 GDT 的代码段选择子 */
+#define IDT_GATE_KERNEL  0x8E   /* 存在位 | DPL0 | 32 位中断门 */
+#define IDT_GATE_USER    0xEE   /* 存在位 | DPL3 | 32 位中断门（int 0x80 用） */
+#define KERNEL_CODE_SEL  0x08   /* GDT 的代码段选择子（见 gdt.h） */
 
 typedef struct PACKED {
     uint16_t offset_low;
@@ -70,24 +72,30 @@ void interrupt_register(uint8_t vector, isr_handler_t handler)
     handlers[vector] = handler;
 }
 
-static void idt_set_gate(uint8_t vector, void (*handler)(void))
+static void idt_set_gate(uint8_t vector, void (*handler)(void), uint8_t flags)
 {
     uintptr_t address = (uintptr_t)handler;
 
     idt[vector].offset_low  = (uint16_t)(address & 0xFFFFu);
     idt[vector].selector    = KERNEL_CODE_SEL;
     idt[vector].zero        = 0;
-    idt[vector].flags       = IDT_GATE_INTERRUPT;
+    idt[vector].flags       = flags;
     idt[vector].offset_high = (uint16_t)((address >> 16) & 0xFFFFu);
+}
+
+void idt_set_user_gate(uint8_t vector, void (*handler)(void))
+{
+    idt_set_gate(vector, handler, IDT_GATE_USER);
 }
 
 void idt_init(void)
 {
     for (uint32_t vector = 0; vector < 48; vector++) {
-        idt_set_gate((uint8_t)vector, (void (*)(void))isr_stub_table[vector]);
+        idt_set_gate((uint8_t)vector, (void (*)(void))isr_stub_table[vector],
+                     IDT_GATE_KERNEL);
     }
     for (uint32_t vector = 48; vector < IDT_VECTOR_COUNT; vector++) {
-        idt_set_gate((uint8_t)vector, isr_spurious);
+        idt_set_gate((uint8_t)vector, isr_spurious, IDT_GATE_KERNEL);
     }
 
     idt_descriptor.limit = (uint16_t)(sizeof(idt) - 1);
@@ -113,10 +121,27 @@ static void exception_panic(const registers_t *regs)
     }
 }
 
+/* 从 ring 3 掉进来的异常：只终止那个程序，内核继续活着。
+ *
+ * 能做到这一点是因为 user_exit() 可以直接把栈恢复到 program_run 的调用点。
+ * 如果异常发生在内核里（cs 的 CPL=0），现场就没救了，只能停机。 */
+static void user_exception(registers_t *regs)
+{
+    console_set_color(VGA_YELLOW, VGA_BLACK);
+    kprintf("[user] program terminated: %s (#%u) at eip=0x%08x\n",
+            exception_names[regs->int_no], regs->int_no, regs->eip);
+    console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+
+    user_exit(-(int)regs->int_no - 1);
+}
+
 /* isr.asm 的 isr_common 调用此函数 */
 void isr_dispatch(registers_t *regs)
 {
     if (regs->int_no < IDT_VECTOR_IRQ_BASE) {
+        if ((regs->cs & 3u) == 3u) {
+            user_exception(regs);
+        }
         exception_panic(regs);
     }
 

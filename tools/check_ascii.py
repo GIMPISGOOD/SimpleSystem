@@ -8,7 +8,7 @@ VGA 文本模式只有 8x16 的 ASCII/CP437 字形，没有中文字符。如果
 所以必须先剥掉注释再扫描，否则会误报。
 
 用法:
-    python tools/check_ascii.py kernel
+    python tools/check_ascii.py kernel programs
 退出码: 0 = 干净, 1 = 发现问题
 """
 
@@ -64,17 +64,20 @@ def strip_comments(source: str) -> str:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        print("usage: check_ascii.py <source-dir>", file=sys.stderr)
+    if len(sys.argv) < 2:
+        print("usage: check_ascii.py <source-dir>...", file=sys.stderr)
         return 2
 
-    root = pathlib.Path(sys.argv[1])
-    if not root.is_dir():
-        print(f"error: no such directory: {root}", file=sys.stderr)
-        return 2
+    roots = [pathlib.Path(argument) for argument in sys.argv[1:]]
+    for root in roots:
+        if not root.is_dir():
+            print(f"error: no such directory: {root}", file=sys.stderr)
+            return 2
 
     problems = 0
-    files = sorted(list(root.rglob("*.c")) + list(root.rglob("*.h")))
+    files = []
+    for root in roots:
+        files += sorted(list(root.rglob("*.c")) + list(root.rglob("*.h")))
 
     for path in files:
         source = path.read_text(encoding="utf-8", errors="replace")

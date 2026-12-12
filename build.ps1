@@ -9,7 +9,8 @@
 #
 # 关键不变量（第 4 步会断言，不满足直接报错）:
 #   .text 地址 == _start 地址 == boot.asm 的 KERNEL_BASE == 0x9000
-#   且 .bss 必须为空（内核不会清零 .bss，见 README）
+#   kernel.bin 必须覆盖到最高节区末端（.bss 已按实际长度补零写进镜像）
+#   内核镜像末端必须留在 0x90000 的引导栈顶之下（否则栈会长进内核数据）
 # =============================================================================
 
 param(
@@ -52,8 +53,9 @@ try {
     Write-Host "[1/7] 检查源码并编译内核" -ForegroundColor Cyan
 
     # VGA 文本模式只有 ASCII 字形，内核里任何会被打印的字符串都必须是 ASCII。
+    # 用户程序也一样——它们的输出最终也是写到同一块显存里。
     # 注释里的中文不受影响（工具会先剥掉注释再扫描）。
-    Invoke-Tool "python" @("tools/check_ascii.py", "kernel")
+    Invoke-Tool "python" @("tools/check_ascii.py", "kernel", "programs")
 
     $cflags = @(
         "-m32",
@@ -79,9 +81,9 @@ try {
         Write-Host ("      " + $relative)
     }
 
-    # ---- 3. 编译示例程序 ----
+    # ---- 2. 编译示例程序 ----
     # 程序是平铺二进制：链接在 PROGRAM_BASE，入口必须是镜像的第一个字节。
-    Write-Host "[3/7] 编译示例程序" -ForegroundColor Cyan
+    Write-Host "[2/7] 编译示例程序" -ForegroundColor Cyan
     $programDir = Join-Path $buildDir "programs"
     New-Item -ItemType Directory -Force -Path $programDir | Out-Null
     $programBase = 0x400000
@@ -122,17 +124,29 @@ try {
         Write-Host ("      {0}.bin {1} 字节 @ 0x{2:X}" -f $name, (Get-Item $bin).Length, $programBase)
     }
 
-    # ---- 4. 汇编 ----
-    Write-Host "[3/7] 汇编入口桩与中断桩" -ForegroundColor Cyan
-    $entryObj = Join-Path $objDir "entry.o"
-    $isrObj   = Join-Path $objDir "isr.o"
-    Invoke-Tool "nasm" @("-f", "win32", "boot/entry.asm", "-o", $entryObj)
-    Invoke-Tool "nasm" @("-f", "win32", "kernel/arch/isr.asm", "-o", $isrObj)
+    # ---- 3. 汇编 ----
+    Write-Host "[3/7] 汇编入口桩、中断桩与特权级切换" -ForegroundColor Cyan
+    $asmObjects = @()
 
-    # ---- 3. 链接（entry.o 必须排第一，_start 才会落在镜像首字节）----
+    # entry.o 必须排在所有目标文件之前，_start 才会落在镜像首字节
+    $entryObj = Join-Path $objDir "entry.o"
+    Invoke-Tool "nasm" @("-f", "win32", "boot/entry.asm", "-o", $entryObj)
+    $asmObjects += $entryObj
+
+    # kernel/arch 下的汇编文件自动收集：新增一个 .asm 不需要改构建脚本。
+    # 对象名加 asm_ 前缀，避免和同目录同名的 .c（例如 arch/gdt.c + arch/gdt.asm）撞车。
+    foreach ($source in (Get-ChildItem -Path "kernel/arch" -Filter *.asm | Sort-Object Name)) {
+        $relative = "asm_" + ($source.FullName.Substring($root.Length + 1) -replace '[\\/]', '_')
+        $object   = Join-Path $objDir ($relative -replace '\.asm$', '.o')
+        Invoke-Tool "nasm" @("-f", "win32", $source.FullName, "-o", $object)
+        $asmObjects += $object
+        Write-Host ("      " + $relative)
+    }
+
+    # ---- 4. 链接（entry.o 必须排第一，_start 才会落在镜像首字节）----
     Write-Host "[4/7] 链接 kernel.elf" -ForegroundColor Cyan
     $kernelElf = Join-Path $buildDir "kernel.elf"
-    $linkObjects = @($entryObj, $isrObj) + $objects
+    $linkObjects = $asmObjects + $objects
     # --image-base=0x8000: PE 首个节区落在 base+0x1000，.text 恰好是 0x9000
     # 写成 0x9000 会让 .text 跑到 0xA000，所有绝对地址偏移 0x1000，表现为黑屏卡死。
     Invoke-Tool "ld" (@("-m", "i386pe", "--image-base=0x8000", "-e", "_start",
@@ -179,6 +193,12 @@ try {
         throw ("kernel.bin 大小异常: 实际 $actualBinarySize, 期望 $expectedBinarySize (镜像未覆盖全部节区)")
     }
     Write-Host ("      kernel.bin {0} 字节, 覆盖到 0x{1:X4}（含 .bss 零填充）" -f $actualBinarySize, $maxEnd)
+
+    # 引导器把 esp 设在 0x90000 并向下生长；内核镜像（含 .bss 里的中断栈）必须
+    # 完全留在它下面，否则深一点的调用链就会写进内核自己的数据。
+    if ($maxEnd -ge 0x90000) {
+        throw ("内核镜像末端 0x{0:X4} 已越过引导栈顶 0x90000（栈会踩到内核数据）" -f $maxEnd)
+    }
 
     # ---- 5. 引导器 ----
     Write-Host "[5/7] 汇编引导器" -ForegroundColor Cyan

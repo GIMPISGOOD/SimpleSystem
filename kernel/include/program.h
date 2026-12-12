@@ -1,30 +1,31 @@
-/* program.h — M0 阶段的程序 ABI
+/* program.h — 用户程序的加载布局与 ABI
  *
- * 这是"程序"和内核之间唯一的契约。M0 的定位是"能加载、能执行"，
- * 程序仍然运行在 ring 0、和内核共享同一个地址空间，所以接口只是几个
- * 函数指针；到 M1 引入 int 0x80 系统调用后，这一层会被替换掉。
+ * 程序是一个平铺二进制（objcopy -O binary 的产物），由内核读进 PROGRAM_BASE，
+ * 然后在 ring 3 从镜像第一个字节开始执行。
  *
- * 程序必须满足：
- *   1. 是一个平铺二进制（objcopy -O binary 的产物），第一条指令就是入口；
- *   2. 入口符号名固定为 program_entry，签名如下；它必须是源文件里第一个
- *      定义的函数（编译时用 -fno-toplevel-reorder 固定顺序，构建脚本还会
- *      断言它的链接地址正好等于 PROGRAM_BASE）；
- *   3. 正常 return 表示结束，返回值即退出码。
+ * 程序侧必须满足：
+ *   1. 入口符号固定为 program_entry，签名 void program_entry(void)；
+ *   2. 它必须是源文件里第一个定义的函数（编译时用 -fno-toplevel-reorder 固定
+ *      顺序，构建脚本还会断言它的链接地址正好等于 PROGRAM_BASE）；
+ *   3. 它不能 return。用户栈上没有返回地址，ret 只会跳到一个垃圾地址；
+ *      结束程序的唯一方式是 sys_exit()（见 syscall.h）。
+ *
+ * 程序能做的一切都通过 int 0x80：它没有 kprintf、没有 VGA 缓冲、也没有端口
+ * 访问权限（TSS 没有 I/O 位图）。M1 仍然没有分页，所以“不能读写内核内存”
+ * 这一点只靠约定和系统调用入口的指针检查来维持，真正的隔离是 M2 的事。
  */
 #ifndef KERNEL_PROGRAM_H
 #define KERNEL_PROGRAM_H
 
 #include "types.h"
 
-#define PROGRAM_BASE        0x400000u        /* 4 MiB，位于 E820 的可用内存区 */
-#define PROGRAM_MAX_BYTES   (512u * 1024u)
-#define PROGRAM_API_MAGIC   0x30524750u      /* 'PRG0' */
+#define PROGRAM_BASE        0x400000u          /* 4 MiB：镜像加载地址 */
+#define PROGRAM_MAX_BYTES   (512u * 1024u)     /* 镜像含 .bss 的上限 */
 
-typedef struct {
-    uint32_t magic;                          /* 必须是 PROGRAM_API_MAGIC */
-    void (*write)(const char *text);         /* 输出到控制台，'\0' 结尾 */
-} program_api_t;
-
-typedef int (*program_entry_t)(const program_api_t *api);
+/* 用户栈：64 KiB，栈顶在 8 MiB，向下生长。
+ * 和镜像分开是有意的——程序把栈写穿时不会踩到自己的代码和数据。 */
+#define PROGRAM_STACK_TOP   0x800000u
+#define PROGRAM_STACK_BYTES (64u * 1024u)
+#define PROGRAM_STACK_BASE  (PROGRAM_STACK_TOP - PROGRAM_STACK_BYTES)
 
 #endif /* KERNEL_PROGRAM_H */

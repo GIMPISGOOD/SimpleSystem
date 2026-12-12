@@ -167,10 +167,19 @@ $cases = @(
     @{ tag = "cat_sub";   input = "cat docs/made.txt"; expect = "in a subdir" },
     @{ tag = "rm";        input = "rm notes.txt docs/made.txt"; expect = "removed" },
     @{ tag = "rm_gone";   input = "cat notes.txt";    expect = "no such file" },
-    @{ tag = "run";       input = "run hello.bin";    expect = "sum of squares 1..10 = 385" },
-    @{ tag = "run_exit";  input = "run hello.bin";    expect = "program exited with status 0" },
-    @{ tag = "mem";       input = "mem";              expect = "E820 memory map" },
-    @{ tag = "bad";       input = "foo";              expect = "unknown command: foo" }
+    # ---- ring 3 用户程序 ----
+    # cs 的低两位就是 CPL：0x1b 的 3 证明程序确实跑在 ring 3，而不是被内核直接调用
+    @{ tag = "run";        input = "run hello.bin";    expect = "Hello from ring 3!" },
+    @{ tag = "run_ring3";  input = "run hello.bin";    expect = "cs = 0x001b" },
+    @{ tag = "run_reject"; input = "run hello.bin";    expect = "write to kernel memory rejected: yes" },
+    @{ tag = "run_exit";   input = "run hello.bin";    expect = "program exited with status 0" },
+    # 用户态执行特权指令只杀程序，不杀内核：这两条是 M1 最关键的行为断言
+    @{ tag = "run_crash";  input = "run crash.bin";    expect = "program terminated" },
+    @{ tag = "run_fault";  input = "run crash.bin";    expect = "General Protection (#13)" },
+    @{ tag = "run_status"; input = "run crash.bin";    expect = "program exited with status -14" },
+    @{ tag = "alive";      input = "ls";               expect = "README.TXT" },
+    @{ tag = "mem";        input = "mem";              expect = "E820 memory map" },
+    @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" }
 )
 
 $failures = 0

@@ -1,21 +1,46 @@
-/* loader.c — 从文件系统加载平铺二进制并执行
+/* loader.c — 把文件读进用户地址空间，然后交给 ring 3 执行
  *
- * 这一步刻意做得尽可能小：
- *   读取整个文件 -> 校验大小 -> 把函数指针指向 PROGRAM_BASE -> 调用。
- * 没有重定位、没有段解析、没有参数传递——那些属于 M1 之后的工作。
+ * 这里刻意只做三件事：检查内存、读文件、切换特权级。
+ * 没有重定位、没有段解析、没有参数传递——那些属于 M5（ELF32）的工作。
  */
 #include "loader.h"
-#include "console.h"
+#include "boot_info.h"
 #include "fat16.h"
 #include "program.h"
 #include "types.h"
+#include "usermode.h"
 
-/* 程序能用的那一个输出接口：直接转发到内核控制台 */
-static void program_write(const char *text)
+/* [base, base + length) 是否完整落在同一条 E820 可用内存里 */
+static int range_is_usable(uint32_t base, uint32_t length)
 {
-    if (text != NULL) {
-        console_write(text);
+    const boot_info_t  *info    = boot_info();
+    const e820_entry_t *entries = boot_info_e820();
+    uint64_t end = (uint64_t)base + length;
+
+    for (uint32_t i = 0; i < info->e820_count; i++) {
+        if (entries[i].type != 1) {
+            continue;
+        }
+        if ((uint64_t)base >= entries[i].base &&
+            end <= entries[i].base + entries[i].length) {
+            return 1;
+        }
     }
+    return 0;
+}
+
+int program_init(void)
+{
+    if (boot_info()->magic != BOOT_INFO_MAGIC) {
+        return -1;
+    }
+    if (!range_is_usable(PROGRAM_BASE, PROGRAM_MAX_BYTES)) {
+        return -1;
+    }
+    if (!range_is_usable(PROGRAM_STACK_BASE, PROGRAM_STACK_BYTES)) {
+        return -1;
+    }
+    return 0;
 }
 
 int program_run(const char *path, int *status)
@@ -47,12 +72,8 @@ int program_run(const char *path, int *status)
         return FS_ERR_IO;                     /* 文件在读的过程中变短了 */
     }
 
-    program_api_t api;
-    api.magic = PROGRAM_API_MAGIC;
-    api.write = program_write;
-
-    program_entry_t entry_point = (program_entry_t)(uintptr_t)PROGRAM_BASE;
-    *status = entry_point(&api);
+    /* 进入 ring 3；程序调用 SYS_EXIT 后这个函数才返回，返回值就是退出码 */
+    *status = user_enter(PROGRAM_BASE, PROGRAM_STACK_TOP);
 
     return FS_OK;
 }

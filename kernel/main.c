@@ -2,20 +2,26 @@
  *
  * 初始化顺序是有依赖的，不能随意调换：
  *   console  -> 其余模块都可能打印
+ *   gdt      -> 装用户段和 TSS；IDT 里的门选择子也依赖它
  *   idt      -> 异常处理先就位，后面出错才能看见原因
+ *   syscall  -> 在 idt 之后安装 0x80 的 DPL3 门，覆盖默认的 spurious 项
  *   pic      -> 重映射后中断才不会和异常向量冲突
  *   keyboard -> 注册 IRQ1 处理函数并放开屏蔽
  *   ata/fs   -> 驱动文件系统
+ *   program  -> 用 E820 确认用户程序窗口与用户栈确实可用
  *   sti      -> 最后才开中断，此时所有处理函数都已就绪
  */
 #include "ata.h"
 #include "console.h"
 #include "fat16.h"
+#include "gdt.h"
 #include "idt.h"
 #include "io.h"
 #include "keyboard.h"
+#include "loader.h"
 #include "pic.h"
 #include "shell.h"
+#include "syscall.h"
 #include "types.h"
 
 static void print_banner(void)
@@ -45,8 +51,14 @@ void kernel_main(void)
     console_clear();
     print_banner();
 
+    gdt_init();
+    report("GDT + TSS (ring 3 segments)", 0);
+
     idt_init();
     report("IDT", 0);
+
+    syscall_init();
+    report("int 0x80 (DPL 3)", 0);
 
     pic_init();
     report("8259A remap", 0);
@@ -66,6 +78,13 @@ void kernel_main(void)
     if (fs_status != 0 && ata_status == 0) {
         kprintf("       hint: the disk answered IDENTIFY but has no FAT16 volume.\n");
         kprintf("             Is it build/disk.img, not a blank virtual disk?\n");
+    }
+
+    int program_status = program_init();
+    report("user program area (E820)", program_status);
+    if (program_status != 0) {
+        kprintf("       hint: the E820 map must cover the 512 KiB program window\n");
+        kprintf("             at 0x400000 and the 64 KiB user stack at 0x7F0000.\n");
     }
 
     cpu_sti();
