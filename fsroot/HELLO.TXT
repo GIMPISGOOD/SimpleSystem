@@ -1,0 +1,17 @@
+Hello from the virtual disk!
+
+Nothing in this file was compiled into the kernel. It lives in
+a FAT16 filesystem that tools/mkdisk.py packed into disk.img,
+and the kernel reads it over ATA PIO one 512-byte sector at a
+time, following the cluster chain in the FAT.
+
+Try these:
+
+    ls
+    ls DOCS
+    cat DOCS/NOTES.TXT
+    mem
+    info
+
+Notice that `cat README.TXT` works with upper or lower case:
+path lookup compares short names case-insensitively.

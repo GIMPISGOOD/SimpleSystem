@@ -1,0 +1,26 @@
+/* ata.h — ATA PIO 驱动（28 位 LBA）
+ *
+ * 只支持主通道(master)的中断/轮询读取，够用且足够简单。
+ */
+#ifndef KERNEL_ATA_H
+#define KERNEL_ATA_H
+
+#include "types.h"
+
+#define ATA_SECTOR_SIZE 512
+
+typedef struct {
+    int      present;
+    uint32_t sector_count;
+    char     model[41];
+} ata_device_t;
+
+/* 探测主通道 master，成功返回 0 */
+int ata_init(void);
+
+const ata_device_t *ata_device(void);
+
+/* 从 lba 起读 count 个扇区到 buf（buf 至少 count 字节）。成功返回 0 */
+int ata_read(uint32_t lba, uint8_t count, void *buf);
+
+#endif /* KERNEL_ATA_H */

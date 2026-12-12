@@ -1,4 +1,8 @@
-\build
-\iso_root
-*.iso
+# 构建产物
+/build/
+
+# 单独出现的二进制/中间文件（防止误提交）
+*.o
+*.elf
 *.bin
+*.iso

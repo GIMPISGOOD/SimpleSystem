@@ -1,0 +1,22 @@
+Design notes
+------------
+
+Kernel
+  * freestanding C: no libc, no runtime, no heap, no paging
+  * linked flat at 0x9000, entry stub keeps _start on the first byte
+  * interrupts: IDT (48 vectors) + 8259A remapped to 0x20..0x2F
+  * only IRQ1 (PS/2 keyboard) is unmasked
+
+Storage
+  * ATA PIO, 28-bit LBA, primary master
+  * FAT16, read-only, 8.3 short names, 2 KiB clusters
+
+Deliberate non-goals
+  * write support (no create/delete/rename)
+  * long file names (LFN entries are skipped)
+  * multitasking, user mode, virtual memory
+
+Why read-only?
+  Writing to a FAT volume safely needs free-cluster accounting,
+  directory entry reuse and crash consistency. That is a project
+  of its own and would hide the parts that matter at this stage.
