@@ -123,6 +123,8 @@ tools/
   check_ascii.py     检查会被打印的字符串是否为 ASCII
   smoke_test.ps1     QEMU 端到端回归测试
 fsroot/             数据盘里的文件（改这里，重新构建即可）
+docs/
+  ROADMAP.md        M1.5--M5 的实现方案与路线图（计划，未实施）
 ```
 
 ---
@@ -357,3 +359,13 @@ ring 3 与系统调用：
 Type = FAT           File System = FAT16
 Label = SYSTEM       Cluster Size = 2048
 ```
+
+---
+
+## 路线图
+
+M1 已经完成（ring 3 + `int 0x80`）。后续 M1.5--M5 的完整方案——包括 FAT32 与分区表、
+文件名上限、只读属性与 `mkdir`、字体、命令补齐，以及分页（M2）、定时器与抢占（M3）、
+进程（M4）、ELF32 与 libc（M5）——写在 [docs/ROADMAP.md](docs/ROADMAP.md)：
+每个阶段都带设计、改动文件、验收标准和风险。
+
