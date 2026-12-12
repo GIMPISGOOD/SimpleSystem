@@ -17,13 +17,20 @@ E820 内存布局查询，以及一套"用户段 + TSS + `int 0x80`"的 ring 3 �
 Type 'help' for a list of commands.
 
 system> ls
-a long file name.txt  585 bytes
-crash.bin             12300 bytes
-DOCS                  <DIR>
-hello.bin             12344 bytes
-HELLO.TXT             450 bytes
-README.TXT            600 bytes
-6 entries
+DOCS                  <DIR>  [ro]
+crash.bin             12300 bytes  [ro]
+hello.bin             12344 bytes  [ro]
+3 entries
+system> ls docs
+HELLO.TXT             450 bytes  [ro]
+NOTES.TXT             1164 bytes  [ro]
+README.TXT            1193 bytes  [ro]
+a long file name.txt  594 bytes  [ro]
+4 entries
+system> mkdir work
+created directory work
+system> rm docs/readme.txt
+rm: docs/readme.txt: read-only file
 system> run hello.bin
 Hello from ring 3!
 my cs = 0x001b, cpl = 3
@@ -140,7 +147,7 @@ tools/
   check_layout.py   构建期布局断言（链接地址、镜像覆盖、栈顶、入口位置）
   check_ascii.py    检查会被打印的字符串是否为 ASCII
   smoke_test.ps1    QEMU 端到端回归测试
-fsroot/             数据盘里的文件（改这里，重新构建即可）
+fsroot/             数据盘内容：DOCS/ 放文档，根目录放示例程序
 docs/
   ROADMAP.md        M1.5--M5 的实现方案与路线图（计划，未实施）
 ```
@@ -152,21 +159,26 @@ docs/
 | 命令 | 说明 |
 |------|------|
 | `help` | 列出所有命令 |
-| `ls [路径]` | 列出目录内容，如 `ls`、`ls docs` |
+| `ls [路径]` | 列出目录内容，如 `ls`、`ls docs`；只读项标 `[ro]` |
 | `cat <文件>` | 打印文件内容，如 `cat docs/notes.txt` |
 | `write <文件> [文本...]` | 创建或覆盖文件，如 `write notes.txt hello` |
 | `rm <文件>...` | 删除文件，可以一次删多个 |
+| `mkdir <目录>` | 新建目录，父目录必须已存在 |
+| `rmdir <目录>` | 删除空目录（非空会被拒） |
 | `run <文件.bin>` | 在 ring 3 运行一个平铺二进制程序 |
 | `mem` | 打印 E820 内存表（64 位地址） |
 | `info` | 磁盘型号、容量、FAT16 参数 |
 | `clear` | 清屏 |
 | `reboot` | 重启机器 |
 
-路径查找忽略大小写，`cat README.TXT` 与 `cat readme.txt` 等价。
+随盘文件（文档和示例程序）都带 FAT 只读位：`rm` 和 `write` 会回答
+`read-only file`。它们是 `mkdisk.py` 从 `fsroot/` 生成的，要改就改仓库再重新构建。
+
+路径查找忽略大小写，`cat DOCS/README.TXT` 与 `cat docs/readme.txt` 等价。
 长文件名带空格时用双引号包起来：
 
 ```
-system> cat "a long file name.txt"
+system> cat "docs/a long file name.txt"
 system> write "my report.txt" hello
 ```
 
@@ -327,6 +339,12 @@ M3（定时器 + 抢占）要解决的。
 写 LFN 条目 → 最后写短名条目。短名条目是提交点，前面任何一步失败都不会留下
 "有目录项但数据没写"的文件。每个 FAT 扇区都是"读-改-写"，并且同步所有 FAT 副本。
 
+**防误删靠属性，不靠目录**。随盘文档和示例程序都带 FAT 只读位（0x01），`rm` 和
+`write` 直接拒绝。把文档放进 `DOCS/` 只是让根目录干净，真正挡住手滑的是属性——
+而且它是标准 FAT 语义，Windows 资源管理器显示成"只读"，7-Zip 也认得。
+代价是系统内部解不开这个保护（没有 `chmod`），要改就改 `fsroot/` 重新构建，这对
+"随盘文档"正好是想要的行为。
+
 **文件系统按职责分文件，不按行数**。`fs_internal.h` 是唯一的内部分契约，六个文件
 各管一件事：卷几何（`mount.c`）、FAT 表（`table.c`）、目录结构与槽位（`dir.c`）、
 名字编码（`name.c`）、路径解析与对外接口（`api.c`）。这样加 FAT32 时只动前两个，
@@ -357,21 +375,26 @@ M3（定时器 + 抢占）要解决的。
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 25 项，其中 7 项专测
-ring 3 与系统调用：
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 35 项：文件系统读写、
+只读属性、目录增删、长文件名、ring 3 与系统调用。
 
 ```
-[ 1/25] PASS  boot          包含 'FAT16 filesystem'
-[ 2/25] PASS  help          包含 'list all commands'
+[ 1/35] PASS  boot          包含 'FAT16 filesystem'
+[ 2/35] PASS  help          包含 'list all commands'
 ...
-[16/25] PASS  run           包含 'Hello from ring 3!'
-[17/25] PASS  run_ring3     包含 'cs = 0x001b'
-[18/25] PASS  run_reject    包含 'write to kernel memory rejected: yes'
-[19/25] PASS  run_exit      包含 'program exited with status 0'
-[20/25] PASS  run_crash     包含 'program terminated'
-[21/25] PASS  run_fault     包含 'General Protection (#13)'
-[22/25] PASS  run_status    包含 'program exited with status -14'
-[23/25] PASS  alive         包含 'README.TXT'
+[10/35] PASS  ls_ro         包含 '[ro]'
+[11/35] PASS  rm_ro         包含 'read-only file'
+[12/35] PASS  write_ro      包含 'read-only file'
+[13/35] PASS  rmdir_file    包含 'not a directory'
+[14/35] PASS  mkdir         包含 'created directory work'
+[15/35] PASS  mkdir_dup     包含 'already exists'
+[16/35] PASS  write_dir     包含 'wrote 3 bytes to work/a.txt'
+[17/35] PASS  rmdir_full    包含 'directory not empty'
+[18/35] PASS  rm_in_dir     包含 'removed work/a.txt'
+[19/35] PASS  rmdir         包含 'removed directory work'
+...
+[26/35] PASS  run           包含 'Hello from ring 3!'
+[27/35] PASS  run_ring3     包含 'cs = 0x001b'
 ...
 ```
 

@@ -27,6 +27,7 @@ NUM_FATS = 2
 ROOT_ENTRIES = 512
 SECTORS_PER_CLUSTER = 4          # 2048 字节/簇
 
+ATTR_READ_ONLY = 0x01
 ATTR_ARCHIVE = 0x20
 ATTR_DIRECTORY = 0x10
 ATTR_VOLUME_ID = 0x08
@@ -218,11 +219,16 @@ def make_dirent(name: bytes, attr: int, cluster: int, size: int) -> bytes:
 
 
 def entry_bytes(entry: Entry) -> list:
-    """一个子项在目录里占用的全部 32 字节条目（LFN 在前，短名在后）"""
+    """一个子项在目录里占用的全部 32 字节条目（LFN 在前，短名在后）
+
+    随盘内容一律打上只读位（0x01）：这些是"系统文件"，内核会拒绝 rm/覆盖。
+    想改它们得改 fsroot/ 重新构建——这正是防止手滑删掉文档的目的。
+    """
     blocks = list(entry.lfn)
+    attr = ATTR_DIRECTORY if entry.is_dir else ATTR_ARCHIVE
     blocks.append(make_dirent(
         entry.short,
-        ATTR_DIRECTORY if entry.is_dir else ATTR_ARCHIVE,
+        attr | ATTR_READ_ONLY,
         entry.cluster,
         entry.size))
     return blocks

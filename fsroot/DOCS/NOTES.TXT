@@ -9,14 +9,23 @@ Kernel
 
 Storage
   * ATA PIO, 28-bit LBA, primary master
-  * FAT16, read-only, 8.3 short names, 2 KiB clusters
+  * FAT16 with write support: create, overwrite, delete, mkdir, rmdir
+  * long file names (VFAT LFN) up to 63 characters, 8.3 alias derived
+  * 2 KiB clusters, fixed timestamp because there is no RTC
 
-Deliberate non-goals
-  * write support (no create/delete/rename)
-  * long file names (LFN entries are skipped)
-  * multitasking, user mode, virtual memory
+Processes
+  * user programs run in ring 3, entered through an iret frame
+  * system calls: int 0x80 with exit and write
+  * one program at a time, no timer, no preemption
 
-Why read-only?
-  Writing to a FAT volume safely needs free-cluster accounting,
-  directory entry reuse and crash consistency. That is a project
-  of its own and would hide the parts that matter at this stage.
+Deliberate non-goals for now
+  * paging / memory isolation         (M2)
+  * timer and preemptive scheduling  (M3)
+  * rename, truncate, fsck, crash consistency
+  * FAT32 and MBR partition tables   (M1.5)
+
+Why no crash consistency?
+  Safe writes need journaling or double writes. The order used
+  here (allocate and chain clusters, write data, then the
+  directory entry) means the volume always stays mountable, but
+  a power loss can still leave orphaned clusters behind.

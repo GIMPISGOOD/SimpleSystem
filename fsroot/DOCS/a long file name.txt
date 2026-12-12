@@ -9,8 +9,8 @@ and lower case letters. FAT stores two names for it:
 The kernel reads both and shows the long one. You can reach the file
 by either name:
 
-    cat "a long file name.txt"
-    cat a_long~1.txt
+    cat "docs/a long file name.txt"
+    cat docs/a_long~1.txt
 
 Try creating your own with the write command:
 

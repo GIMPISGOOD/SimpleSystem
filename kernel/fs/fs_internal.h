@@ -162,6 +162,8 @@ int  dir_write_slot(uint32_t first_cluster, uint32_t index, const uint8_t *entry
 int  dir_find_free_run(uint32_t first_cluster, uint32_t needed, uint32_t *start_index);
 int  dir_extend(uint32_t first_cluster, uint32_t *new_index);
 int  dir_delete_entry(uint32_t dir_cluster, const dir_entry_t *entry);
+int  dir_clear_cluster(uint32_t cluster);
+int  dir_is_empty(uint32_t cluster);
 int  is_dot_entry(const dir_entry_t *entry);
 
 /* ---- name.c：8.3 派生与 LFN 编解码 ---- */

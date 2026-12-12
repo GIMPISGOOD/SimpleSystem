@@ -1,11 +1,12 @@
 /* fat16.h — FAT16 读写文件系统
  *
  * 支持：
- *   - 读写文件（不建目录、不改名）；
+ *   - 读写、删除文件；创建与删除空目录；
  *   - 长文件名（VFAT LFN）的读取与生成，短名别名自动派生；
- *   - 8.3 短名始终可访问（长名与短名都能匹配路径）。
+ *   - 8.3 短名始终可访问（长名与短名都能匹配路径）；
+ *   - 只读属性（0x01）：带这个位的文件不能被覆盖或删除，随盘文档用它防误删。
  *
- * 不支持（有意为之，见 README）：目录创建、改名、截断、崩溃一致性。
+ * 不支持（有意为之，见 README）：改名、截断、目录改名、崩溃一致性。
  */
 #ifndef KERNEL_FAT16_H
 #define KERNEL_FAT16_H
@@ -14,6 +15,7 @@
 
 #define FS_NAME_MAX      64     /* 长文件名缓冲（最多 63 个字符 + '\0'） */
 #define FS_PATH_MAX      128
+#define FS_ATTR_READONLY 0x01   /* 标准 FAT 只读位：写入/删除一律拒绝 */
 #define FS_ATTR_DIR      0x10
 #define FS_ATTR_VOLUME   0x08
 
@@ -25,6 +27,10 @@
 #define FS_ERR_IO         (-4)
 #define FS_ERR_BAD_NAME   (-5)
 #define FS_ERR_NOT_MOUNTED (-6)
+#define FS_ERR_ACCESS     (-7)   /* 只读文件：拒绝写入或删除 */
+#define FS_ERR_EXISTS     (-8)   /* 目标已存在（mkdir 用） */
+#define FS_ERR_NOT_EMPTY  (-9)   /* 目录里还有东西（rmdir 用） */
+#define FS_ERR_NOT_DIR    (-10)  /* 不是目录（rmdir 用） */
 
 typedef struct {
     char     name[FS_NAME_MAX];   /* 优先长名，没有 LFN 时就是 8.3 短名 */
@@ -58,10 +64,16 @@ int fs_read(const char *path, void *buf, uint32_t max_bytes);
 /* 查找单个条目，成功返回 FS_OK */
 int fs_stat(const char *path, fs_entry_t *out);
 
-/* 创建或覆盖文件。成功返回 FS_OK */
+/* 创建或覆盖文件。成功返回 FS_OK；目标是只读文件时返回 FS_ERR_ACCESS */
 int fs_write(const char *path, const void *data, uint32_t size);
 
-/* 删除文件。成功返回 FS_OK */
+/* 删除文件。成功返回 FS_OK；只读文件返回 FS_ERR_ACCESS，目录返回 FS_ERR_IS_DIR */
 int fs_delete(const char *path);
+
+/* 新建目录（父目录必须已存在）。成功返回 FS_OK */
+int fs_mkdir(const char *path);
+
+/* 删除空目录：内部会拒绝非空目录、只读目录和普通文件 */
+int fs_rmdir(const char *path);
 
 #endif /* KERNEL_FAT16_H */

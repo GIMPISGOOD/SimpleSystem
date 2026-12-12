@@ -153,14 +153,27 @@ function Wait-ForText([string]$needle, [string]$tag, [int]$timeoutMs = 5000) {
 $cases = @(
     @{ tag = "boot";      input = $null;              expect = "FAT16 filesystem" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
-    @{ tag = "ls";        input = "ls";               expect = "README.TXT" },
+    @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "cat";       input = "cat readme.txt";   expect = "hobby kernel" },
+    # README 比一屏长，和下面的长名文件一样只校验结尾，开头会滚出可视区
+    @{ tag = "cat";       input = "cat docs/readme.txt"; expect = "design notes" },
     @{ tag = "cat_nested";input = "cat docs/notes.txt"; expect = "Deliberate non-goals" },
     @{ tag = "info";      input = "info";             expect = "label 'SYSTEM'" },
-    @{ tag = "lfn";       input = "ls";               expect = "a long file name.txt" },
+    @{ tag = "lfn";       input = "ls docs";          expect = "a long file name.txt" },
     # 这个文件比屏幕长，只能校验结尾附近的文字，开头会被滚出可视区
-    @{ tag = "cat_lfn";   input = 'cat "a long file name.txt"'; expect = "bye for now" },
+    @{ tag = "cat_lfn";   input = 'cat "docs/a long file name.txt"'; expect = "bye for now" },
+    # ---- 只读属性：随盘文件打不开写不动 ----
+    @{ tag = "ls_ro";     input = "ls docs";          expect = "[ro]" },
+    @{ tag = "rm_ro";     input = "rm docs/readme.txt"; expect = "read-only file" },
+    @{ tag = "write_ro";  input = "write docs/readme.txt hi"; expect = "read-only file" },
+    @{ tag = "rmdir_file";input = "rmdir docs/readme.txt"; expect = "not a directory" },
+    # ---- 目录：建、往里写、非空拒绝、清空后删掉 ----
+    @{ tag = "mkdir";     input = "mkdir work";       expect = "created directory work" },
+    @{ tag = "mkdir_dup"; input = "mkdir work";       expect = "already exists" },
+    @{ tag = "write_dir"; input = "write work/a.txt hi"; expect = "wrote 3 bytes to work/a.txt" },
+    @{ tag = "rmdir_full";input = "rmdir work";       expect = "directory not empty" },
+    @{ tag = "rm_in_dir"; input = "rm work/a.txt";    expect = "removed work/a.txt" },
+    @{ tag = "rmdir";     input = "rmdir work";       expect = "removed directory work" },
     @{ tag = "write";     input = "write notes.txt hello smoke"; expect = "wrote" },
     @{ tag = "cat_new";   input = "cat notes.txt";    expect = "hello smoke" },
     @{ tag = "write_sub"; input = "write docs/made.txt in a subdir"; expect = "wrote" },
@@ -177,7 +190,7 @@ $cases = @(
     @{ tag = "run_crash";  input = "run crash.bin";    expect = "program terminated" },
     @{ tag = "run_fault";  input = "run crash.bin";    expect = "General Protection (#13)" },
     @{ tag = "run_status"; input = "run crash.bin";    expect = "program exited with status -14" },
-    @{ tag = "alive";      input = "ls";               expect = "README.TXT" },
+    @{ tag = "alive";      input = "ls";               expect = "DOCS" },
     @{ tag = "mem";        input = "mem";              expect = "E820 memory map" },
     @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" }
 )

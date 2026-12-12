@@ -35,6 +35,8 @@ static int cmd_ls(int argc, char **argv);
 static int cmd_cat(int argc, char **argv);
 static int cmd_write(int argc, char **argv);
 static int cmd_rm(int argc, char **argv);
+static int cmd_mkdir(int argc, char **argv);
+static int cmd_rmdir(int argc, char **argv);
 static int cmd_run(int argc, char **argv);
 static int cmd_mem(int argc, char **argv);
 static int cmd_info(int argc, char **argv);
@@ -47,6 +49,8 @@ static const command_t commands[] = {
     { "cat",    "cat <file>",  "print a file",           cmd_cat    },
     { "write",  "write <file> [text]", "create/overwrite a file", cmd_write },
     { "rm",     "rm <file>...", "delete files",          cmd_rm     },
+    { "mkdir",  "mkdir <dir>", "create a directory",     cmd_mkdir  },
+    { "rmdir",  "rmdir <dir>", "remove an empty directory", cmd_rmdir },
     { "run",    "run <file.bin>", "load and run a program", cmd_run  },
     { "mem",    "mem",         "show the E820 memory map", cmd_mem   },
     { "info",   "info",        "show disk and filesystem info", cmd_info },
@@ -81,6 +85,10 @@ static const char *fs_error_text(int status)
     case FS_ERR_IO:          return "I/O error";
     case FS_ERR_BAD_NAME:    return "invalid name";
     case FS_ERR_NOT_MOUNTED: return "filesystem not mounted";
+    case FS_ERR_ACCESS:      return "read-only file";
+    case FS_ERR_EXISTS:      return "already exists";
+    case FS_ERR_NOT_EMPTY:   return "directory not empty";
+    case FS_ERR_NOT_DIR:     return "not a directory";
     default:                 return "unknown error";
     }
 }
@@ -129,10 +137,15 @@ static int cmd_ls(int argc, char **argv)
         int width = (int)strlen(entries[i].name) + 1;
         print_padded(entries[i].name, (width < 22) ? 22 : width);
         if ((entries[i].attr & FS_ATTR_DIR) != 0) {
-            kprintf("<DIR>\n");
+            console_write("<DIR>");
         } else {
-            kprintf("%u bytes\n", entries[i].size);
+            kprintf("%u bytes", entries[i].size);
         }
+        /* 只读项标出来，否则用户不明白为什么 rm 会失败 */
+        if ((entries[i].attr & FS_ATTR_READONLY) != 0) {
+            console_write("  [ro]");
+        }
+        console_putc('\n');
     }
     kprintf("%d entries\n", count);
     return 0;
@@ -218,6 +231,36 @@ static int cmd_rm(int argc, char **argv)
         }
     }
     return failed;
+}
+
+static int cmd_mkdir(int argc, char **argv)
+{
+    if (argc < 2) {
+        kprintf("usage: mkdir <dir>\n");
+        return 1;
+    }
+    int status = fs_mkdir(argv[1]);
+    if (status != FS_OK) {
+        kprintf("mkdir: %s: %s\n", argv[1], fs_error_text(status));
+        return 1;
+    }
+    kprintf("created directory %s\n", argv[1]);
+    return 0;
+}
+
+static int cmd_rmdir(int argc, char **argv)
+{
+    if (argc < 2) {
+        kprintf("usage: rmdir <dir>\n");
+        return 1;
+    }
+    int status = fs_rmdir(argv[1]);
+    if (status != FS_OK) {
+        kprintf("rmdir: %s: %s\n", argv[1], fs_error_text(status));
+        return 1;
+    }
+    kprintf("removed directory %s\n", argv[1]);
+    return 0;
 }
 
 static int cmd_run(int argc, char **argv)

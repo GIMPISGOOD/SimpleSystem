@@ -220,6 +220,87 @@ int fs_read(const char *path, void *buffer, uint32_t max_bytes)
 
 /* ------------------------------------------------------------ 写入接口 */
 
+/* 生成一个 32 字节目录项。时间戳固定（没有 RTC），attr 决定是文件还是目录。
+ * 簇号的高 16 位也要写：FAT16 永远用不到，但 FAT32 需要，先按完整 32 位写。
+ * （这是 stage 3 的前置准备，对 FAT16 是等价的。） */
+static void build_entry_bytes(uint8_t out[DIR_ENTRY_SIZE], const uint8_t short11[11],
+                              uint8_t attr, uint32_t cluster, uint32_t size)
+{
+    memset(out, 0, DIR_ENTRY_SIZE);
+    memcpy(out, short11, 11);
+    out[11] = attr;
+    out[13] = 0;
+    out[14] = 0; out[15] = 0;                                 /* 创建时间 */
+    out[16] = (uint8_t)(FAT_FIXED_DATE & 0xFF);               /* 创建日期 */
+    out[17] = (uint8_t)(FAT_FIXED_DATE >> 8);
+    out[18] = (uint8_t)(FAT_FIXED_DATE & 0xFF);               /* 访问日期 */
+    out[19] = (uint8_t)(FAT_FIXED_DATE >> 8);
+    out[20] = (uint8_t)((cluster >> 16) & 0xFF);              /* 簇号高 16 位 */
+    out[21] = (uint8_t)((cluster >> 24) & 0xFF);
+    out[22] = 0; out[23] = 0;                                 /* 修改时间 */
+    out[24] = (uint8_t)(FAT_FIXED_DATE & 0xFF);               /* 修改日期 */
+    out[25] = (uint8_t)(FAT_FIXED_DATE >> 8);
+    out[26] = (uint8_t)(cluster & 0xFF);                      /* 簇号低 16 位 */
+    out[27] = (uint8_t)((cluster >> 8) & 0xFF);
+    out[28] = (uint8_t)(size & 0xFF);
+    out[29] = (uint8_t)((size >> 8) & 0xFF);
+    out[30] = (uint8_t)((size >> 16) & 0xFF);
+    out[31] = (uint8_t)((size >> 24) & 0xFF);
+}
+
+/* 在 dir_cluster 里挂一个新条目（必要时带 LFN 序列）。
+ *
+ * 顺序是有讲究的：LFN 条目先写，短名条目最后写——短名条目就是"提交点"。
+ * 中途失败最多留下几条无人认领的 LFN 条目（会被后续创建当作空槽复用），
+ * 不会出现"有名字但簇没分配"的半成品。
+ *
+ * cluster 的所有权归调用方：失败时由调用方负责释放。 */
+static int create_entry(uint32_t dir_cluster, const char *leaf, uint8_t attr,
+                        uint32_t cluster, uint32_t size)
+{
+    uint8_t short11[11];
+    uint8_t entries[(LFN_MAX_ENTRIES + 1) * DIR_ENTRY_SIZE];
+    int status = make_short_name(dir_cluster, leaf, short11);
+
+    if (status != FS_OK) {
+        return status;
+    }
+
+    /* 名字和它的 8.3 形式不一致（有小写、空格、超长）时才需要 LFN */
+    int chunks = 0;
+    if (!is_plain_83(leaf)) {
+        chunks = ((int)strlen(leaf) + 12) / 13;
+        if (chunks > LFN_MAX_ENTRIES) {
+            return FS_ERR_BAD_NAME;
+        }
+        if (build_lfn_entries(leaf, short11, entries) != chunks) {
+            return FS_ERR_BAD_NAME;
+        }
+    }
+
+    build_entry_bytes(entries + (uint32_t)chunks * DIR_ENTRY_SIZE, short11, attr, cluster, size);
+
+    uint32_t needed = (uint32_t)chunks + 1u;
+    uint32_t start_index;
+    status = dir_find_free_run(dir_cluster, needed, &start_index);
+    if (status != FS_OK) {
+        uint32_t new_index;
+        status = dir_extend(dir_cluster, &new_index);
+        if (status != FS_OK) {
+            return FS_ERR_NO_SPACE;
+        }
+        start_index = new_index;
+    }
+
+    for (uint32_t i = 0; i < needed; i++) {
+        status = dir_write_slot(dir_cluster, start_index + i, entries + i * DIR_ENTRY_SIZE);
+        if (status != FS_OK) {
+            return status;
+        }
+    }
+    return FS_OK;
+}
+
 int fs_delete(const char *path)
 {
     char dir_part[FS_PATH_MAX];
@@ -246,6 +327,9 @@ int fs_delete(const char *path)
     if (entry.attr & FS_ATTR_DIR) {
         return FS_ERR_IS_DIR;
     }
+    if (entry.attr & FS_ATTR_READONLY) {
+        return FS_ERR_ACCESS;
+    }
     return dir_delete_entry(dir_cluster, &entry);
 }
 
@@ -255,8 +339,6 @@ int fs_write(const char *path, const void *data, uint32_t size)
     char leaf[FS_NAME_MAX];
     uint32_t dir_cluster = 0;
     dir_entry_t existing;
-    uint8_t short11[11];
-    uint8_t entries[(LFN_MAX_ENTRIES + 1) * DIR_ENTRY_SIZE];
     int status;
 
     if (!fs_volume_mounted()) {
@@ -283,41 +365,13 @@ int fs_write(const char *path, const void *data, uint32_t size)
         if (existing.attr & FS_ATTR_DIR) {
             return FS_ERR_IS_DIR;
         }
+        if (existing.attr & FS_ATTR_READONLY) {
+            return FS_ERR_ACCESS;
+        }
         status = dir_delete_entry(dir_cluster, &existing);
         if (status != FS_OK) {
             return status;
         }
-    }
-
-    status = make_short_name(dir_cluster, leaf, short11);
-    if (status != FS_OK) {
-        return status;
-    }
-
-    /* 名字和它的 8.3 形式不一致（有小写、空格、超长）时才需要 LFN */
-    int need_lfn = !is_plain_83(leaf);
-    int chunks = 0;
-    if (need_lfn) {
-        chunks = ((int)strlen(leaf) + 12) / 13;
-        if (chunks > LFN_MAX_ENTRIES) {
-            return FS_ERR_BAD_NAME;
-        }
-        if (build_lfn_entries(leaf, short11, entries) != chunks) {
-            return FS_ERR_BAD_NAME;
-        }
-    }
-
-    uint32_t needed = (uint32_t)chunks + 1u;
-    uint32_t start_index;
-
-    status = dir_find_free_run(dir_cluster, needed, &start_index);
-    if (status != FS_OK) {
-        uint32_t new_index;
-        status = dir_extend(dir_cluster, &new_index);
-        if (status != FS_OK) {
-            return FS_ERR_NO_SPACE;
-        }
-        start_index = new_index;
     }
 
     /* 分配簇并串成链 */
@@ -372,37 +426,127 @@ int fs_write(const char *path, const void *data, uint32_t size)
         }
     }
 
-    /* 短名条目 */
-    uint8_t *short_entry = entries + (uint32_t)chunks * DIR_ENTRY_SIZE;
-    memset(short_entry, 0, DIR_ENTRY_SIZE);
-    memcpy(short_entry, short11, 11);
-    short_entry[11] = ATTR_ARCHIVE;
-    short_entry[13] = 0;
-    short_entry[14] = 0; short_entry[15] = 0;                 /* 创建时间 */
-    short_entry[16] = (uint8_t)(FAT_FIXED_DATE & 0xFF);       /* 创建日期 */
-    short_entry[17] = (uint8_t)(FAT_FIXED_DATE >> 8);
-    short_entry[18] = (uint8_t)(FAT_FIXED_DATE & 0xFF);       /* 访问日期 */
-    short_entry[19] = (uint8_t)(FAT_FIXED_DATE >> 8);
-    short_entry[22] = 0; short_entry[23] = 0;                 /* 修改时间 */
-    short_entry[24] = (uint8_t)(FAT_FIXED_DATE & 0xFF);       /* 修改日期 */
-    short_entry[25] = (uint8_t)(FAT_FIXED_DATE >> 8);
-    short_entry[20] = 0;                                      /* 簇号高 16 位 */
-    short_entry[21] = 0;
-    short_entry[26] = (uint8_t)(first & 0xFF);                /* 簇号低 16 位 */
-    short_entry[27] = (uint8_t)((first >> 8) & 0xFF);
-    short_entry[28] = (uint8_t)(size & 0xFF);
-    short_entry[29] = (uint8_t)((size >> 8) & 0xFF);
-    short_entry[30] = (uint8_t)((size >> 16) & 0xFF);
-    short_entry[31] = (uint8_t)((size >> 24) & 0xFF);
-
-    /* LFN 条目在前、短名条目最后写：短名条目就是这次创建的提交点 */
-    for (uint32_t i = 0; i < needed; i++) {
-        uint32_t slot = start_index + i;
-        const uint8_t *payload = entries + i * DIR_ENTRY_SIZE;
-        status = dir_write_slot(dir_cluster, slot, payload);
-        if (status != FS_OK) {
-            return status;
+    /* 数据写完了才去挂目录项：目录项是提交点，失败就把簇还回去 */
+    status = create_entry(dir_cluster, leaf, ATTR_ARCHIVE, first, size);
+    if (status != FS_OK) {
+        if (first >= 2) {
+            fat_free_chain(first);
         }
+        return status;
     }
     return FS_OK;
+}
+
+/* ------------------------------------------------------------ 目录接口 */
+
+/* "." 和 ".." 的 11 字节原始名：点是名字本身的一部分，后面补空格 */
+static void build_special_name(uint8_t out[11], const char *name)
+{
+    memset(out, ' ', 11);
+    for (int i = 0; name[i] != '\0' && i < 11; i++) {
+        out[i] = (uint8_t)name[i];
+    }
+}
+
+int fs_mkdir(const char *path)
+{
+    char dir_part[FS_PATH_MAX];
+    char leaf[FS_NAME_MAX];
+    uint32_t parent = 0;
+    dir_entry_t existing;
+    uint8_t short11[11];
+    uint8_t entry[DIR_ENTRY_SIZE];
+    int status;
+
+    if (!fs_volume_mounted()) {
+        return FS_ERR_NOT_MOUNTED;
+    }
+
+    status = path_split(path, dir_part, leaf);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = resolve_directory(dir_part, &parent);
+    if (status != FS_OK) {
+        return status;
+    }
+    if (strlen(leaf) >= FS_NAME_MAX) {
+        return FS_ERR_BAD_NAME;
+    }
+    if (dir_find(parent, leaf, &existing) == FS_OK) {
+        return FS_ERR_EXISTS;
+    }
+
+    int fresh = fat_alloc_cluster();
+    if (fresh < 0) {
+        return FS_ERR_NO_SPACE;
+    }
+    uint32_t cluster = (uint32_t)fresh;
+
+    /* 新目录的内容必须是零；否则残留的旧目录项会被当成有效记录 */
+    if (dir_clear_cluster(cluster) != FS_OK) {
+        fat_free_chain(cluster);
+        return FS_ERR_IO;
+    }
+
+    /* 先写好 "." 和 ".."（父为根目录时 ".." 记作 0，这是 FAT 的约定），
+     * 再到父目录里挂条目——挂上就是提交点，前面失败一律不留痕迹。 */
+    build_special_name(short11, ".");
+    build_entry_bytes(entry, short11, FS_ATTR_DIR, cluster, 0);
+    if (dir_write_slot(cluster, 0, entry) != FS_OK) {
+        fat_free_chain(cluster);
+        return FS_ERR_IO;
+    }
+    build_special_name(short11, "..");
+    build_entry_bytes(entry, short11, FS_ATTR_DIR, parent, 0);
+    if (dir_write_slot(cluster, 1, entry) != FS_OK) {
+        fat_free_chain(cluster);
+        return FS_ERR_IO;
+    }
+
+    status = create_entry(parent, leaf, FS_ATTR_DIR, cluster, 0);
+    if (status != FS_OK) {
+        fat_free_chain(cluster);
+        return status;
+    }
+    return FS_OK;
+}
+
+int fs_rmdir(const char *path)
+{
+    char dir_part[FS_PATH_MAX];
+    char leaf[FS_NAME_MAX];
+    uint32_t parent = 0;
+    dir_entry_t entry;
+    int status;
+
+    if (!fs_volume_mounted()) {
+        return FS_ERR_NOT_MOUNTED;
+    }
+
+    status = path_split(path, dir_part, leaf);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = resolve_directory(dir_part, &parent);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = dir_find(parent, leaf, &entry);
+    if (status != FS_OK) {
+        return status;
+    }
+    if ((entry.attr & FS_ATTR_DIR) == 0) {
+        return FS_ERR_NOT_DIR;
+    }
+    if (entry.attr & FS_ATTR_READONLY) {
+        return FS_ERR_ACCESS;
+    }
+    if (entry.cluster < 2) {
+        return FS_ERR_IO;                        /* 目录项没有簇号，盘已损坏 */
+    }
+    if (!dir_is_empty(entry.cluster)) {
+        return FS_ERR_NOT_EMPTY;
+    }
+    return dir_delete_entry(parent, &entry);
 }
