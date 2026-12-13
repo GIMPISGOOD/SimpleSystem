@@ -22,6 +22,12 @@
 #define PROGRAM_BASE        0x400000u          /* 4 MiB：镜像加载地址 */
 #define PROGRAM_MAX_BYTES   (512u * 1024u)     /* 镜像含 .bss 的上限 */
 
+/* 用户程序的时间片（M3）。到点由 IRQ0 直接终止程序，退出码是
+ * PROGRAM_STATUS_TIMEOUT。异常终止的退出码仍然是 -(向量号 + 1)，
+ * 程序自己调用 sys_exit(status) 时就是 status，三者互不冲突。 */
+#define PROGRAM_TIMEOUT_MS  1000u
+#define PROGRAM_STATUS_TIMEOUT (-100)
+
 /* 用户栈：64 KiB，栈顶在 8 MiB，向下生长。
  * 和镜像分开是有意的——程序把栈写穿时不会踩到自己的代码和数据。 */
 #define PROGRAM_STACK_TOP   0x800000u

@@ -8,6 +8,7 @@
 #include "fat16.h"
 #include "paging.h"
 #include "program.h"
+#include "time.h"
 #include "types.h"
 #include "usermode.h"
 
@@ -84,8 +85,14 @@ int program_run(const char *path, int *status)
         return FS_ERR_IO;                     /* 文件在读的过程中变短了 */
     }
 
+    /* 时间片从进入 ring 3 开始算。死循环程序会被 IRQ0 终止，program_run 拿到的
+     * 退出码是 PROGRAM_STATUS_TIMEOUT，和"程序自己退出"走的是同一条返回路径。 */
+    time_slice_start(PROGRAM_TIMEOUT_MS);
+
     /* 进入 ring 3；程序调用 SYS_EXIT 后这个函数才返回，返回值就是退出码 */
     *status = user_enter(PROGRAM_BASE, PROGRAM_STACK_TOP);
+
+    time_slice_stop();
 
     return FS_OK;
 }

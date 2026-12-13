@@ -8,7 +8,7 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：阶段 0–6 完成（M1 + M1.5），路线图见 `docs/ROADMAP.md`。
+当前进度：阶段 0–7 完成（M1 + M1.5 + M2 分页 + M3 时间片），路线图见 `docs/ROADMAP.md`。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
 - **功能与设计决定的说明**：`README.md`
@@ -55,6 +55,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 0x7EF000 用户栈 guard（不映射）              0x7F0000-0x800000 用户栈
 ```
 
+- 中断线：IRQ0 = PIT 100 Hz 节拍（`kernel/time.c`，时间片到点在中断里终止程序），
+  IRQ1 = 键盘。其余 14 条仍然屏蔽；`PIC_IRQ_BASE` 是 0x20。
 - 分页是**恒等映射**，页表搭一次不改；没有物理页分配器、没有堆、没有按需分页。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。

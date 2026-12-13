@@ -250,11 +250,13 @@ $cases = @(
     @{ tag = "boot_font"; input = $null;              expect = "VGA font (" },
     # 阶段 6：分页自检行（映射错了这一行就变成 [fail]）
     @{ tag = "boot_paging"; input = $null;            expect = "paging + guard pages" },
+    # 阶段 7：PIT 自检行（读回的计数器不合理就变成 [fail]）
+    @{ tag = "boot_pit"; input = $null;               expect = "PIT 100 Hz" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
     @{ tag = "help_fstest"; input = "help";           expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "5 entries" },
+    @{ tag = "ls_count";  input = "ls";               expect = "6 entries" },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -328,6 +330,10 @@ $cases = @(
     @{ tag = "run_guard_cr2";   input = "run guard.bin"; expect = "CR2=0x007ef000" },
     @{ tag = "run_guard_cause"; input = "run guard.bin"; expect = "page not present, write, user" },
     @{ tag = "run_guard_exit";  input = "run guard.bin"; expect = "program exited with status -15" },
+    # ---- 阶段 7：时间片。spin.bin 是死循环且不做系统调用，唯一的出路是 IRQ0。
+    # 如果 PIT 没在走，这一条会一直等到 5 秒超时才失败 ----
+    @{ tag = "run_spin_kill";   input = "run spin.bin";  expect = "time slice expired" },
+    @{ tag = "run_spin_status"; input = "run spin.bin";  expect = "program exited with status -100" },
     @{ tag = "alive";      input = "ls";               expect = "DOCS" },
     @{ tag = "mem";        input = "mem";              expect = "E820 memory map" },
     # ---- 阶段 6：页表实况 + 自检。断言的是"0 failed"，不是具体条数，

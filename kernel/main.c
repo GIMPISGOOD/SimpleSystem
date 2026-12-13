@@ -9,6 +9,8 @@
  *               所以后面这些初始化顺带就是"恒等映射没漏"的一次实测
  *   pic      -> 重映射后中断才不会和异常向量冲突
  *   keyboard -> 注册 IRQ1 处理函数并放开屏蔽
+ *   time     -> PIT 100 Hz，注册 IRQ0 并放开屏蔽；此时还不能真的计时，
+ *               因为中断整体是关的（最后那句 sti 才开始走表）
  *   ata/fs   -> 驱动文件系统
  *   program  -> 用 E820 确认程序窗口与用户栈确实可用，并确认它们在页表里
  *   sti      -> 最后才开中断，此时所有处理函数都已就绪
@@ -26,6 +28,7 @@
 #include "pic.h"
 #include "shell.h"
 #include "syscall.h"
+#include "time.h"
 #include "types.h"
 
 static void print_banner(void)
@@ -93,6 +96,13 @@ void kernel_main(void)
 
     keyboard_init();
     report("PS/2 keyboard (IRQ1)", 0);
+
+    int time_status = time_init();
+    report("PIT 100 Hz (IRQ0)", time_status);
+    if (time_status != 0) {
+        kprintf("       hint: the PIT counter did not read back sensibly, so user\n");
+        kprintf("             programs have no time limit (a loop would hang the box).\n");
+    }
 
     int ata_status = ata_init();
     report("ATA disk", ata_status);

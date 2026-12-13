@@ -31,10 +31,10 @@ quote them) and are case insensitive:
     cat docs/A_LONG~1.TXT
 
 The programs are flat binaries linked at 0x400000, built from
-programs/ in the project. hello.bin prints, crash.bin executes a
-privileged instruction, fault.bin writes to kernel memory and
-guard.bin moves its stack into the guard page: the last two show
-that only the program dies, never the kernel.
+programs/ in the project. hello.bin prints, crash.bin runs a
+privileged instruction, fault.bin writes to kernel memory,
+guard.bin moves its stack into the guard page and spin.bin loops
+forever: only the program dies, the kernel keeps running.
 
 Memory is paged: the kernel owns the first 1 MiB, user code gets
 0x400000..0x480000 and a 64 KiB stack under 0x800000. Every other

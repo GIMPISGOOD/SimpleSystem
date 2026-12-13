@@ -29,15 +29,20 @@ Storage
   * FSInfo carries the free cluster count and the allocation hint
   * fixed timestamp because there is no RTC
 
+Time
+  * PIT channel 0 at 100 Hz (divisor 11932), IRQ0 unmasked
+  * a user program gets a 1 s slice; overrun ends it with -100
+  * it kills, it does not schedule: no context switch yet
+
 Processes
   * user programs run in ring 3, entered through an iret frame
   * system calls: int 0x80 with exit and write
   * syscall buffers are validated against the page tables, not a range
-  * one program at a time, no timer, no preemption
+  * one program at a time, no preemption (M4)
 
 Deliberate non-goals for now
-  * timer and preemptive scheduling  (M3)
-  * on-demand paging, swap, heap     (M4)
+  * context switch, processes, IPC    (M4)
+  * on-demand paging, swap, heap      (M4)
   * rename, truncate, fsck, crash consistency
   * FAT12, exFAT, more than one volume
 

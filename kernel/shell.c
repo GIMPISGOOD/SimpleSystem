@@ -18,6 +18,7 @@
 #include "keyboard.h"
 #include "loader.h"
 #include "paging.h"
+#include "program.h"
 #include "selftest.h"
 #include "string.h"
 #include "types.h"
@@ -80,7 +81,7 @@ static const command_t commands[] = {
     { "df",     "df",                "show filesystem usage", NULL, cmd_df },
     { "echo",   "echo [text...]",    "print the arguments", NULL, cmd_echo },
     { "run",    "run <file.bin>",    "load and run a program in ring 3",
-      "flat binary linked at 0x400000; only sys_exit/sys_write are available", cmd_run },
+      "flat binary at 0x400000, 1 s time slice; only sys_exit/sys_write", cmd_run },
     { "mem",    "mem",               "show the E820 memory map",
       "base and length are 64-bit; type 1 is usable RAM", cmd_mem },
     { "paging", "paging",            "show the page tables and check them",
@@ -664,7 +665,11 @@ static int cmd_run(int argc, char **argv)
         kprintf("run: %s: %s\n", argv[1], fs_error_text(result));
         return 1;
     }
-    kprintf("program exited with status %d\n", status);
+    kprintf("program exited with status %d", status);
+    if (status == PROGRAM_STATUS_TIMEOUT) {
+        kprintf(" (time slice exhausted)");
+    }
+    kprintf("\n");
     return 0;
 }
 

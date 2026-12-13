@@ -2,8 +2,9 @@
 
 从裸机引导到带交互式 shell 的 32 位内核：自带 FAT32/FAT16 文件系统驱动（含 MBR
 分区表、FSInfo、255 字符长名）、启动时上传的 VGA 8×16 字形（可一键退回 ROM 字形）、
-PS/2 键盘驱动、E820 内存布局查询、页表与用户地址空间（含两处 guard page），以及一套
-"用户段 + TSS + `int 0x80`"的 ring 3 执行环境。不用任何操作系统、libc 或运行时。
+PS/2 键盘驱动、E820 内存布局查询、页表与用户地址空间（含两处 guard page）、
+PIT 100 Hz 定时器与用户程序时间片，以及一套"用户段 + TSS + `int 0x80`"的 ring 3
+执行环境。不用任何操作系统、libc 或运行时。
 
 ```
 [ ok ] GDT + TSS (ring 3 segments)
@@ -12,6 +13,7 @@ PS/2 键盘驱动、E820 内存布局查询、页表与用户地址空间（含�
 [ ok ] paging + guard pages
 [ ok ] 8259A remap
 [ ok ] PS/2 keyboard (IRQ1)
+[ ok ] PIT 100 Hz (IRQ0)
 [ ok ] VGA font (CascadiaMono 14px)
 [ ok ] ATA disk
 [ ok ] FAT32 filesystem
@@ -33,7 +35,8 @@ DOCS                  <DIR>  [ro]
 fault.bin             12300 bytes  [ro]
 guard.bin             12300 bytes  [ro]
 hello.bin             12344 bytes  [ro]
-5 entries
+spin.bin              12300 bytes  [ro]
+6 entries
 system> ls docs
 HELLO.TXT             450 bytes  [ro]
 NOTES.TXT             1164 bytes  [ro]
@@ -172,6 +175,7 @@ kernel/
     paging.c         页目录 + 两张页表、恒等映射、用户区间检查、页表报告
     fault.c          #PF：打印 CR2 与错误码，用户态杀程序 / 内核态停机
     paging_test.c    24 条页表自检（哪些页该在、权限对不对、边界地址的答案）
+  time.c             PIT 100 Hz 节拍、时间片到点终止用户程序
   drivers/
     console.c        VGA 文本控制台 + kprintf
     font.c           把 8x16 字形上传到 VGA 字符发生器（plane 2），可回退
@@ -192,6 +196,7 @@ programs/
   crash.c            故意触发 #GP，验证"只杀程序不杀内核"
   fault.c            故意写内核地址 0x9000，验证分页挡住 ring 3（#PF）
   guard.c            故意把 esp 挪到用户栈 guard 页，验证栈溢出会被抓住
+  spin.c             死循环，验证时间片会把程序掐掉而不是挂死整机
 tools/
   mkdisk.py         把 fsroot/ 打包成 FAT16 / FAT32 镜像（--fat 16|32）
   mkfont.py         把 TTF 或 PSF2 光栅化成 8x16 字形表（生成 kernel/drivers/font_8x16.c）
@@ -220,7 +225,7 @@ docs/
 | `rmdir <目录>` | 删除空目录（非空会被拒） |
 | `df` | 容量与占用：总簇数 / 已用 / 空闲 |
 | `echo [文本...]` | 打印参数，便于一眼看出分词结果 |
-| `run <文件.bin>` | 在 ring 3 运行一个平铺二进制程序 |
+| `run <文件.bin>` | 在 ring 3 运行一个平铺二进制程序（1 秒时间片） |
 | `mem` | 打印 E820 内存表（64 位地址） |
 | `paging` | 打印页表实况（CR3/CR0、每段连续映射）并跑 24 条自检 |
 | `info` | 磁盘型号、容量、FAT 变体、簇大小、空闲簇 |
@@ -549,6 +554,48 @@ paging checks: 24 passed, 0 failed
 
 ---
 
+## 定时器与时间片（M3）
+
+M3 只解决一件事：**死循环的用户程序不再挂死整机**。
+
+![时间片用完，程序被终止](build/stage7_timeout.png)
+
+```
+system> run spin.bin
+spinning forever in ring 3 (no syscalls)...
+[user] time slice expired after 100 ticks (1000 ms), terminating
+program exited with status -100 (time slice exhausted)
+system> _
+```
+
+PIT 通道 0 的输入是 1.193182 MHz，除以 11932 得到 100 Hz；它的输出直接接在
+8259A 的 IRQ0 上。进入 ring 3 前记一个 deadline（100 个节拍 = 1 秒），每次节拍
+检查一次，到点就 `user_exit(-100)`。
+
+三个设计上的取舍：
+
+**1. 只统计 ring 3 里的节拍。** 中断打断内核时（程序正在 `int 0x80` 里）直接跳过，
+所以永远不会在系统调用中途把内核的调用栈剪掉。代价是"一直在做系统调用的程序"
+能活得比 1 秒长——但它每次都在主动交还控制权，本来也不会挂死系统。
+
+**2. 到点必须在 `user_exit()` 之前自己发 EOI。** `user_exit()` 是直接 `ret` 回
+`program_run` 的，不会返回到 `isr_dispatch()` 里那句 `pic_irq_ack()`。漏了它，
+IRQ0 就一直压在"服务中"状态——而且故障是**静默的**：键盘（IRQ1）照样能用，
+只有时间不再前进。
+
+**3. 这一阶段不做上下文切换。** 时间片只会"杀掉"，不会"切到下一个"：没有保存/
+恢复现场，也没有第二个可跑的进程。真正的时间片轮转要等 M4 的 PCB 与每进程内核栈，
+那时 deadline 才变成"让出 CPU"。
+
+自检仍然走"看得见"的路子：`time_init()` 写完之后会把通道 0 的计数器**读回来**
+（先锁存再读两字节），值必须落在 `1..11932`，否则自检行变红——这和字形上传那里
+"寄存器还原对了才算成功"是同一个思路。
+
+另外，启动自检的顺序里 timer 排在 `sti` 之前：中断此刻还是关的，所以"挂上 IRQ0"
+与"时间开始走"是两件事，前者在初始化里验证，后者由 `run spin.bin` 端到端验证。
+
+---
+
 ## 运行时布局
 
 ```
@@ -699,6 +746,10 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 任何现场可查；而 `nm` 一眼就能看出符号是不是 4 KiB 对齐。能用构建期抓住的东西
 不要留给运行期，这条和"分区偏移算错"是同一类问题。
 
+**先"杀"再"调度"**。M3 只做超时终止，不碰上下文切换。这不是偷懒：能挂死的只有
+"用户程序不交还控制权"这一件事，把它杀掉就已经消灭了整类问题；而上下文切换必须
+和进程表、每进程内核栈、调度策略一起做，单独上马只会变成一堆补丁。
+
 ---
 
 ## 范围（有意不做的部分）
@@ -711,9 +762,8 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 | 校验 FAT 非法字符（`* ? : < > \|`） | 这些名字 Windows 建不出来；真要互操作再补 |
 | 按需分页 / 换出 / 堆 | 分页只有一张静态表；物理页分配器与 `SYS_BRK` 留给 M4 |
 | 用户程序之间互相隔离 | 单任务：一次只有一个程序，地址空间是固定的一段 |
-| 多任务 / 抢占 | M3 的事：没有定时器，程序死循环会卡住整个系统 |
+| 抢占式多任务 | 时间片只会终止程序，不会切换；PCB 与上下文切换是 M4 |
 | 程序读写文件 | 只有 `exit` 和 `write` 两个系统调用，文件相关调用留给 M4 |
-| 定时器 IRQ | 除 IRQ1 外全部屏蔽，shell 不需要 tick |
 | 64 位 | 按要求保持 32 位 |
 
 ---
@@ -721,44 +771,51 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 76 项：文件系统读写、
-只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、页表自检、字形切换、
-`cd`/`pwd`/`df`、`help <cmd>`、`ls`/`cat` 分页、大文件、255 字符名、满盘。
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 79 项：文件系统读写、
+只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、时间片终止、
+页表自检、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、`ls`/`cat` 分页、大文件、
+255 字符名、满盘。
 
 脚本会**先自己解析镜像的分区表与 BPB**，判断这是 FAT32 还是 FAT16 盘，再据此
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，76 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，76 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，79 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，79 项
 ```
 
 ```
 测试盘: disk.img  FAT32, 126976 个簇 × 512 字节, 卷起点 LBA 2048
-[ 1/76] PASS  boot           包含 'FAT32 filesystem'
-[ 2/76] PASS  boot_font      包含 'VGA font ('
-[ 3/76] PASS  boot_paging    包含 'paging + guard pages'
-[ 4/76] PASS  help           包含 'list all commands'
+[ 1/79] PASS  boot           包含 'FAT32 filesystem'
+[ 2/79] PASS  boot_font      包含 'VGA font ('
+[ 3/79] PASS  boot_paging    包含 'paging + guard pages'
+[ 4/79] PASS  boot_pit       包含 'PIT 100 Hz'
+[ 5/79] PASS  help           包含 'list all commands'
 ...
-[19/76] PASS  many           包含 'created 25 files'
-[20/76] PASS  ls_more        包含 '-- more --'
-[21/76] PASS  ls_page2       包含 '25 entries'
-[30/76] PASS  font_rom       包含 'font: VGA ROM 8x16'
+[20/79] PASS  many           包含 'created 25 files'
+[21/79] PASS  ls_more        包含 '-- more --'
+[22/79] PASS  ls_page2       包含 '25 entries'
+[31/79] PASS  font_rom       包含 'font: VGA ROM 8x16'
 ...
-[57/76] PASS  run_pf_cr2     包含 'CR2=0x00009000'
-[58/76] PASS  run_pf_cause   包含 'protection violation, write, user'
-[59/76] PASS  run_pf_exit    包含 'program exited with status -15'
-[60/76] PASS  run_guard_cr2  包含 'CR2=0x007ef000'
+[58/79] PASS  run_pf_cr2     包含 'CR2=0x00009000'
+[62/79] PASS  run_guard_exit 包含 'program exited with status -15'
+[63/79] PASS  run_spin_kill  包含 'time slice expired'
+[64/79] PASS  run_spin_status 包含 'program exited with status -100'
+[65/79] PASS  alive          包含 'DOCS'
 ...
-[68/76] PASS  paging_pass    包含 'paging checks:'
-[69/76] PASS  paging_fail    包含 ', 0 failed'
+[72/79] PASS  paging_fail    包含 ', 0 failed'
 ...
-[75/76] PASS  fstest_fill    包含 'free clusters back to'
-[76/76] PASS  after_fill     包含 'DOCS'
+[78/79] PASS  fstest_fill    包含 'free clusters back to'
+[79/79] PASS  after_fill     包含 'DOCS'
 ```
 
-`run_ring3` 校验程序自己读出的 `cs`，`alive` 在两次崩溃（`#GP` 与 `#PF`）之后
-接着执行 `ls`——这几条一起证明了"确实进了用户态"、"用户态崩溃没有带走内核"。
+`run_ring3` 校验程序自己读出的 `cs`，`alive` 在三次"程序死掉"（`#GP`、两种 `#PF`、
+时间片）之后接着执行 `ls`——这几条一起证明了"确实进了用户态"、"用户态出错没有
+带走内核"、"死循环也不会挂死整机"。
+
+`run_spin_kill` 是**唯一一条能证明 PIT 真在走的端到端断言**：`spin.bin` 从头到尾
+不做系统调用，唯一的出路是 IRQ0 把它掐掉；如果定时器没工作，这一条会一直等到
+5 秒超时才失败。
 
 分页的用例刻意拆成两条：`ls_more`/`cat_more` 只断言 `-- more --` 出现（此时 shell
 停在提示上，屏幕不再变化，抓屏是确定的），下一条只发送一个空格、断言"继续之后才能
@@ -832,12 +889,11 @@ Cluster Size = 2048     Label = SYSTEM
 
 ## 路线图
 
-M1 已经完成（ring 3 + `int 0x80`），阶段 0–6 也都已完成：构建增量化、文件系统结构
-重构、只读属性与目录、FAT32 + MBR、字体、命令补齐与分页、**分页与内存隔离（M2）**。
-接下来是定时器与抢占（M3）、进程（M4）、ELF32 与 libc（M5）——方案写在
+M1 已经完成（ring 3 + `int 0x80`），阶段 0–7 也都已完成：构建增量化、文件系统结构
+重构、只读属性与目录、FAT32 + MBR、字体、命令补齐与分页、**分页与内存隔离（M2）**、
+**PIT 定时器与时间片（M3）**。接下来是进程（M4）、ELF32 与 libc（M5）——方案写在
 [docs/ROADMAP.md](docs/ROADMAP.md)：每个阶段都带设计、改动文件、验收标准和风险。
 
-下一个里程碑是 M3：PIT 100 Hz + 时间片，让 `run` 一个死循环程序不再挂死整机。
-它是 M2 之后最便宜的一步——只需要一个新的 IRQ 和一个 deadline 检查，
-上下文切换仍然留给 M4 与进程表一起做。
+下一个里程碑是 M4：PCB、每进程内核栈与上下文切换，把"时间片到点就杀"变成"切到下
+一个进程"，再补上 `spawn`/`ps`/`wait` 与程序读写文件的系统调用。
 
