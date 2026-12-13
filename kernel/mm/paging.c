@@ -246,6 +246,38 @@ int paging_lookup(uint32_t address, uint32_t *entry)
     return paging_lookup_in((uint32_t)(uintptr_t)active_directory(), address, entry);
 }
 
+/* 让 TLB 忘掉这一页（改了页表项之后必须做） */
+static void invalidate_page(uint32_t address)
+{
+    __asm__ __volatile__("invlpg (%0)" : : "r"(address) : "memory");
+}
+
+int paging_map_user(uint32_t address, uint32_t frame)
+{
+    const uint32_t *pd = active_directory();
+    uint32_t pde = pd[1];
+    uint32_t *pt;
+    uint32_t index;
+
+    if (address < PROGRAM_BASE || address >= PROGRAM_STACK_BASE) {
+        return -1;                             /* 只有 4--8 MiB 那一段是用户区 */
+    }
+    if ((pde & PAGE_PRESENT) == 0 || (pde & PAGE_USER) == 0 ||
+        (pde & PAGE_SIZE_4M) != 0) {
+        return -1;
+    }
+
+    pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
+    index = PT_INDEX(address);
+    if ((pt[index] & PAGE_PRESENT) != 0) {
+        return -1;                             /* 已经映射过了 */
+    }
+
+    pt[index] = (frame & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    invalidate_page(address);
+    return 0;
+}
+
 uint32_t paging_kernel_directory(void)
 {
     return (uint32_t)(uintptr_t)page_directory;

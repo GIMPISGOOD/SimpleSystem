@@ -24,6 +24,12 @@
 
 #define PROC_MAX          8
 #define PROC_MAX_FDS      4
+#define PROC_MAX_ARGS     8
+
+/* 堆：镜像窗口（0x400000--0x480000）之后、用户栈之前的一段，SYS_BRK 从这里往上推。
+ * 上限 512 KiB —— 页框池只有 3 MiB，先给一个够 malloc 练手的量。 */
+#define PROC_HEAP_BASE    0x00480000u
+#define PROC_HEAP_LIMIT   0x00500000u
 #define PROC_NAME_MAX     16
 #define PROC_STACK_BYTES  (4u * 1024u)
 
@@ -47,7 +53,8 @@ void proc_init(void);
 
 /* 创建一个用户进程：建它自己的地址空间、把文件读进去、摆好内核栈。
  * 返回 pid；<0 是错误码（见下面的 PROC_ERR_*）。 */
-int proc_spawn(const char *path, uint32_t budget, int *load_error);
+int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
+               int *load_error);
 #define PROC_ERR_SLOT  (-1)     /* 进程表满了 */
 #define PROC_ERR_MEM   (-2)     /* 页框不够（3 MiB 池子用完） */
 #define PROC_ERR_LOAD  (-3)     /* 读文件失败：*load_error 是 FS 错误码 */
@@ -59,9 +66,13 @@ int proc_fd_open(const char *path);                        /* 返回 fd，<0 = �
 int proc_fd_read(int fd, void *buffer, uint32_t length);   /* 返回读到的字节数 */
 int proc_fd_close(int fd);
 
+/* 堆末尾（SYS_BRK）：address == 0 时只查询。返回新的末尾，<0 表示失败。 */
+int proc_brk(uint32_t address);
+
 /* 前台执行：spawn 然后用当前线程等它退出，*status 拿到退出码。
  * 返回 0 或 PROC_ERR_*（此时 *load_error 是 loader 透传的 FS 错误码）。 */
-int proc_run_file(const char *path, int *status, int *load_error);
+int proc_run_file(const char *path, int argc, char **argv, int *status,
+                  int *load_error);
 
 /* 杀掉一个进程（只对用户进程有效），退出码 PROGRAM_STATUS_KILLED */
 int proc_kill(int pid);

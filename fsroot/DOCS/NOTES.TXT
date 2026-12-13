@@ -36,6 +36,12 @@ Time
   * a user program gets a 1 s slice; overrun ends it with -100
   * it kills, it does not schedule: no context switch yet
 
+Userland
+  * programs are PE32 images loaded at ImageBase 0x400000
+  * userlib provides crt0 (main/argv), printf, string and malloc
+  * malloc is a bump allocator on SYS_BRK (heap at 0x480000, 512 KiB)
+  * int main(int argc, char **argv) and return; crt0 calls sys_exit
+
 Processes
   * 8 slots: pid 0 is the shell (kernel thread), 1..7 are ring 3
   * 4 KiB kernel stack each; a switch swaps esp, CR3 and TSS.esp0
@@ -45,8 +51,8 @@ Processes
   * each process has its own window, so different programs coexist
 
 Deliberate non-goals for now
-  * context switch, processes, IPC    (M4)
-  * on-demand paging, swap, heap      (M4)
+  * locks, SMP, priority scheduling
+  * demand paging, swap, page in/out
   * rename, truncate, fsck, crash consistency
   * FAT12, exFAT, more than one volume
 

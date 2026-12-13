@@ -48,6 +48,7 @@ typedef struct {
     uint32_t stack_top;      /* TSS.esp0 用：中断从 ring 3 进来时压栈的位置 */
     uint32_t directory;      /* 这个进程的 CR3（pid 0 = 内核那份） */
     uint32_t frames;         /* 它为镜像与栈占了多少页框（ps 里显示） */
+    uint32_t brk;            /* 堆末尾（0 = 还没用过堆） */
     int      status;         /* 退出码（EXITED 时有效） */
     uint32_t cpu_ticks;      /* 累计用户态节拍 */
     uint32_t budget;         /* 0 = 不限；到点就终止 */
@@ -190,6 +191,22 @@ static void block_current(void)
     sched_switch_away();
 }
 
+/* 把一个进程槽彻底还给系统：地址空间（含堆）、fd 表、堆游标。
+ *
+ * 僵尸的内核栈（PCB 里那块 4 KiB）留着不要紧，**页框**必须还回去——否则每跑
+ * 一个程序就漏掉它那一份。收尾只有一个出口，所以 proc_run_file 与 reap_zombies
+ * 都走这里；M5a-2 第一次实现时 proc_run_file 自己写了 half 步（只置 FREE），
+ * 结果 `run hello.exe` 每次漏 48 个页框，被新加的 frames_clean 断言抓到。 */
+static void release_slot(process_t *p)
+{
+    paging_destroy_user_space(p->directory);
+    p->directory = 0;
+    p->frames = 0;
+    p->brk = 0;
+    memset(p->fds, 0, sizeof(p->fds));
+    p->state = PROC_FREE;
+}
+
 /* 回收所有僵尸，返回个数 */
 static int reap_zombies(void)
 {
@@ -197,12 +214,7 @@ static int reap_zombies(void)
 
     for (int i = 1; i < PROC_MAX; i++) {
         if (table[i].state == PROC_EXITED) {
-            /* 僵尸的内核栈留着不要紧，地址空间必须还回去——否则退出的程序
-             * 会把页框池一点点吃掉。 */
-            paging_destroy_user_space(table[i].directory);
-            table[i].directory = 0;
-            table[i].frames = 0;
-            table[i].state = PROC_FREE;
+            release_slot(&table[i]);
             reaped++;
         }
     }
@@ -234,7 +246,58 @@ void proc_init(void)
     proc_started = 1;
 }
 
-int proc_spawn(const char *path, uint32_t budget, int *load_error)
+/* 在子进程的栈顶摆 argc/argv，返回新的用户 esp。调用时 CR3 必须已经指向子进程。
+ *
+ * 布局（从高到低）：
+ *     [字符串…]                      <- 贴着栈顶 0x800000 往下放
+ *     [NULL][argv[n-1]]…[argv[0]][argc]   <- 返回的 esp（16 字节对齐）
+ *
+ * 字符串必须放在**指针数组之上**：栈是从 esp 往下长的，把字符串放在 esp 下面
+ * 会被程序自己的第一个栈帧踩掉（第一次实现就是这样，argv 里全是空串）。
+ * 结构化部分的起点向下取整到 16，这样 main 一进来 esp+4 是 16 的倍数，
+ * 符合 i386 的调用约定。 */
+static uint32_t build_user_stack(int argc, char **argv)
+{
+    uint32_t pointers[PROC_MAX_ARGS];
+    uint32_t cursor = PROGRAM_STACK_TOP;
+    uint32_t block;
+
+    if (argc <= 0) {
+        argc = 1;
+    }
+    if (argc > PROC_MAX_ARGS) {
+        argc = PROC_MAX_ARGS;
+    }
+
+    /* 字符串：从栈顶往下依次摆，argv[0] 在最上面 */
+    for (int i = argc - 1; i >= 0; i--) {
+        const char *text = (argv != NULL && argv[i] != NULL) ? argv[i] : "";
+        uint32_t length = strlen(text) + 1u;
+
+        if (cursor - length < PROGRAM_STACK_BASE + 4096u) {
+            pointers[i] = cursor;               /* 参数太长：指向空串，不再往下写 */
+            continue;
+        }
+        cursor -= length;
+        memcpy((void *)(uintptr_t)cursor, text, length);
+        pointers[i] = cursor;
+    }
+
+    /* 指针数组 + argc 紧接在字符串下面 */
+    block = (cursor - (uint32_t)(argc + 2) * 4u) & ~15u;
+
+    uint32_t *slots = (uint32_t *)(uintptr_t)block;
+    slots[0] = (uint32_t)argc;
+    for (int i = 0; i < argc; i++) {
+        slots[1 + i] = pointers[i];
+    }
+    slots[1 + argc] = 0;
+
+    return block;
+}
+
+int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
+               int *load_error)
 {
     const char *base;
 
@@ -288,6 +351,10 @@ int proc_spawn(const char *path, uint32_t budget, int *load_error)
     }
     uint32_t entry = PROGRAM_BASE;
     result = program_load(path, &entry);
+
+    /* 参数也摆在子进程的栈上——同样要在它的地址空间里做 */
+    uint32_t user_esp = build_user_stack(argc, argv);
+
     paging_activate(paging_kernel_directory());
 
     if (result != 0) {
@@ -306,7 +373,7 @@ int proc_spawn(const char *path, uint32_t budget, int *load_error)
      * popfd 那个 eflags 故意不给 IF：中断由 iretd 打开，切换过程中不会被
      * 一个提前到来的中断打断。 */
     *--sp = 0x23;                                   /* ss  = USER_DS */
-    *--sp = PROGRAM_STACK_TOP;                      /* 用户 esp */
+    *--sp = user_esp;                               /* 用户 esp（argc/argv 之上） */
     *--sp = 0x202;                                  /* iretd 的 eflags：IF=1 */
     *--sp = 0x1B;                                   /* cs  = USER_CS */
     *--sp = entry;                                  /* eip = PE 的入口 */
@@ -321,6 +388,7 @@ int proc_spawn(const char *path, uint32_t budget, int *load_error)
     p->stack_top = (uint32_t)(uintptr_t)(p->stack + (PROC_STACK_BYTES / 4));
     p->directory = directory;
     p->frames = frames_used;
+    p->brk = 0;
     memset(p->fds, 0, sizeof(p->fds));
     p->state = PROC_READY;
     p->user = 1;
@@ -333,9 +401,10 @@ int proc_spawn(const char *path, uint32_t budget, int *load_error)
     return pid;
 }
 
-int proc_run_file(const char *path, int *status, int *load_error)
+int proc_run_file(const char *path, int argc, char **argv, int *status,
+                  int *load_error)
 {
-    int pid = proc_spawn(path, PROC_FOREGROUND_TICKS, load_error);
+    int pid = proc_spawn(path, argc, argv, PROC_FOREGROUND_TICKS, load_error);
 
     if (pid < 0) {
         return pid;
@@ -347,7 +416,7 @@ int proc_run_file(const char *path, int *status, int *load_error)
             if (status != NULL) {
                 *status = table[pid].status;
             }
-            table[pid].state = PROC_FREE;
+            release_slot(&table[pid]);
             cpu_sti();
             return 0;
         }
@@ -550,6 +619,46 @@ int proc_fd_close(int fd)
     memset(&p->fds[fd], 0, sizeof(p->fds[fd]));
 
     return 0;
+}
+
+/* ------------------------------------------------------------ 堆 */
+
+int proc_brk(uint32_t address)
+{
+    process_t *p = current;
+
+    if (!proc_started || p == NULL || !p->user) {
+        return -1;
+    }
+    if (p->brk == 0) {
+        p->brk = PROC_HEAP_BASE;               /* 第一次问：堆从这里开始 */
+    }
+    if (address == 0) {
+        return (int)p->brk;                    /* 只查询 */
+    }
+    if (address < p->brk || address > PROC_HEAP_LIMIT) {
+        return -1;                             /* 不支持缩回，也不许越过上限 */
+    }
+
+    /* 把新覆盖的页逐页分配并映射。已经映射过的页不会再在这里出现，
+     * 因为 p->brk 只会往前推。 */
+    uint32_t page = (p->brk + PAGE_BYTES - 1u) & PAGE_FRAME_MASK;
+    uint32_t last = (address - 1u) & PAGE_FRAME_MASK;
+
+    for (; page <= last; page += PAGE_BYTES) {
+        uint32_t frame = frame_alloc();
+        if (frame == 0) {
+            return -1;                         /* 页框池空了，已映射的保留 */
+        }
+        memset((void *)(uintptr_t)frame, 0, PAGE_BYTES);
+        if (paging_map_user(page, frame) != 0) {
+            frame_free(frame);
+            return -1;
+        }
+    }
+
+    p->brk = address;
+    return (int)p->brk;
 }
 
 /* ------------------------------------------------------------ ps */

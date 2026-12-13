@@ -14,6 +14,7 @@ PIO driver and exposes it in the shell.
     rm <file>             delete a file
     df                    show filesystem usage
     run hello.exe         run a program in ring 3 (1 s cpu budget)
+    run hello.exe a b     programs get argv; they are plain C main()
     spawn spin.exe        run a program in the background
     ps / kill <pid>       list processes / terminate one
     reap                  collect exited processes
@@ -40,7 +41,8 @@ In every case only the program dies, the kernel keeps running.
 
 Memory is paged per process: the kernel owns the first 4 MiB (1-4
 MiB is the frame pool), each program gets its own 512 KiB window at
-0x400000 and a 64 KiB stack under 0x800000. Nothing else is mapped,
-so a bad pointer is a page fault, not slow corruption.
+0x400000, a 64 KiB stack under 0x800000 and a heap from 0x480000
+(malloc uses SYS_BRK). Nothing else is mapped, so a bad pointer is a
+page fault, not slow corruption.
 
 See DOCS/NOTES.TXT for the design notes.

@@ -26,6 +26,7 @@
 #define SYS_OPEN   3       /* open(path, flags)：只读打开，返回 fd（0..3） */
 #define SYS_READ   4       /* read(fd, buffer, length)：顺序读，返回字节数，0 = EOF */
 #define SYS_CLOSE  5       /* close(fd) */
+#define SYS_BRK    6       /* brk(address)：堆末尾推到 address，返回新的末尾（0 = 查询） */
 
 /* ---- 错误码 ---- */
 #define SYS_ERR_INVALID  (-1)   /* 不认识的调用号 */
@@ -77,6 +78,17 @@ static inline int sys_close(int fd)
     __asm__ __volatile__("int $0x80"
                          : "=a"(result)
                          : "a"(SYS_CLOSE), "b"((uint32_t)fd)
+                         : "memory");
+    return result;
+}
+
+static inline int sys_brk(uint32_t address)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_BRK), "b"(address)
                          : "memory");
     return result;
 }

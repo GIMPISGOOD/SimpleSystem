@@ -706,7 +706,8 @@ static int cmd_run(int argc, char **argv)
     }
 
     /* 前台：spawn 之后 pid 0 阻塞在这个调用里，CPU 交给子进程 */
-    int result = proc_run_file(path, &status, &load_error);
+    /* argv[0] 就是程序名，后面原样传给程序（run hello.exe a b） */
+    int result = proc_run_file(path, argc - 1, &argv[1], &status, &load_error);
     if (result != 0) {
         report_spawn_error("run", argv[1], result, load_error);
         return 1;
@@ -735,7 +736,7 @@ static int cmd_spawn(int argc, char **argv)
     }
 
     /* 后台：预算 0 = 不限。它和 shell 一起被轮转，靠 kill 收掉。 */
-    int pid = proc_spawn(path, 0, &load_error);
+    int pid = proc_spawn(path, argc - 1, &argv[1], 0, &load_error);
     if (pid < 0) {
         report_spawn_error("spawn", argv[1], pid, load_error);
         return 1;

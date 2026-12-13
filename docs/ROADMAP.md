@@ -686,7 +686,7 @@ M4 留下的最大窟窿是"所有进程共用一个 512 KiB 窗口"，M4b 把�
 
 ---
 
-### 阶段 9 — M5 程序运行环境（PE32 加载器 + 最小 libc，3–4 天）🟡 进行中
+### 阶段 9 — M5 程序运行环境（PE32 加载器 + 最小 libc，3–4 天）✅ 已完成
 
 **实现结果（M5a-1：PE 加载器）**：
 
@@ -711,8 +711,27 @@ M4 留下的最大窟窿是"所有进程共用一个 512 KiB 窗口"，M4b 把�
 - `smoke_test.ps1` 新增 `-Only <tag,...>`：只跑受影响的用例，十几秒；完整矩阵
   （两套盘、含 fill）只在阶段收尾跑。
 
-**还没做**（M5a-2）：`crt0`（`main` + 返回值）、`argv`、`printf`/`string` 用户库、
-`SYS_BRK` + `malloc`。
+**实现结果（M5a-2：程序侧运行环境）**：
+
+- `userlib/`：`crt0.asm`（入口桩：argc/argv → `main` → `sys_exit(返回值)`）、
+  `printf.c`（`%d %u %x %c %s %p` + 0 填充，底层只有 `sys_write`）、`string.c`、
+  `malloc.c`（bump 分配器）、`init.c`（空的 `__main`）。每个程序都链这一套。
+- 程序全部改成 `int main(...)`；`hello.c` 顺便变成 argv / printf / malloc 的示例。
+- **argv 摆到用户栈**：`proc_spawn()` 在子进程的地址空间里写
+  `[argc][argv…][NULL]` + 字符串。字符串必须放在指针数组**之上**——放到下面会被
+  程序自己的第一个栈帧踩掉（第一版就这样，argv 全是空串）。
+- **`SYS_BRK` + 堆**：从 `0x480000` 起（镜像窗口之后、用户栈之前），上限 512 KiB，
+  按需从页框池分配并映射；`malloc` 建在它上面，`free` 是空操作。
+- **一个只有断言能抓到的漏**：`proc_run_file()` 收尾时只把槽位置成 `PROC_FREE`，
+  没走 `paging_destroy_user_space()`——`run` 出去的程序每跑一次漏 48 个页框
+  （镜像 6 + 栈 16 + 表 2 + 堆 24）。修法是把"归还槽位"收成一个 `release_slot()`，
+  `reap_zombies` 与 `proc_run_file` 都走它；新增 `frames_clean` 断言（回收后
+  `info` 必须显示 `0 of 768 frames used`）盯着这件事。
+- 一个工具链的小坑：PE 目标的 GCC 会给 `main` 插 `call __main`，freestanding 下
+  没有那个运行时，链接会报 undefined reference——`userlib/init.c` 给个空桩。
+- `smoke_test.ps1` 的匹配从 `-like` 换成字面子串（`IndexOf`）：`-like` 把 `[ ]`
+  当通配符，`argv[1] = alpha` 这种期望永远匹配不上。
+- 回归 98 → 103 项。
 
 **为什么不是 ELF**：原计划是 ELF32，硬前置是交叉工具链（`i686-elf-gcc` 或
 `clang --target=i686-elf`），而这台机器上两样都没有，Windows 下装它们很痛苦。

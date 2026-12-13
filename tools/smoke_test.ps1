@@ -229,13 +229,19 @@ function Save-Screen([string]$tag) {
     return (Read-ScreenText $path)
 }
 
+# 字面子串匹配。不能用 -like：它把 [ ] * ? 当通配符，而用例里就有
+# "argv[1] = alpha" 这种期望（[1] 会被当成字符集，然后就永远匹配不上）。
+function Test-Contains([string]$text, [string]$needle) {
+    return $text.IndexOf($needle, [System.StringComparison]::Ordinal) -ge 0
+}
+
 # 反复抓屏直到出现期望文本，避免依赖"等多久才稳定"这种脆弱假设
 function Wait-ForText([string]$needle, [string]$tag, [int]$timeoutMs = 5000) {
     $deadline = (Get-Date).AddMilliseconds($timeoutMs)
     $screen = ""
     do {
         $screen = Save-Screen $tag
-        if ($screen -like "*$needle*") {
+        if (Test-Contains $screen $needle) {
             return $screen
         }
         Start-Sleep -Milliseconds 150
@@ -330,6 +336,11 @@ $cases = @(
     @{ tag = "run_ring3";  input = "run hello.exe";    expect = "cs = 0x001b" },
     @{ tag = "run_reject"; input = "run hello.exe";    expect = "write to kernel memory rejected: yes" },
     @{ tag = "run_exit";   input = "run hello.exe";    expect = "program exited with status 0" },
+    # ---- M5a-2：main / argv / printf / malloc / 读任意文件 ----
+    @{ tag = "run_argv";   input = "run hello.exe alpha beta"; expect = "argc = 3" },
+    @{ tag = "run_argv2";  input = "run hello.exe alpha beta"; expect = "argv[1] = alpha" },
+    @{ tag = "run_malloc"; input = "run hello.exe";    expect = "verify ok" },
+    @{ tag = "cat_arg";    input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
     # ---- M5a：PE 加载器。乱写的文件必须被拒绝，而不是"跳到第一个字节" ----
     @{ tag = "write_bad";  input = "write bad.exe hi";  expect = "wrote 3 bytes to bad.exe" },
     @{ tag = "run_bad";    input = "run bad.exe";       expect = "not a PE image" },
@@ -379,6 +390,8 @@ $cases = @(
     @{ tag = "ps_zombie"; input = "ps";                expect = "processes: 1 alive, 3 exited" },
     @{ tag = "reap_all";  input = "reap";              expect = "reaped 3 processes" },
     @{ tag = "ps_after";  input = "ps";                expect = "processes: 1 alive, 0 exited" },
+    # 回收之后页框必须一个不剩（hello 的 96 KiB 堆也在里面）——漏一页这里就不是 0
+    @{ tag = "frames_clean"; input = "info";           expect = "0 of 768 frames used" },
     @{ tag = "kill_bad";  input = "kill 99";           expect = "no such process" },
     @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" },
     # ---- 文件系统自检：跨 256 个簇的大文件、255 字符名字、满盘 ----
@@ -421,7 +434,7 @@ foreach ($case in $cases) {
     # fstest fill 要写满 64 MiB 再删干净，给它更长的超时
     $timeout = if ($case.tag -eq "fstest_fill") { 120000 } else { 5000 }
     $screen = Wait-ForText $case.expect $case.tag $timeout
-    if ($screen -like "*$($case.expect)*") {
+    if (Test-Contains $screen $case.expect) {
         Write-Host ("[{0,2}/{1}] PASS  {2,-14} 包含 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Green
     } else {
         Write-Host ("[{0,2}/{1}] FAIL  {2,-14} 缺少 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Red

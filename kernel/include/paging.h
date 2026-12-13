@@ -88,6 +88,10 @@ void paging_activate(uint32_t directory);
  * 返回 0 = 成功（*directory 是 CR3 值），-1 = 页框不够。 */
 int paging_create_user_space(uint32_t image_bytes, uint32_t *directory);
 
+/* 把一个页框映射到**当前**地址空间的用户区（堆用）。address 必须落在
+ * 0x400000--0x7FFFFF，页必须是未映射的。返回 0 成功，-1 失败。 */
+int paging_map_user(uint32_t address, uint32_t frame);
+
 /* 释放一个地址空间：遍历用户页表归还所有页框，最后归还页表与页目录。
  * 只对 paging_create_user_space() 造出来的空间调用；不能传内核那份。 */
 void paging_destroy_user_space(uint32_t directory);

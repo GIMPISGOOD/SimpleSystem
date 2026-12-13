@@ -196,6 +196,12 @@ kernel/
     api.c           路径解析 + 对外接口（list/stat/read/write/delete/mkdir/rmdir）
   lib/
     string.c         memset/memcpy/strlen 等最小实现
+userlib/             用户侧运行时：每个程序都会链上
+  crt0.asm           入口桩：argc/argv -> main -> sys_exit
+  printf.c           printf/puts/putchar，底层是 sys_write
+  string.c           memset/memcpy/strcmp/strlen/strcpy
+  malloc.c           基于 SYS_BRK 的 bump 分配器
+  init.c             空的 __main（MinGW 的 GCC 会给 main 插 call __main）
 programs/
   hello.c            ring 3 示例：打印、算数、拒绝非法指针、sys_exit
   crash.c            故意触发 #GP，验证"只杀程序不杀内核"
@@ -231,7 +237,7 @@ docs/
 | `rmdir <目录>` | 删除空目录（非空会被拒） |
 | `df` | 容量与占用：总簇数 / 已用 / 空闲 |
 | `echo [文本...]` | 打印参数，便于一眼看出分词结果 |
-| `run <文件.exe>` | 前台运行一个 PE32 程序（1 秒 CPU 预算），等它结束并打印退出码 |
+| `run <文件.exe> [参数…]` | 前台运行一个 PE32 程序（1 秒 CPU 预算），参数会变成 `argv` |
 | `spawn <文件.exe>` | 后台运行，没有 CPU 预算，和 shell 一起被轮转 |
 | `ps` | 列出进程：pid、状态、CPU 节拍、退出码、页框数、名字 |
 | `kill <pid>` | 终止一个进程，退出码 `-101` |
@@ -751,6 +757,7 @@ paging_activate(kernel_directory)       切回来
 | `SYS_OPEN` | 3 | 路径指针 | flags（未用） | — | fd，或负错误码 |
 | `SYS_READ` | 4 | fd | 缓冲区 | 长度 | 读到的字节数，0 = EOF |
 | `SYS_CLOSE` | 5 | fd | — | — | 0 |
+| `SYS_BRK` | 6 | 新堆末尾（0 = 查询） | — | — | 新的堆末尾 |
 
 内核不缓存文件内容：fd 里只有路径、偏移和大小，每次 `SYS_READ` 走 `fs_read_at()`。
 `SYS_READ` 是内核**写**用户内存，所以缓冲区检查要 `need_write = 1`——比 `SYS_WRITE`
@@ -796,8 +803,41 @@ min(RawSize, VirtualSize))`，剩下的（`VirtualSize - RawSize`）保持零—
 3. **体积减半**：`hello.exe` 5934 字节（原 `hello.bin` 12344），其余 5234 字节。
    省掉的是压扁时为了 4 KiB 对齐而补的零。
 
-还没做（M5a-2）：`crt0`（让程序写 `main` 并返回值）、`argc/argv`、`printf`/`string`
-用户库、`SYS_BRK` + `malloc`。
+### 程序侧运行环境（M5a-2）
+
+`userlib/` 是每个程序都会链上的最小运行时：
+
+| 文件 | 内容 |
+|------|------|
+| `crt0.asm` | 入口桩：从栈上取 `argc/argv` → 调 `main` → `sys_exit(返回值)` |
+| `printf.c` | `%d %u %x %c %s %p %%` + 0 填充宽度，底层只有 `sys_write` |
+| `string.c` | `memset/memcpy/memcmp/strlen/strcmp/strncmp/strcpy` |
+| `malloc.c` | 基于 `SYS_BRK` 的 bump 分配器，`free()` 是空操作 |
+| `init.c` | 空的 `__main`：PE 目标的 GCC 会在 `main` 开头插 `call __main`，不链运行时就得自己给 |
+
+于是程序写普通的 C 就够：
+
+```
+system> run hello.exe alpha beta
+Hello from ring 3!
+my cs = 0x001b, cpl = 3
+argc = 3
+  argv[0] = hello.exe
+  argv[1] = alpha
+  argv[2] = beta
+...
+malloc: 98304 bytes at 0x00480000, verify ok
+returning 0 from main
+program exited with status 0
+```
+
+内核那边补了两块：
+
+- **argv 摆到用户栈**：`proc_spawn()` 在子进程的地址空间里写 `[argc][argv…][NULL]`
+  和一串字符串。字符串必须放在**指针数组之上**——放到下面会被程序自己的第一个
+  栈帧踩掉，第一版实现里 `argv` 全是空串。
+- **`SYS_BRK`**：把堆末尾往上推，顺带从页框池分配并映射新页。堆从 `0x480000`
+  开始（镜像窗口之后、用户栈之前），上限 512 KiB；`malloc` 就建在它上面。
 
 ---
 
@@ -981,7 +1021,7 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 95 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 103 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
@@ -990,8 +1030,8 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，95 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，95 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，103 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，103 项
 ```
 
 ```
@@ -1103,14 +1143,16 @@ Cluster Size = 2048     Label = SYSTEM
 
 ## 路线图
 
-M1 已经完成（ring 3 + `int 0x80`），阶段 0–8 也都已完成：构建增量化、文件系统结构
-重构、只读属性与目录、FAT32 + MBR、字体、命令补齐与分页、**分页与内存隔离（M2）**、
-**PIT 定时器与时间片（M3）**、**进程表与轮转调度（M4）**、**每进程地址空间与文件
-调用（M4b）**。剩下 M5（程序侧运行环境）——方案写在
-[docs/ROADMAP.md](docs/ROADMAP.md)：每个阶段都带设计、改动文件、验收标准和风险。
+阶段 0–9 **全部完成**：构建增量化、文件系统结构重构、只读属性与目录、FAT32 + MBR、
+字体、命令补齐与分页、**分页与内存隔离（M2）**、**PIT 定时器与时间片（M3）**、
+**进程表与轮转调度（M4）**、**每进程地址空间与文件调用（M4b）**、
+**PE32 加载器与程序侧运行环境（M5）**。
 
-M5 不做 ELF：这个环境的工具链（MinGW `ld`）只产 PE，硬上 ELF 要为一条用不上的
-互操作性付出交叉工具链的代价。改成**直接加载 PE32 可执行文件**——它本来就是我们
-的链接产物，只是之前被 `objcopy -O binary` 压扁了。M5 剩下的部分是程序侧：
-`crt0`（`main` + 返回值）、`argc/argv`、`printf`/`string` 用户库、`SYS_BRK`/`malloc`。
+M5 没有走 ELF：这个环境的工具链（MinGW `ld`）只产 PE，硬上 ELF 要为一条用不上的
+互操作性付出交叉工具链的代价。改成**直接加载 PE32**——它本来就是我们的链接产物，
+只是之前被 `objcopy -O binary` 压扁了。程序侧则补了 `crt0`、`argv`、
+`printf`/`string` 用户库和 `SYS_BRK`/`malloc`，现在写普通的 `int main(...)` 就行。
+
+接下来的方向（未排期）：锁与并发（现在只有单核 `cli` 临界区）、`SYS_BRK` 之外的
+按需分页与换出、文件的写/seek、以及 VBE 帧缓冲。
 

@@ -8,9 +8,9 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：阶段 0–8 完成（M1 + M1.5 + M2 分页 + M3 时间片 + M4 进程 + M4b 每进程
-地址空间与文件调用），只剩 M5（程序侧运行环境：PE32 加载 + crt0 + libc）。
-路线图见 `docs/ROADMAP.md`。
+当前进度：**阶段 0–9 全部完成**（M1 + M1.5 + M2 分页 + M3 时间片 + M4 进程 +
+M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行环境）。接下来是用户
+自己排的方向（锁、按需分页、文件写/seek、VBE）。路线图见 `docs/ROADMAP.md`。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
 - **功能与设计决定的说明**：`README.md`
@@ -85,7 +85,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
 - 用户程序 ABI：**PE32**，`ImageBase` 必须是 0x400000（加载器拒绝别的），入口取
   PE 头的 `AddressOfEntryPoint`；`program_entry` 不能 return，结束只能 `sys_exit()`。
-  加载器在 `kernel/loader.c`（不实现重定位，`.reloc` 忽略）。
+  加载器在 `kernel/loader.c`（不实现重定位，`.reloc` 忽略）。程序侧一律链
+  `userlib/`（crt0 + printf/string/malloc + 空 `__main`），写普通的
+  `int main(int argc, char **argv)`，`argv` 由内核摆在用户栈上。
 - 系统调用：`int 0x80`，`eax`= 号（1 exit / 2 write），返回值放 `eax`；
   负数错误码见 `kernel/include/syscall.h`。用户指针一律过
   `paging_user_range_ok()`（逐页查 PTE），不要写"范围检查"。
@@ -150,6 +152,7 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 | 改每拍要做的事 | `kernel/time.c` 的 `time_irq` 只加节拍，然后调 `proc_tick(regs)` |
 | 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |
 | 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |
+| 加一个用户程序 | `programs/x.c` 写 `int main(...)`；构建自动链 `userlib/` 出 `build/programs/x.exe`。要加参数就用 `argv`（shell 的 `run x.exe a b` 会原样传进去） |
 | 改盘内容 | `fsroot/`（文档）或 `programs/`（示例程序）；`mkdisk.py` 在构建时重新生成两套盘 |
 | 改构建断言 | `tools/check_layout.py`（子命令：kernel / program / boot / disk） |
 

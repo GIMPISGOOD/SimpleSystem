@@ -101,6 +101,9 @@ static void syscall_dispatch(registers_t *regs)
     case SYS_CLOSE:
         regs->eax = (uint32_t)handle_close(regs->ebx);
         break;
+    case SYS_BRK:
+        regs->eax = (uint32_t)proc_brk(regs->ebx);
+        break;
     default:
         regs->eax = (uint32_t)SYS_ERR_INVALID;
         break;

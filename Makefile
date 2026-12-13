@@ -46,8 +46,8 @@ CFLAGS := -m32 -ffreestanding -fno-pic -fno-stack-protector -nostdlib \
           -fno-common -fno-tree-loop-distribute-patterns -mno-sse -mno-mmx \
           -O2 -Wall -Wextra -Ikernel/include -MMD -MP
 
-# 程序额外需要固定函数顺序：program_entry 必须是镜像的第一个字节
-PROG_CFLAGS := -fno-toplevel-reorder
+# 程序额外需要 -Iuserlib（crt0 + 最小 libc 的头文件）
+PROG_CFLAGS := -Iuserlib
 
 # ---- 源文件 -> 目标文件 ----
 # $(sort ...) 不只是去重：它让链接顺序与之前的构建脚本完全一致，
@@ -63,6 +63,12 @@ ENTRY_OBJ := $(OBJDIR)/asm/entry.o
 PROG_SRC  := $(sort $(wildcard programs/*.c))
 PROG_OBJ  := $(patsubst %.c,$(OBJDIR)/%.o,$(PROG_SRC))
 PROG_EXE  := $(patsubst programs/%.c,$(PROGDIR)/%.exe,$(PROG_SRC))
+
+# 每个程序都链这一套：crt0（入口桩）+ 最小 libc
+USERLIB_SRC := $(sort $(wildcard userlib/*.c))
+USERLIB_OBJ := $(patsubst userlib/%.c,$(OBJDIR)/userlib/%.o,$(USERLIB_SRC))
+CRT0_OBJ    := $(OBJDIR)/userlib/crt0.o
+USERLIB_ALL := $(CRT0_OBJ) $(USERLIB_OBJ)
 
 # entry.o 必须排在所有目标文件之前，_start 才会落在镜像首字节
 LINK_OBJ := $(ENTRY_OBJ) $(ARCH_OBJ) $(KERNEL_OBJ)
@@ -131,9 +137,20 @@ $(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm kernel/include/paging.h
 # ---- 示例程序（PE32，ImageBase = 0x400000）----
 # 链接产物本身就是程序文件：不再 objcopy 压扁。bss 由 PE 的
 # VirtualSize > SizeOfRawData 表达，内核加载时补零。
-$(PROGDIR)/%.exe: $(OBJDIR)/programs/%.o | $(PROGDIR)
+$(OBJDIR)/userlib/%.o: userlib/%.c
+	@if not exist "$(@D)" mkdir "$(@D)"
+	@echo   CC      $<
+	@$(CC) $(CFLAGS) -c $< -o $@
+
+$(CRT0_OBJ): userlib/crt0.asm | $(OBJDIR)
+	@if not exist "$(@D)" mkdir "$(@D)"
+	@echo   ASM     userlib/crt0.asm
+	@$(NASM) -f win32 $< -o $@
+
+$(PROGDIR)/%.exe: $(OBJDIR)/programs/%.o $(USERLIB_ALL) | $(PROGDIR)
 	@echo   LD      $*.exe
-	@$(LD) -m i386pe --image-base=$(PROGRAM_BASE) -e _program_entry -o $@ $<
+	@$(LD) -m i386pe --image-base=$(PROGRAM_BASE) -e _program_entry -o $@ \
+	        $(USERLIB_ALL) $(OBJDIR)/programs/$*.o
 	@$(PYTHON) tools/check_layout.py program $@ $(PROGRAM_BASE)
 
 # ---- 引导器（incbin kernel.bin，必须在 build/ 目录下汇编）----
