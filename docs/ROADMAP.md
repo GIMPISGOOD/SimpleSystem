@@ -1038,6 +1038,36 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   `run a.exe | b.exe`；`cat`/`grep` 支持无参数读 stdin。回归用例 `pipe_grep`：
   `run cat.exe docs/notes.txt | grep.exe identity`。
 
+### 阶段 22 — F1：VBE 图形控制台（分四段，未开始）
+
+目标：把 80×25 文本模式换成像素 framebuffer，同时**不破坏**现有 142 项回归。
+
+关键决策：**像素模式下内核自己保留一份 80×25 的字符网格**（`display` 层的 shadow），
+回归脚本读它而不是读显存——像素屏没法做 OCR，否则整套测试就得重写。
+
+**F1a 引导取信息**（不改变显示）
+- 文件：`boot/boot.asm`（stage2 里 `int 0x10` 的 `4F00/4F01/4F02`，失败就继续文本模式）、
+  `kernel/include/boot_info.h`（加 `vbe_*` 字段）、`kernel/main.c`（报一行）、
+  `tools/check_layout.py`（boot_info 布局断言要跟着改）。
+- 验收：启动打印 `vbe: 1024x768x32 @ 0xFD000000` 或 `vbe: unavailable, text mode`；
+  文本模式下 142 项不变。
+
+**F1b 显示后端**
+- 文件：新增 `kernel/drivers/display.c` + `include/display.h`（`display_init/clear/putc/scroll/cursor`）；
+  `console.c` 改为调用 display；文本后端 = 现有 VGA 逻辑，像素后端 = framebuffer + 8×16 字形上色。
+- 验收：两种模式都能启动并打印日志；文本模式回归不变；新增启动自检 `display: text|framebuffer`。
+
+**F1c 像素控制台的完整行为**
+- 文件：`display.c`（像素滚屏、256 行回看、反色状态条、块状光标、`0xA0000` 字形读取换成
+  构建期字形表 `font_8x16`）。
+- 验收：截图对比；`tick 200` + PageUp/Shift+Up 回看在像素模式下仍可用。
+
+**F1d 测试后端**
+- 文件：`console.c`（维护字符网格）、`tools/smoke_test.ps1`（`-Mode text|vbe`，
+  读屏方式二选一：读 `0xB8000` 或让内核把字符网格通过串口/调试口吐出来）、
+  `AGENTS.md`（说明两种模式怎么跑）。
+- 验收：**142 项在 text 与 vbe 两种模式下都绿**；`README` 加截图。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查
