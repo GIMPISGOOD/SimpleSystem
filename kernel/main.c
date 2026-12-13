@@ -155,6 +155,18 @@ void kernel_main(void)
     }
     report_display();
 
+    /* 显示层自检：滚屏搬的是不是镜像、镜像搬得对不对。跑完屏幕恢复原样。 */
+    {
+        int checks = 0;
+        int failures = display_selftest(&checks);
+
+        if (failures == 0) {
+            kprintf("[ ok ] display selftest: %d checks\n", checks);
+        } else {
+            kprintf("[fail] display selftest: %d checks, %d failed\n", checks, failures);
+        }
+    }
+
     pic_init();
     report("8259A remap", 0);
 

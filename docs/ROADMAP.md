@@ -4,7 +4,7 @@
 > design 按主题讲"为什么这样做、踩过什么"；本文按阶段记"计划做什么、实际做成
 > 什么、偏差与坑"，两边不重复。
 
-> **状态：阶段 0–21 全部完成；阶段 22（F1 VBE）的 F1a、F1b 已完成，下一步 F1c。**
+> **状态：阶段 0–21 全部完成；阶段 22（F1 VBE）的 F1a、F1b、F1c 已完成，下一步 F1d。**
 > 本文按阶段记计划、实现结果与踩过的坑；设计理由见 `docs/design/`（13 篇）。
 > 已实施的阶段都在开头补了"实现结果"一节，记录实际做法与计划的偏差、以及踩到的坑。
 > 最后更新：2026-12-13
@@ -1042,7 +1042,7 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   `run a.exe | b.exe`；`cat`/`grep` 支持无参数读 stdin。回归用例 `pipe_grep`：
   `run cat.exe docs/notes.txt | grep.exe identity`。
 
-### 阶段 22 — F1：VBE 图形控制台（F1a、F1b 已完成）
+### 阶段 22 — F1：VBE 图形控制台（F1a、F1b、F1c 已完成）
 
 目标：把 80×25 文本模式换成像素 framebuffer，同时**不破坏**现有 143 项回归。
 
@@ -1090,18 +1090,30 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 6. 切换时机在 `paging_init()` 之后（framebuffer 要映射），切完 `console_redraw()`
    用 shadow 重画，所以开机横幅不会丢。
 
-**已知局限（留给 F1c）**：像素模式没有光标、回看状态条不反色、滚屏是整屏重画。
+**已知局限（F1c 已解决）**：F1b 交付时像素模式没有光标、滚屏是整屏重画。
 
-**F1c 像素控制台的完整行为**（下一步）
-- 文件：`display.c`（像素滚屏、256 行回看、反色状态条、块状光标、`0xA0000` 字形读取换成
-  构建期字形表 `font_8x16`）。
-- 验收：截图对比；`tick 200` + PageUp/Shift+Up 回看在像素模式下仍可用。
+#### 实现结果（F1c，已完成）
+
+- **块状光标**：`display_set_cursor()` 在像素后端把整格反色（`invert_cell()` 对调属性
+  前后景），`display_tick()`（`time.c` 每拍调用）每 50 拍（500 ms）翻转一次。文本后端
+  仍是 CRTC 硬件光标。反色只画像素、**不写镜像**，所以回归脚本读到的屏幕里没有光标。
+- **按行滚屏**：新增 `display_scroll_up(rows, fill)`。像素后端逐行 `memcpy` 字符区
+  （400 行 × 2560 字节）再把最后 `rows` 行填底色，文本后端搬 0xB8000 的单元，两者都
+  同步搬镜像。`console.c` 的 `scroll_one_line()` 不再 `blit_shadow()`（整屏 2000 格重画）。
+- **状态条**：反色属性本来就有（浅灰底），F1c 修的是另一处——`draw_status_line()` 按
+  80 列去读一个 64 字节的缓冲，字符串结尾之后读到栈上的残留字节，状态条右端会冒出
+  随机字符（像素模式下看得特别清楚）。
+- **自检**：`display_selftest(&checks)`（新文件 `display_test.c`）在**真实后端**上存下
+  镜像 → 画图案 → 滚一行 → 整屏滚出 → 恢复原样，共 52 条断言，启动打印
+  `[ ok ] display selftest: 52 checks`；回归用例 `boot_display`。
+- 验收：回归 144 项（新增 1）；像素模式下光标连拍可见（1.7 s 实心块、1.9 s 空格）；
+  回看状态条满宽反色且无杂字符。
 
 **F1d 两种后端的回归矩阵**
 - 字符网格镜像与"一套断言跑两种后端"在 F1b 就已经做了，F1d 只剩：
   `tools/smoke_test.ps1` 加 `-Mode text|vbe`（文本模式用 `-vga cirrus` 之类没有
   dispi 的卡起 QEMU），并把矩阵在两种后端下各跑一遍；`AGENTS.md` 说明怎么跑。
-- 验收：**143 项在 text 与 vbe 两种模式下都绿**；`README` 加截图。
+- 验收：**144 项在 text 与 vbe 两种模式下都绿**；`README` 加截图。
 
 ## 8. 附录
 

@@ -19,10 +19,10 @@ M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行�
   阶段 12–15 libc A1–A3、阶段 16（malloc free list + 错误码分段）、阶段 17–19
   （M7 高内存窗口、M7.5 终端回看、B2 按需分页）、阶段 20–21（C1 文件流、D1 管道、
   D2 stdin）、阶段 E1（RTC + 真实 FAT 时间戳 + `date`）。
-- **最近一次验证**：全量矩阵 **143/143**（FAT32），主机单测 132 条。
-- **下一步**：`docs/ROADMAP.md` 的「阶段 22 — F1 VBE」。F1a（dispi 探测）与
-  F1b（显示后端，像素模式已成为默认）已完成，接着做 F1c（像素模式的光标、
-  反色状态条、按行滚屏）。
+- **最近一次验证**：全量矩阵 **144/144**（FAT32），`-Fast` 132/132，主机单测 132 条。
+- **下一步**：`docs/ROADMAP.md` 的「阶段 22 — F1 VBE」。F1a（dispi 探测）、
+  F1b（显示后端，像素模式已是默认）、F1c（块状闪烁光标、按行滚屏、显示层自检）
+  已完成，接着做 F1d（把回归矩阵在 text/vbe 两种后端下各跑一遍）。
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
@@ -62,8 +62,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 场景 | 命令 | 耗时 |
 |------|------|------|
 | 改一处、只碰一条命令 | `-Only "tag,..."` | 十几秒 |
-| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（128 项） |
-| 阶段收尾（全量） | 不加参数 | ~6 分钟（136 项） |
+| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（132 项） |
+| 阶段收尾（全量） | 不加参数 | ~6 分钟（144 项） |
 
 `-Fast` = 跳过 `boot*`（开机横幅每次开机都一样）+ 满盘测试（`-SkipFill`）。
 `-Skip "tag,*pattern"` 可以显式排除任意 tag（支持 `*`）。
@@ -133,6 +133,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - `tick <行数>` 是慢速输出源（每 ~30 ms 一行），专供 `scroll_sticky` 用例和手动演示。
 - 显示：`kernel/drivers/display.c` 有两套后端（`text` 写 0xB8000 + CRTC；
   `framebuffer` 走 dispi 1024x768x32）。`console.c` 只跟"字符单元"打交道，不碰显存。
+  滚屏走 `display_scroll_up()`（搬字符区，不重画字形）；像素后端的光标是
+  `display_set_cursor()` 画的反色单元 + `display_tick()` 每 50 拍翻转（文本后端用
+  CRTC 硬件光标）。**光标反色只画像素、不写镜像**——镜像必须永远等于"屏幕内容"，
+  否则回归脚本读到的是另一回事。
   framebuffer 的 LFB **基址从 PCI 配置空间读**（class 0x0300 的 BAR0）；
   dispi 的 0x0A 索引返回的是大小不是基址。
 - **字符网格镜像在 0x80000**（`display.h` 的 `DISPLAY_MIRROR_BASE`），两种后端都写：
@@ -239,7 +243,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 19. **dispi 的 `FB_BASE`（索引 0x0A）在 QEMU 上返回的是大小，不是基址**（16 MiB）。
     照着它当物理地址映射，写进去的东西全在 0x01000000 附近，屏幕上漆黑一片。
     基址只能从 PCI 配置空间读 class 0x0300 设备的 BAR0。
-20. **VBE 图形模式下 0xB8000 不再是普通内存**：`pmemsave 0xb8000` 读回全 0，
+20. **状态条只读到字符串结尾**：`draw_status_line()` 的缓冲是 64 字节、这一行是 80 列，
+    按 80 列逐个读会读到栈上的残留字节，状态条右端冒出随机字符（`strlen()` 定界）。
+21. **VBE 图形模式下 0xB8000 不再是普通内存**：`pmemsave 0xb8000` 读回全 0，
     回归脚本会一条都读不到。字符网格镜像因此在 0x80000（见 `display.h`），
     两种后端都写它。
 

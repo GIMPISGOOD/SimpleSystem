@@ -57,9 +57,12 @@ static void draw_status_line(const char *text)
 {
     static uint16_t line[VGA_WIDTH];
     const uint8_t attr = (uint8_t)((VGA_LIGHT_GREY << 4) | VGA_BLACK);
+    /* 只能读到字符串的结尾：text 是 64 字节的缓冲，而这一行有 80 列，
+     * 按 80 列去读会读到栈上的残留字节（状态条尾巴上出现过随机字符）。 */
+    const uint32_t length = (uint32_t)strlen(text);
 
     for (uint32_t i = 0; i < VGA_WIDTH; i++) {
-        line[i] = make_cell((i < VGA_WIDTH && text[i] != '\0') ? text[i] : ' ', attr);
+        line[i] = make_cell((i < length) ? text[i] : ' ', attr);
     }
     display_blit_line(VGA_HEIGHT - 1, line);
 }
@@ -240,7 +243,8 @@ static void scroll_one_line(void)
     }
     keep_view_anchor();
     if (view_offset == 0) {
-        blit_shadow();
+        /* 只搬屏上的字符区，不重画 2000 个字形（像素模式下这一步差一个数量级） */
+        display_scroll_up(1, make_cell(' ', text_attr));
     }
 }
 

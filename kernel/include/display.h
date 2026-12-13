@@ -45,6 +45,9 @@
 #define DISPLAY_CELL_WIDTH 8u
 #define DISPLAY_CELL_HEIGHT 16u
 
+/* 光标闪烁的节拍数：PIT 是 100 Hz，50 拍 = 500 ms 一次翻转 */
+#define DISPLAY_BLINK_TICKS 50u
+
 /* 先装文本后端。此时分页还没开，不能碰 framebuffer。 */
 void display_init(void);
 
@@ -68,7 +71,19 @@ void display_put_cell(uint32_t index, uint16_t cell);
 /* 清屏成同一个单元 */
 void display_clear(uint16_t cell);
 
-/* 光标：文本后端走 CRTC；像素后端暂不画光标（F1c 做块状光标） */
+/* 整屏上移 rows 行（滚屏），最后 rows 行填成 fill_cell。
+ * 只搬字符区、不重画字形：这是像素模式滚屏不卡的关键。 */
+void display_scroll_up(uint32_t rows, uint16_t fill_cell);
+
+/* 100 Hz 节拍里调用：像素后端的块状光标每 DISPLAY_BLINK_TICKS 拍翻转一次 */
+void display_tick(void);
+
+/* 显示层自检：在真实后端上画图案、滚屏、比对镜像，最后把屏幕恢复原样。
+ * 返回失败条数，*checks 回填总共查了几条。 */
+int display_selftest(int *checks);
+
+/* 光标：文本后端走 CRTC 硬件光标；像素后端画一个反色的字符单元，
+ * 由 display_tick() 负责闪烁。visible = 0 时藏起来（回看状态条）。 */
 void display_set_cursor(int row, int col, int visible);
 
 #endif /* KERNEL_DISPLAY_H */

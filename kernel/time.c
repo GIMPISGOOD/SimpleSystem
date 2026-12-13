@@ -11,6 +11,7 @@
 #include "time.h"
 #include "io.h"
 #include "pic.h"
+#include "display.h"
 #include "proc.h"
 #include "idt.h"
 #include "types.h"
@@ -34,6 +35,7 @@ static volatile uint32_t tick_count;
 static int time_irq(registers_t *regs)
 {
     tick_count++;
+    display_tick();          /* 像素后端的块状光标靠它闪烁 */
     proc_tick(regs);
 
     return 0;

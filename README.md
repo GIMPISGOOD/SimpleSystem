@@ -187,6 +187,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 | `17-file-streams.png` | `cat` 用 `fgets` 重写后的输出 + `wc` 的错误路径（strerror） |
 | `18-vbe-probe.png` | F1a：启动自检报出 dispi 的 ID 与 LFB 基址 |
 | `19-framebuffer-console.png` | F1b：1024×768 像素控制台（同样的 shell 与程序输出） |
+| `20-framebuffer-scrollback.png` | F1c：像素模式下的回看状态条（满宽反色） |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。
@@ -194,7 +195,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真敲命令，再读
-字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **143 项**。
+字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **144 项**。
 主机侧 `mingw32-make unit` 是 **132 条**纯函数断言，不到一秒，每次构建都跑。
 
 ```powershell

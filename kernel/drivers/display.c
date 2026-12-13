@@ -29,6 +29,10 @@ typedef char display_lfb_fits_window[
 static int      kind;
 static uint32_t cursor_row;
 static uint32_t cursor_col;
+static int      cursor_wanted;                  /* 上层希望光标可见（回看时藏起来） */
+static int      blink_on;                       /* 闪烁相位：1 = 现在画出来 */
+static uint32_t blink_phase;
+static uint32_t cursor_painted = DISPLAY_CELLS;  /* 已经画在屏上的位置（= 没画） */
 
 static volatile uint16_t *const vga = (volatile uint16_t *)DISPLAY_VGA_MEMORY;
 
@@ -123,7 +127,9 @@ static void fb_fill(uint32_t color)
     }
 }
 
-static void fb_draw_cell(uint32_t index, uint16_t cell)
+/* 只画像素，不碰镜像：光标反色时不能把反色单元写进镜像，否则回归脚本
+ * 读到的是"带光标"的屏幕，和文本后端的行为就不一致了。 */
+static void fb_paint(uint32_t index, uint16_t cell)
 {
     uint32_t row = index / DISPLAY_COLS;
     uint32_t col = index % DISPLAY_COLS;
@@ -142,6 +148,12 @@ static void fb_draw_cell(uint32_t index, uint16_t cell)
             line[gx] = ((pattern << gx) & 0x80u) ? fg : bg;
         }
     }
+}
+
+static void fb_draw_cell(uint32_t index, uint16_t cell)
+{
+    fb_paint(index, cell);
+    mirror_cell(index, cell);
 }
 
 /* 把 LFB 映射进高内存窗口的保留槽位 */
@@ -188,6 +200,40 @@ static void fb_clear(uint16_t cell)
     fb_fill(vga_palette[(cell >> 12) & 0x0Fu]);
 }
 
+/* 反色：把属性的前后景对调（块状光标就是把整个字符单元反起来） */
+static uint16_t invert_cell(uint16_t cell)
+{
+    uint32_t attr = (cell >> 8) & 0xFFu;
+    uint32_t swapped = ((attr & 0x0Fu) << 4) | ((attr >> 4) & 0x0Fu);
+
+    return (uint16_t)((cell & 0x00FFu) | (swapped << 8));
+}
+
+/* 擦掉已经画在屏上的光标单元：用镜像里的原始内容重画那一格 */
+static void fb_cursor_erase(void)
+{
+    if (cursor_painted < DISPLAY_CELLS) {
+        fb_paint(cursor_painted, DISPLAY_MIRROR[cursor_painted]);
+        cursor_painted = DISPLAY_CELLS;
+    }
+}
+
+static void fb_cursor_draw(void)
+{
+    uint32_t index;
+
+    fb_cursor_erase();
+    if (!cursor_wanted || !blink_on) {
+        return;
+    }
+    index = cursor_row * DISPLAY_COLS + cursor_col;
+    if (index >= DISPLAY_CELLS) {
+        return;
+    }
+    fb_paint(index, invert_cell(DISPLAY_MIRROR[index]));
+    cursor_painted = index;
+}
+
 /* ---------------- 对外接口 ---------------- */
 
 void display_init(void)
@@ -195,6 +241,10 @@ void display_init(void)
     kind = DISPLAY_TEXT;
     cursor_row = 0;
     cursor_col = 0;
+    cursor_wanted = 1;
+    blink_on = 1;
+    blink_phase = 0;
+    cursor_painted = DISPLAY_CELLS;
     fb = 0;
     fb_pitch = 0;
 }
@@ -275,20 +325,88 @@ void display_put_cell(uint32_t index, uint16_t cell)
 void display_clear(uint16_t cell)
 {
     if (kind == DISPLAY_FRAMEBUFFER) {
+        fb_cursor_erase();
         fb_clear(cell);
     } else {
         text_clear(cell);
     }
 }
 
+/* 整屏上移 rows 行（滚屏）：只搬字符区，比按单元重画 2000 个字形快得多 */
+void display_scroll_up(uint32_t rows, uint16_t fill_cell)
+{
+    uint32_t shift;
+    uint32_t keep;
+
+    if (rows == 0) {
+        return;
+    }
+    if (rows >= DISPLAY_ROWS) {
+        display_clear(fill_cell);
+        return;
+    }
+    shift = rows * DISPLAY_COLS;
+    keep = DISPLAY_CELLS - shift;
+
+    if (kind == DISPLAY_FRAMEBUFFER) {
+        uint32_t left = layout_x * 4u;
+        uint32_t width = DISPLAY_COLS * DISPLAY_CELL_WIDTH * 4u;
+        uint32_t lines = (DISPLAY_ROWS - rows) * DISPLAY_CELL_HEIGHT;
+        uint32_t height = DISPLAY_ROWS * DISPLAY_CELL_HEIGHT;
+        uint32_t color = vga_palette[(fill_cell >> 12) & 0x0Fu];
+
+        fb_cursor_erase();
+        for (uint32_t y = 0; y < lines; y++) {
+            uint8_t *dst = fb + ((uintptr_t)layout_y + y) * fb_pitch + left;
+            const uint8_t *src = dst + (uintptr_t)rows * DISPLAY_CELL_HEIGHT * fb_pitch;
+            memcpy(dst, src, width);
+        }
+        for (uint32_t y = lines; y < height; y++) {
+            uint32_t *line = (uint32_t *)(fb + ((uintptr_t)layout_y + y) * fb_pitch + left);
+            for (uint32_t x = 0; x < DISPLAY_COLS * DISPLAY_CELL_WIDTH; x++) {
+                line[x] = color;
+            }
+        }
+    } else {
+        for (uint32_t i = 0; i < keep; i++) {
+            vga[i] = vga[i + shift];
+        }
+    }
+
+    /* 镜像：两种后端都要搬（回归脚本读的是它） */
+    for (uint32_t i = 0; i < keep; i++) {
+        DISPLAY_MIRROR[i] = DISPLAY_MIRROR[i + shift];
+    }
+    for (uint32_t i = keep; i < DISPLAY_CELLS; i++) {
+        DISPLAY_MIRROR[i] = fill_cell;
+    }
+}
+
+/* 100 Hz 节拍里调用：像素后端的块状光标每 500 ms 翻转一次。
+ * 文本后端的光标闪烁由 VGA 硬件负责，这里直接返回。 */
+void display_tick(void)
+{
+    if (kind != DISPLAY_FRAMEBUFFER) {
+        return;
+    }
+    if (++blink_phase < DISPLAY_BLINK_TICKS) {
+        return;
+    }
+    blink_phase = 0;
+    blink_on = !blink_on;
+    fb_cursor_draw();
+}
+
 void display_set_cursor(int row, int col, int visible)
 {
     cursor_row = (uint32_t)row;
     cursor_col = (uint32_t)col;
+    cursor_wanted = (visible != 0);
 
-    /* 像素模式还没有块状光标（F1c）：先把位置记下来，别去碰 CRTC */
+    /* 像素后端没有硬件光标：自己画一个反色的字符单元 */
     if (kind == DISPLAY_FRAMEBUFFER) {
+        fb_cursor_draw();
         return;
     }
-    text_move_cursor(cursor_row, cursor_col, visible);
+    text_move_cursor(cursor_row, cursor_col, cursor_wanted);
 }
