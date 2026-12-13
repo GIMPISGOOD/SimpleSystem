@@ -283,6 +283,8 @@ $cases = @(
     @{ tag = "boot_proc"; input = $null;              expect = "process table (pid 0 = shell)" },
     # M4b：页框池
     @{ tag = "boot_frames"; input = $null;            expect = "physical frames:" },
+    # D1a：管道对象的自检（写满、EOF、槽位回收）在启动时跑一遍
+    @{ tag = "boot_pipes"; input = $null;             expect = "pipe buffers (4 x 512 bytes)" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
     # 命令表 23 条、每页 20 行：fstest 在第二页，按一次空格才看得到
     @{ tag = "help_more"; input = "help";             expect = "-- more --" },
@@ -477,7 +479,7 @@ $cases = @(
 )
 
 if ($Fast) {
-    $FastSkip = "boot,boot_font,boot_paging,boot_pit,boot_proc,boot_frames"
+    $FastSkip = "boot,boot_font,boot_paging,boot_pit,boot_proc,boot_frames,boot_pipes"
     $Skip = if ($Skip -ne "") { "$Skip,$FastSkip" } else { $FastSkip }
     $SkipFill = $true
 }

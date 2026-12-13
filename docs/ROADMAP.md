@@ -1018,6 +1018,21 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 - 新增 `wc.exe`：`fread` 分块统计行/词/字节，`ftell` 顺带验证位置推进。
 - 回归 134 → 136 项（`libc_wc`、`libc_wc_missing`），`ls_count` 10 → 11。
 
+### 阶段 21 — D1：管道与阻塞（进行中）
+
+拆成三步，每步都能独立构建、独立验证：
+
+- **D1a 管道对象** ✅ `kernel/pipe.c`：4 槽 × 512 字节环，读写引用计数；
+  读返回 0（暂时没数据）/ -1（EOF）/ -2（无效），写返回 0（满）/ -1（无读者）。
+  启动自检覆盖：往返、写满、长度为 0 的读、EOF、两端关闭后槽位回收。
+  它**不认识进程、不阻塞**——这样语义可以先用自检钉死。
+- **D1b 进程侧接线**（下一步）：PCB 加 `pipe_in/pipe_out`，`SYS_PIPE`、
+  `SYS_DUP2`，`SYS_WRITE` 按 `pipe_out` 分流（-1 = 控制台），`SYS_READ_IN`
+  从 `pipe_in` 读；进程退出时释放它持有的两端（引用计数）。
+- **D1c 阻塞与 `|`**：读 0 / 写 0 时让出 CPU（`proc_idle` 式的协作让出，不引入
+  新进程状态），shell 解析 `run a.exe | b.exe` 建管道、接两端、等两个子进程；
+  `cat`/`grep` 支持无参数读 stdin。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

@@ -115,6 +115,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - 错误码分段（阶段 16 重排过）：文件系统 -101..-110、系统调用 -201..-203、进程
   -301..-304、程序加载 -401。**不要再从 -1 开始编号**，新模块先要一段。
   `userlib/errors.h` 是镜像（`ULIB_ERR_*`），单测逐条对拍内核头文件，漂了会红。
+- 管道（D1a）：`kernel/pipe.c`，4 个槽位 × 512 字节环 + 读/写引用计数。**只做对象**，
+  不阻塞：读返回 0 = 暂时没数据、-1 = EOF、-2 = 无效；写返回 0 = 满、-1 = 没有读者。
+  阻塞与 shell 的 `|` 是 D1c 的事。
 - 用户侧文件流：`userlib/file.c`，`FILE` 来自 4 槽静态池（不是 malloc），512 字节
   缓冲；**没有 fseek**（内核没有 SEEK），**stdin 还没有**（键盘还不是 fd）。
   `stdout`/`stderr` 是控制台流（行缓冲）。

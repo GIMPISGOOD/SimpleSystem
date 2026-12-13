@@ -27,6 +27,7 @@
 #include "keyboard.h"
 #include "loader.h"
 #include "paging.h"
+#include "pipe.h"
 #include "pic.h"
 #include "proc.h"
 #include "shell.h"
@@ -83,6 +84,8 @@ void kernel_main(void)
 
     idt_init();
     report("IDT", 0);
+
+    report("pipe buffers (4 x 512 bytes)", pipe_init());
 
     int syscall_status = syscall_init();
     report("int 0x80 (DPL 3, IF=0)", syscall_status);
