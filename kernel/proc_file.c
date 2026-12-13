@@ -162,24 +162,15 @@ int proc_brk(uint32_t address)
         return -1;                             /* 不支持缩回，也不许越过上限 */
     }
 
-    /* 把新覆盖的页逐页分配并映射。已经映射过的页不会再在这里出现，
-     * 因为 p->brk 只会往前推。 */
+    /* B2 按需分页：这里只**预留**，不分配页框。真正写到哪一页，由 #PF 兑现，
+     * 所以"malloc 了 1 MiB 但只写了 4 KiB"只占一页。 */
     uint32_t page = (p->brk + PAGE_BYTES - 1u) & PAGE_FRAME_MASK;
     uint32_t last = (address - 1u) & PAGE_FRAME_MASK;
 
     for (; page <= last; page += PAGE_BYTES) {
-        uint32_t frame = frame_alloc();
-        if (frame == 0) {
-            return -1;                         /* 页框池空了，已映射的保留 */
+        if (paging_reserve_user(page) != 0) {
+            return -1;                         /* 越过用户窗口，或者已经映射过 */
         }
-        /* 页框可能在 4 MiB 以上：经高内存窗口清零，不能当指针用 */
-        memset(paging_window_map(0, frame), 0, PAGE_BYTES);
-        if (paging_map_user(page, frame) != 0) {
-            paging_window_unmap(0);
-            frame_free(frame);
-            return -1;
-        }
-        paging_window_unmap(0);
     }
 
     p->brk = address;

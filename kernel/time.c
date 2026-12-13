@@ -31,10 +31,12 @@
  * 就是"某一时刻的值"，不需要关中断。 */
 static volatile uint32_t tick_count;
 
-static void time_irq(registers_t *regs)
+static int time_irq(registers_t *regs)
 {
     tick_count++;
     proc_tick(regs);
+
+    return 0;
 }
 
 /* 读回通道 0 当前的计数值（先锁存，免得读到"半个数"）。

@@ -148,8 +148,8 @@ void isr_dispatch(registers_t *regs)
         /* 装了专门处理函数的异常先交给它：页错误要打印 CR2 与错误码，
          * 比通用的 panic 有用得多。它诊断完会 return，由下面这段收场
          * （用户态杀程序、内核态停机），除非它自己就不返回了。 */
-        if (handlers[regs->int_no] != NULL) {
-            handlers[regs->int_no](regs);
+        if (handlers[regs->int_no] != NULL && handlers[regs->int_no](regs)) {
+            return;                    /* 处理器自己解决了（按需分页），重跑原指令 */
         }
         if ((regs->cs & 3u) == 3u) {
             user_exception(regs);
@@ -160,7 +160,7 @@ void isr_dispatch(registers_t *regs)
     if (regs->int_no < IDT_VECTOR_IRQ_BASE + 16) {
         isr_handler_t handler = handlers[regs->int_no];
         if (handler != NULL) {
-            handler(regs);
+            (void)handler(regs);
         }
         /* EOI 必须在换栈之前发：处理函数可能"记下该换进程"，而真正的切换
          * 发生在下面；切换之后这段代码不再属于那个进程，不会再被执行。 */
@@ -170,6 +170,6 @@ void isr_dispatch(registers_t *regs)
     }
 
     if (handlers[regs->int_no] != NULL) {
-        handlers[regs->int_no](regs);
+        (void)handlers[regs->int_no](regs);
     }
 }

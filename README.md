@@ -978,6 +978,45 @@ paging_window_unmap(0);
 
 ---
 
+---
+
+## 按需分页（B2）
+
+栈和堆以前是**创建时一次性映射**的：16 个栈页、每次 `brk` 把新页全分配掉。
+结果是 `spawn` 一个只压了几层栈帧的程序也要占满 64 KiB 栈 + 堆的每一页。
+
+现在改成**只预留、碰到才给**：
+
+- 预留的 PTE 只有软件位 `PAGE_SOFT_RESERVED`（bit 9）和 USER，没有 PRESENT。
+- `#PF` 先问 `paging_fault_in()`：这是不是一页合法的预留区？是就分配页框、
+  经窗口清零、把 PTE 改成 `present|rw|user`，然后**让那条指令重跑**。
+- 不是预留区（野指针、越界）照旧终止程序；内核态踩到别处照旧停机。
+
+```
+ps
+  pid state    ticks status frames name
+    0 running      0     -      0 shell
+    1 exited       7     0      8 cat.exe      <- 8 个页框，之前是 22
+```
+
+### 为了让这条成立，改了两处结构
+
+1. **异常处理函数现在返回 int**：`isr_dispatch` 以前处理完异常一律"用户态杀程序 /
+   内核态停机"，处理器没有机会说"我修好了"。现在 `page_fault` 返回 1，派发器
+   直接 `return`，iret 回去重跑那条指令。
+2. **区间检查要看原始 PTE**：`paging_user_range_ok()` 依赖 `paging_lookup()`，
+   而它对"不存在"的页直接返回 0——预留页会被一刀切判死。加了 `raw_entry()`
+   （不要求 PRESENT），预留页按"合法、内核碰它时会先兑现"处理。
+
+### 一个必须处理的情况
+
+`sys_read` 会把文件数据**直接写进用户缓冲**，而那页可能用户还没碰过（`malloc`
+只预留）。所以内核态也会遇到预留页的 `#PF`——`paging_fault_in()` 因此不区分
+CPL，只要地址是预留区就兑现。预留位只存在于用户窗口的 PTE 上，内核别处的
+`#PF` 仍然 panic，不会被这条掩盖。
+
+---
+
 ## 用户侧 libc（M6c 第一批）
 
 `userlib/` 不是"随便几个字符串函数"，而是按**能不能在主机上测**分层的。
@@ -1384,6 +1423,7 @@ Cluster Size = 2048     Label = SYSTEM
 | `13-high-memory.png` | M7：`info` 显示 32480 个页框 / 127 MiB 池，`paging` 26 项自检全过 |
 | `14-sticky-scroll.png` | 回看中被 `tick` 的输出追着打：视图不动，状态条 `(+153 new)` |
 | `15-line-scroll.png` | PageUp + 两次 Shift+Up = 25 行（逐行滚动） |
+| `16-demand-paging.png` | B2：`cat.exe` 只占 7 个页框（之前 22 个），`info` 显示 9/32480 |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。

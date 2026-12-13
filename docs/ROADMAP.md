@@ -991,6 +991,21 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 - 截图：`docs/screenshots/14-sticky-scroll.png`、`15-line-scroll.png`。
 - 回归 131 → 134 项。
 
+### 阶段 19 — B2：按需分页 ✅ 已完成
+
+- 栈与堆改成**预留**：PTE 只有 `PAGE_SOFT_RESERVED`（软件位 bit9）+ USER，没有
+  PRESENT。`#PF` 里的 `paging_fault_in()` 把它兑现成真页框（分配、窗口清零、
+  置 present|rw|user），然后原指令重跑。
+- `isr_handler_t` 从"返回 void"改成"返回 int"：1 = 已处理，让派发器直接返回、
+  iret 重跑。以前异常处理完一律杀程序/停机，处理器没有表达"我修好了"的渠道。
+- 区间检查改看原始 PTE（`raw_entry()`）：`paging_lookup()` 对不存在的页返回 0，
+  会把预留页一刀切判死。
+- 内核态也会碰到预留页（`sys_read` 直接写用户缓冲），所以 `paging_fault_in()`
+  不区分 CPL；预留位只存在于用户窗口的 PTE 上，内核别处的 #PF 仍然 panic。
+- 效果：`cat.exe` 从 22 个页框降到 7–9 个（`ps` 里能看到），`info` 显示 9/32480。
+- `paging` 自检 25 → 26 项（预留 → 兑现 → lookup 命中）。
+- 回归 134 项全过。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

@@ -27,7 +27,9 @@ typedef struct PACKED {
     uint32_t eip, cs, eflags;
 } registers_t;
 
-typedef void (*isr_handler_t)(registers_t *regs);
+/* 中断/异常处理函数。返回 1 表示"我已经处理好了，让那条指令重跑"
+ * （按需分页的 #PF 就靠这个）；返回 0 表示照常收场（用户态杀程序 / 内核态停机）。 */
+typedef int (*isr_handler_t)(registers_t *regs);
 
 /* 由 isr.asm 提供：int 0x80 的入口桩（与 48 个异常/IRQ 桩共用 isr_common） */
 extern void isr_syscall(void);

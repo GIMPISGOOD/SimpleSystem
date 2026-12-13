@@ -56,8 +56,10 @@ static const space_probe_t space_probes[] = {
     { "image page 0",           PROGRAM_BASE,                     FLAGS_PWU },
     { "image page 1 (past image)", PROGRAM_BASE + PAGE_BYTES,     0 },
     { "window, last page",      PROGRAM_BASE + PROGRAM_MAX_BYTES - PAGE_BYTES, 0 },
-    { "user stack, first page", PROGRAM_STACK_BASE,               FLAGS_PWU },
-    { "user stack, last page",  PROGRAM_STACK_TOP - PAGE_BYTES,   FLAGS_PWU },
+    /* B2 之后栈页只是"预留"（软件位、没有 present）：对 lookup 来说就是"不存在"，
+     * 真正的兑现由下面 check_user_space() 里的 paging_fault_in 验证 */
+    { "user stack, first page", PROGRAM_STACK_BASE,               0 },
+    { "user stack, last page",  PROGRAM_STACK_TOP - PAGE_BYTES,   0 },
     { "user stack guard",       PROGRAM_STACK_BASE - PAGE_BYTES, 0 },
 };
 
@@ -242,6 +244,21 @@ static int check_user_space(void)
             failures++;
         }
     }
+    /* B2：栈是预留页——区间检查必须认它，fault-in 之后必须真的出现一页 */
+    if (!paging_user_range_ok(PROGRAM_STACK_BASE, PROGRAM_STACK_BYTES, 1)) {
+        kprintf("  FAIL the reserved stack is rejected by the range check\n");
+        failures++;
+    }
+    uint32_t before_fill = frame_used();
+    if (!paging_fault_in(PROGRAM_STACK_TOP - PAGE_BYTES)) {
+        kprintf("  FAIL faulting in the reserved stack page failed\n");
+        failures++;
+    } else if (frame_used() != before_fill + 1u ||
+               !paging_lookup(PROGRAM_STACK_TOP - PAGE_BYTES, NULL)) {
+        kprintf("  FAIL the reserved stack page did not materialise\n");
+        failures++;
+    }
+
     paging_activate(kernel_directory);
 
     paging_destroy_user_space(directory);

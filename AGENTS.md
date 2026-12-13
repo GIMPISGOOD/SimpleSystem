@@ -112,6 +112,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   加载器在 `kernel/loader.c`（不实现重定位，`.reloc` 忽略）。程序侧一律链
   `userlib/`（crt0 + printf/string/malloc + 空 `__main`），写普通的
   `int main(int argc, char **argv)`，`argv` 由内核摆在用户栈上。
+- **按需分页**：栈/堆的 PTE 是 `PAGE_SOFT_RESERVED`（bit9，PRESENT=0），#PF 里由
+  `paging_fault_in()` 兑现。为此 `isr_handler_t` 返回 int（1 = 已处理，派发器直接
+  返回、iret 重跑那条指令）；区间检查要用 `raw_entry()` 看原始 PTE，不能用
+  `paging_lookup()`（它对不存在的页返回 0）。
 - **系统调用全程 IF=0**（0x80 是中断门）。这是"内核不需要锁"的唯一依据，
   `syscall_init()` 会自检门类型、启动自检会打印 `int 0x80 (DPL 3, IF=0)`。
   改成陷阱门或在 syscall 里开中断 = 静默竞态，别做。

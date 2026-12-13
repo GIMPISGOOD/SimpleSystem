@@ -115,7 +115,7 @@ static int handle_write(uint32_t buffer, uint32_t length)
 
 /* isr_dispatch() 调到这里时，栈帧属于“用户态进来的中断”，
  * 返回值写回 regs->eax 就是用户看到的返回值。 */
-static void syscall_dispatch(registers_t *regs)
+static int syscall_dispatch(registers_t *regs)
 {
     switch (regs->eax) {
     case SYS_EXIT:
@@ -146,6 +146,8 @@ static void syscall_dispatch(registers_t *regs)
         regs->eax = (uint32_t)SYS_ERR_INVALID;
         break;
     }
+
+    return 0;
 }
 
 int syscall_init(void)

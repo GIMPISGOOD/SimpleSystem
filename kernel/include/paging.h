@@ -83,6 +83,25 @@ uint32_t paging_kernel_directory(void);
 /* 装载 CR3。相同值不重复写（写一次就冲一次 TLB，没必要） */
 void paging_activate(uint32_t directory);
 
+/* ---- 按需分页（B2）----
+ *
+ * 进程的栈、堆在创建时**只预留不映射**：PTE 里放一个 PRESENT=0 的软件位
+ * （PAGE_SOFT_RESERVED）。用户第一次碰到它时 #PF 会发现"这是合法的预留区"，
+ * 分配一个页框、清零、把 PTE 改成 present，然后让那条指令重跑。
+ *
+ * 好处很直接：`spawn` 一个只用 4 KiB 栈的程序不再预占 16 个页框；堆也一样，
+ * brk 只是把界限往前推，真正碰到哪页才给哪页。`ps` 的 frames 列会随触摸增长。
+ *
+ * 软件位选 bit 9（x86 留给操作系统用的三个位之一），MMU 不解释它。
+ */
+#define PAGE_SOFT_RESERVED  0x00000200u
+
+/* 把一个用户页标成"合法但还没映射"（PTE 必须还不存在） */
+int paging_reserve_user(uint32_t address);
+
+/* #PF 里用：如果 address 是一页预留区，就分配页框、清零、映射好并返回 1 */
+int paging_fault_in(uint32_t address);
+
 /* ---- 高内存窗口 ----
  *
  * 4 MiB 以上的物理页没有恒等映射（VA 0x400000--0x800000 是每进程的程序窗口，

@@ -252,6 +252,23 @@ int paging_lookup_in(uint32_t directory, uint32_t address, uint32_t *entry)
     return 1;
 }
 
+/* 取原始页表项，**不要求 present**。
+ *
+ * 区间检查需要这个：按需分页的预留页 PRESENT=0，但它是合法缓冲，
+ * 用 paging_lookup() 会在第一道门就被判死。 */
+static int raw_entry(uint32_t address, uint32_t *entry)
+{
+    const uint32_t *pd = active_directory();
+    uint32_t directory_entry = pd[PD_INDEX(address)];
+
+    if ((directory_entry & PAGE_PRESENT) == 0 || (directory_entry & PAGE_SIZE_4M) != 0) {
+        return 0;
+    }
+    const uint32_t *table = (const uint32_t *)(uintptr_t)(directory_entry & PAGE_FRAME_MASK);
+    *entry = table[PT_INDEX(address)];
+    return 1;
+}
+
 int paging_lookup(uint32_t address, uint32_t *entry)
 {
     return paging_lookup_in((uint32_t)(uintptr_t)active_directory(), address, entry);
@@ -307,6 +324,64 @@ int paging_map_user(uint32_t address, uint32_t frame)
     pt[index] = (frame & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
     invalidate_page(address);
     return 0;
+}
+
+int paging_reserve_user(uint32_t address)
+{
+    const uint32_t *pd = active_directory();
+    uint32_t pde = pd[1];
+    uint32_t *pt;
+    uint32_t index;
+
+    if (address < PROGRAM_BASE || address >= PROGRAM_STACK_TOP) {
+        return -1;                             /* 整个用户窗口：程序 + 堆 + 栈 */
+    }
+    if ((pde & PAGE_PRESENT) == 0 || (pde & PAGE_USER) == 0 ||
+        (pde & PAGE_SIZE_4M) != 0) {
+        return -1;
+    }
+    pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
+    index = PT_INDEX(address);
+    if ((pt[index] & PAGE_PRESENT) != 0) {
+        return -1;                             /* 已经映射了，不用预留 */
+    }
+    pt[index] = PAGE_SOFT_RESERVED | PAGE_USER;
+    invalidate_page(address);
+    return 0;
+}
+
+/* 按需分页的核心：检查 PTE，如果是预留区就兑现成真页框。
+ * 返回 1 = 已处理（调用者重试那条指令）；0 = 不是预留区，交给上层报错。 */
+int paging_fault_in(uint32_t address)
+{
+    const uint32_t *pd = active_directory();
+    uint32_t pde = pd[1];
+    uint32_t *pt;
+    uint32_t index;
+    uint32_t frame;
+
+    if (address < PROGRAM_BASE || address >= PROGRAM_STACK_TOP) {
+        return 0;                              /* 整个用户窗口：程序 + 堆 + 栈 */
+    }
+    if ((pde & PAGE_PRESENT) == 0 || (pde & PAGE_SIZE_4M) != 0) {
+        return 0;
+    }
+    pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
+    index = PT_INDEX(address);
+    if ((pt[index] & (PAGE_PRESENT | PAGE_SOFT_RESERVED)) != PAGE_SOFT_RESERVED) {
+        return 0;                              /* 没预留过：这是真的越界/野指针 */
+    }
+
+    frame = frame_alloc();
+    if (frame == 0) {
+        return 0;                              /* 页框没了：按真错误处理，杀掉进程 */
+    }
+    memset(paging_window_map(0, frame), 0, PAGE_BYTES);
+    paging_window_unmap(0);
+
+    pt[index] = frame | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    invalidate_page(address);
+    return 1;
 }
 
 uint32_t paging_kernel_directory(void)
@@ -374,15 +449,10 @@ int paging_create_user_space(uint32_t image_bytes, uint32_t *directory)
         memset(paging_window_map(0, frame), 0, PAGE_BYTES);
     }
 
-    /* 用户栈：16 页，独立于镜像；下面那一页不映射 = 栈溢出 guard */
+    /* 用户栈：16 页，独立于镜像；下面那一页不映射 = 栈溢出 guard。
+     * B2 之后只**预留**不分配：真正压到哪页，由 #PF 兑现（16 页 -> 常常只用 1 页）。 */
     for (index = user_stack_first(); index <= user_stack_last(); index++) {
-        uint32_t frame = frame_alloc();
-        if (frame == 0) {
-            paging_destroy_user_space(pd_phys);
-            return -1;
-        }
-        pt[index] = frame | user;
-        memset(paging_window_map(0, frame), 0, PAGE_BYTES);
+        pt[index] = PAGE_SOFT_RESERVED | PAGE_USER;
     }
     paging_window_unmap(0);
 
@@ -436,10 +506,16 @@ int paging_user_range_ok(uint32_t address, uint32_t length, int need_write)
     for (;;) {
         uint32_t entry;
 
-        if (!paging_lookup(page, &entry)) {
+        if (!raw_entry(page, &entry)) {
             return 0;
         }
-        if ((entry & required) != required) {
+        /* 预留页（只有软件位、没有 present）也是合法缓冲：内核写它之前
+         * #PF 会先把它兑现成真页框。 */
+        if ((entry & PAGE_SOFT_RESERVED) != 0 && (entry & PAGE_PRESENT) == 0) {
+            if ((entry & PAGE_USER) == 0) {
+                return 0;
+            }
+        } else if ((entry & required) != required) {
             return 0;
         }
         if (page >= last) {

@@ -38,7 +38,7 @@ static const char *mode_text(uint32_t error)
     return (error & PAGE_FAULT_USER) ? "user" : "supervisor";
 }
 
-static void page_fault(registers_t *regs)
+static int page_fault(registers_t *regs)
 {
     const uint32_t address = paging_fault_address();
     const uint32_t error   = regs->err_code;
@@ -46,6 +46,15 @@ static void page_fault(registers_t *regs)
     /* 以 cs 的 CPL 为准（而不是错误码的 U 位）决定怎么收场：
      * 两者本该一致，真不一致的话，"谁在跑"比"硬件怎么记的"更重要。 */
     const int from_user = (regs->cs & 3u) == 3u;
+
+    /* 按需分页：栈/堆的预留页在第一次访问时在这里兑现，然后原指令重跑。
+     * 只有"页不存在"才走这条路；保护违规（比如写只读页）不算。 */
+    /* 内核态也会碰到预留页：比如 sys_read 直接把文件数据写进用户缓冲，而那页
+     * 用户还没写过（malloc 只预留）。预留位只存在于用户窗口的 PTE 上，所以内核
+     * 别处的 #PF 仍然照旧 panic，不会被这里掩盖。 */
+    if ((error & PAGE_FAULT_PRESENT) == 0 && paging_fault_in(address)) {
+        return 1;                  /* 预留页已兑现：让那条指令重跑 */
+    }
 
     console_set_color(VGA_LIGHT_RED, VGA_BLACK);
     /* 不在这里打 eip：用户态那条路径下面一行就会打 "at eip=..."，
@@ -63,12 +72,13 @@ static void page_fault(registers_t *regs)
     console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
     if (from_user) {
-        return;                    /* 交回 isr_dispatch：终止程序，内核继续 */
+        return 0;                  /* 交回 isr_dispatch：终止程序，内核继续 */
     }
 
     /* 内核自己踩了未映射的地址。这只能是内核的 bug（或者内核栈溢出——
      * 见 KERNEL_STACK_GUARD 的注释），没有安全的方式继续跑。 */
     exception_panic(regs);
+    return 0;
 }
 
 void page_fault_init(void)

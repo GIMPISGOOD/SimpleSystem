@@ -82,7 +82,7 @@ void keyboard_ungetc(char ch)
     queue_tail = slot;
 }
 
-static void keyboard_irq(registers_t *regs)
+static int keyboard_irq(registers_t *regs)
 {
     UNUSED(regs);
 
@@ -90,7 +90,7 @@ static void keyboard_irq(registers_t *regs)
 
     if (scancode == SCANCODE_EXTENDED) {
         extended_pending = 1;
-        return;
+        return 0;
     }
     if (extended_pending) {
         extended_pending = 0;
@@ -104,35 +104,35 @@ static void keyboard_irq(registers_t *regs)
             } else {
                 queue_push(KEY_UP);
             }
-            return;
+            return 0;
         case 0x50:
             if (shift_pressed) {
                 console_scroll_view(-1);
             } else {
                 queue_push(KEY_DOWN);
             }
-            return;
-        case 0x49: console_scroll_view(23);    return;
-        case 0x51: console_scroll_view(-23);   return;
-        case 0x47: console_scroll_to_top();    return;   /* Home：跳到最上面 */
-        case 0x4F: console_scroll_to_bottom(); return;   /* End：回到实时视图 */
-        default:   return;               /* 其它扩展键（Delete/Insert…）暂不处理 */
+            return 0;
+        case 0x49: console_scroll_view(23);    return 0;
+        case 0x51: console_scroll_view(-23);   return 0;
+        case 0x47: console_scroll_to_top();    return 0;   /* Home：跳到最上面 */
+        case 0x4F: console_scroll_to_bottom(); return 0;   /* End：回到实时视图 */
+        default:   return 0;               /* 其它扩展键（Delete/Insert…）暂不处理 */
         }
     }
 
     if (scancode == SCANCODE_LEFT_SHIFT || scancode == SCANCODE_RIGHT_SHIFT) {
         shift_pressed = 1;
-        return;
+        return 0;
     }
     if (scancode == (SCANCODE_LEFT_SHIFT | 0x80) || scancode == (SCANCODE_RIGHT_SHIFT | 0x80)) {
         shift_pressed = 0;
-        return;
+        return 0;
     }
     if (scancode & 0x80) {
-        return;                        /* 其他键的释放码 */
+        return 0;                        /* 其他键的释放码 */
     }
     if (scancode == SCANCODE_ESCAPE) {
-        return;
+        return 0;
     }
 
     char ch = shift_pressed ? keymap_shift[scancode] : keymap_normal[scancode];
@@ -141,6 +141,8 @@ static void keyboard_irq(registers_t *regs)
         console_view_reset();
         queue_push((uint8_t)ch);
     }
+
+    return 0;
 }
 
 void keyboard_init(void)
