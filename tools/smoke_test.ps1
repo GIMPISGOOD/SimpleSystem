@@ -284,7 +284,7 @@ $cases = @(
     @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "10 entries" },
+    @{ tag = "ls_count";  input = "ls";               expect = "11 entries" },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -387,6 +387,10 @@ $cases = @(
     # free list：同样大小的请求要复用刚释放的块（bump 分配器时代不可能）
     @{ tag = "libc_free";     input = "run hello.exe alpha beta"; expect = "free reuse: yes" },
     # strerror：系统调用的负错误码要翻成人话
+    # libc 文件流：fopen/fread/ftell 的端到端例子
+    @{ tag = "libc_wc";       input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
+    # fopen 失败要带上 strerror 的那句
+    @{ tag = "libc_wc_missing"; input = "run wc.exe nope.txt"; expect = "no such file or directory" },
     @{ tag = "libc_strerror"; input = "run cp.exe nope.txt out.txt";
        expect = "no such file or directory" },
     # ---- 终端体验：命令历史（上下键）----

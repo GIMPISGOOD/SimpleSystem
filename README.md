@@ -220,8 +220,9 @@ programs/
   fault.c            故意写内核地址 0x9000，验证分页挡住 ring 3（#PF）
   guard.c            故意把 esp 挪到用户栈 guard 页，验证栈溢出会被抓住
   spin.c             死循环，验证时间片会把程序掐掉而不是挂死整机
-  cat.c              读文件：open/read/close 打印 docs/readme.txt
+  cat.c              读文件：fopen/fgets/fclose 打印 docs/readme.txt
   cp.c               流式复制：4 KiB 一块 read → pwrite（与文件大小无关）
+  wc.c               数行/词/字节（fread + ftell 的端到端例子）
   grep.c             按行过滤：读文件、strstr 匹配、打印命中的行
   sort.c             把 argv 里的数字排序（atoi + qsort 的端到端例子）
 tools/
@@ -1031,6 +1032,7 @@ CPL，只要地址是预留区就兑现。预留位只存在于用户窗口的 P
 | `format.c` | 格式化核心（`%d %i %u %x %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），`vsnprintf/snprintf/sprintf` | ✅ |
 | `printf.c` | `printf/puts/putchar`：把格式化核心接到 `SYS_WRITE` 上（512 字节一块，流式不截断） | ❌ 要 QEMU |
 | `errors.c` | `errno`、`strerror()`（内核负错误码 → 一句话） | ✅ |
+| `file.c` | 带缓冲的文件流：`fopen/fclose/fgets/fputs/fgetc/fputc/fread/fwrite/fflush/ftell/feof/ferror`、`stdout/stderr` | ❌ 要系统调用 |
 | `process.c` | `exit()`、`abort()`（134） | ❌ 要 `SYS_EXIT` |
 | `limits.h` / `stddef.h` | 数值边界、`offsetof`、把 `types.h` 转出来 | ✅ |
 | `alloc.c` | 区域分配器：首次适配 + 切分 + 相邻合并 + 重复释放检测 | ✅ |
@@ -1279,7 +1281,7 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 134 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 136 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
@@ -1293,8 +1295,8 @@ PE 头解析与各类畸形输入、LFN 校验和与编码往返、用户侧 lib
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，134 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，134 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，136 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，136 项
 ```
 
 ```
@@ -1424,6 +1426,7 @@ Cluster Size = 2048     Label = SYSTEM
 | `14-sticky-scroll.png` | 回看中被 `tick` 的输出追着打：视图不动，状态条 `(+153 new)` |
 | `15-line-scroll.png` | PageUp + 两次 Shift+Up = 25 行（逐行滚动） |
 | `16-demand-paging.png` | B2：`cat.exe` 只占 7 个页框（之前 22 个），`info` 显示 9/32480 |
+| `17-file-streams.png` | `cat` 用 `fgets` 重写后的输出 + `wc` 的错误路径（strerror） |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。

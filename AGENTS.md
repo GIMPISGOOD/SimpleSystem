@@ -89,7 +89,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   映射直接读写它们。数据页（镜像/栈/堆）可以住在 4 MiB 以上，但那样**不能当指针
   用**——要 `paging_window_map(slot, frame)` 映射到 0xF0000000 的窗口再用，用完
   `paging_window_unmap(slot)`。窗口页表在 `.bss` 里，所有地址空间共用。
-- 内核区是**恒等映射**；没有堆、没有按需分页——页框在创建进程时一次性分配完。
+- 内核区是**恒等映射**；内核没有堆。用户进程的栈与堆是**按需**的（见下面的
+  `PAGE_SOFT_RESERVED`），程序镜像在创建时按文件实际大小映射。
 - 终端：console 两层——`shadow[25][80]`（屏幕上那 25 行）与 `history[256][80]`
   （滚出去的行）。PageUp/PageDown 翻 23 行、`Shift+↑/↓` 翻 1 行、Home/End 跳顶/回实时。
   **输出不再抢屏**：`scroll_one_line()` 里的 `keep_view_anchor()` 把 `view_offset`
@@ -103,6 +104,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - 错误码分段（阶段 16 重排过）：文件系统 -101..-110、系统调用 -201..-203、进程
   -301..-304、程序加载 -401。**不要再从 -1 开始编号**，新模块先要一段。
   `userlib/errors.h` 是镜像（`ULIB_ERR_*`），单测逐条对拍内核头文件，漂了会红。
+- 用户侧文件流：`userlib/file.c`，`FILE` 来自 4 槽静态池（不是 malloc），512 字节
+  缓冲；**没有 fseek**（内核没有 SEEK），**stdin 还没有**（键盘还不是 fd）。
+  `stdout`/`stderr` 是控制台流（行缓冲）。
 - 用户侧 libc：`userlib/` 里 **string/ctype/stdlib/format/errors/alloc 是纯函数**（不 include syscall.h），
   会被 `tools/unit_test.c` 链接进来测；`printf.c`/`malloc.c` 建在 `int 0x80` 上，
   只能在 QEMU 里验。写新函数时先问"能不能写成纯函数"。程序链接开了

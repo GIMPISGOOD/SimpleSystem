@@ -1006,6 +1006,18 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 - `paging` 自检 25 → 26 项（预留 → 兑现 → lookup 命中）。
 - 回归 134 项全过。
 
+### 阶段 20 — C1：用户侧文件流 ✅ 已完成
+
+- `userlib/file.c`：4 槽静态池的 `FILE`，512 字节缓冲，`fopen/fclose/fgets/fputs/
+  fgetc/fputc/fread/fwrite/fflush/ftell/feof/ferror`；`stdout`/`stderr` 是控制台流
+  （行缓冲：换行就刷、写满也刷）。`fopen` 失败会置 `errno`。
+- 没有 `fseek`：内核还没有 SEEK 系统调用，只有 `ftell` 可用；`stdin` 也没有——
+  键盘要等管道/终端那一批（D2）。
+- `cat.exe` 改用 `fopen/fgets/fputs`：读一个 2.9 KiB 文件从"几百次 sys_read"
+  降到 6 次（每次 sys_read 都要解析路径 + 查簇链，缓冲把它摊薄了）。
+- 新增 `wc.exe`：`fread` 分块统计行/词/字节，`ftell` 顺带验证位置推进。
+- 回归 134 → 136 项（`libc_wc`、`libc_wc_missing`），`ls_count` 10 → 11。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

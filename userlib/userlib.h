@@ -70,6 +70,32 @@ void  qsort(void *base, size_t count, size_t size,
 void *bsearch(const void *key, const void *base, size_t count, size_t size,
               int (*compare)(const void *, const void *));
 
+/* ---- file.c：带缓冲的文件流 ----
+ *
+ * 没有 fseek（内核没有 SEEK），只有 ftell；FILE 来自 4 槽静态池；
+ * stdin 还没有（键盘还不是 fd）；stdout/stderr 是控制台流（行缓冲）。 */
+#ifndef EOF
+#define EOF (-1)
+#endif
+
+typedef struct file FILE;
+
+extern FILE *stdout;
+extern FILE *stderr;
+
+FILE  *fopen(const char *path, const char *mode);   /* mode: "r" 或 "w" */
+int    fclose(FILE *file);
+int    fflush(FILE *file);
+int    fgetc(FILE *file);
+int    fputc(int ch, FILE *file);
+char  *fgets(char *buffer, int capacity, FILE *file);
+int    fputs(const char *text, FILE *file);
+size_t fread(void *destination, size_t size, size_t count, FILE *file);
+size_t fwrite(const void *source, size_t size, size_t count, FILE *file);
+long   ftell(FILE *file);
+int    feof(FILE *file);
+int    ferror(FILE *file);
+
 /* ---- printf.c / format.c ---- */
 int printf(const char *format, ...);
 int puts(const char *text);
