@@ -254,13 +254,15 @@ $cases = @(
     @{ tag = "boot_pit"; input = $null;               expect = "PIT 100 Hz" },
     # 阶段 8：进程表自检行
     @{ tag = "boot_proc"; input = $null;              expect = "process table (pid 0 = shell)" },
+    # M4b：页框池
+    @{ tag = "boot_frames"; input = $null;            expect = "physical frames (3 MiB pool)" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
     # 命令表 23 条、每页 20 行：fstest 在第二页，按一次空格才看得到
     @{ tag = "help_more"; input = "help";             expect = "-- more --" },
     @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "6 entries" },
+    @{ tag = "ls_count";  input = "ls";               expect = "7 entries" },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -291,6 +293,8 @@ $cases = @(
     @{ tag = "cat_nested"; input = $null; keys = @("spc", "spc"); expect = "orphaned clusters" },
     @{ tag = "info";      input = "info";             expect = "label 'SYSTEM'" },
     @{ tag = "info_variant"; input = "info";          expect = "$variant, label" },
+    # M4b：页框池的用量（info 现在顺带报内存）
+    @{ tag = "info_frames"; input = "info";           expect = "frames used" },
     # ---- 字形：默认自定义字形，能一键回到 ROM 字形（可回退） ----
     @{ tag = "font";      input = "font";             expect = "font: custom 8x16" },
     @{ tag = "font_rom";  input = "font rom";         expect = "font: VGA ROM 8x16" },
@@ -345,7 +349,9 @@ $cases = @(
     # 这样以后往 paging_test.c 里加探针不必回来改这里 ----
     @{ tag = "paging_head"; input = "paging";          expect = "paging: CR3=0x" },
     @{ tag = "paging_mode"; input = "paging";          expect = "(PG=1, WP=1)" },
-    @{ tag = "paging_user"; input = "paging";          expect = "user rw" },
+    # M4b 之后用户窗口是每进程的：pid 0 的空间里 0x400000 必须是空的
+    @{ tag = "paging_kernel"; input = "paging";        expect = "0x00000000-0x00084000" },
+    @{ tag = "paging_nowindow"; input = "paging";      expect = "0x00400000-0x00800000  not mapped" },
     @{ tag = "paging_pass"; input = "paging";          expect = "paging checks:" },
     @{ tag = "paging_fail"; input = "paging";          expect = ", 0 failed" },
     # ---- 阶段 8：进程表、后台程序、回收。两个 spin 会让 CPU 在 3 个可运行实体
@@ -354,12 +360,16 @@ $cases = @(
     @{ tag = "spawn1";    input = "spawn spin.bin";    expect = "spawned pid 1 in the background" },
     @{ tag = "spawn2";    input = "spawn spin.bin";    expect = "spawned pid 2 in the background" },
     @{ tag = "ps_two";    input = "ps";                expect = "processes: 3 alive, 0 exited" },
-    @{ tag = "busy";      input = "run hello.bin";     expect = "another program is loaded" },
-    @{ tag = "reap_none"; input = "reap";              expect = "nothing to reap" },
+    # M4b：程序窗口与用户栈都是每进程的，所以两个**不同**的程序可以同时活着
+    # （M4 时代这里会被"共用窗口"拒掉）
+    # 一条用例证明三件事：spawn 被接受（M4 时代这里会被"共用窗口"拒掉）、
+    # 新进程有自己的地址空间、程序能读文件。不要去断言 "spawned pid 3"——
+    # cat 自己的 26 行输出会把它滚出屏幕（第一次跑就踩了）。
+    @{ tag = "spawn_cat"; input = "spawn cat.bin";     expect = "cat: end of file" },
     @{ tag = "kill1";     input = "kill 1";            expect = "killed pid 1" },
     @{ tag = "kill2";     input = "kill 2";            expect = "killed pid 2" },
-    @{ tag = "ps_zombie"; input = "ps";                expect = "processes: 1 alive, 2 exited" },
-    @{ tag = "reap_two";  input = "reap";              expect = "reaped 2 processes" },
+    @{ tag = "ps_zombie"; input = "ps";                expect = "processes: 1 alive, 3 exited" },
+    @{ tag = "reap_all";  input = "reap";              expect = "reaped 3 processes" },
     @{ tag = "ps_after";  input = "ps";                expect = "processes: 1 alive, 0 exited" },
     @{ tag = "kill_bad";  input = "kill 99";           expect = "no such process" },
     @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" },

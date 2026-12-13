@@ -1,6 +1,6 @@
 # SYSTEM 实现方案与路线图
 
-> **状态：阶段 0--8 已实施，只剩 M5（ELF32 + libc）为计划。** 本文汇总 M1 完成后的现状评估、最近三轮
+> **状态：阶段 0--8 已实施（含 M4b 每进程地址空间），只剩 M5（程序侧运行环境）为计划。** 本文汇总 M1 完成后的现状评估、最近三轮
 > 讨论的结论，以及 M1.5 → M5 的完整实施方案（设计、改动文件、验收标准、风险）。
 > 已实施的阶段都在开头补了"实现结果"一节，记录实际做法与计划的偏差、以及踩到的坑。
 > 最后更新：2026-12-13
@@ -20,9 +20,9 @@
 | **6** | **M2 分页** ✅ | 页表、用户地址空间、guard page、`#PF` 诊断 | 已完成 | ring 3 写内核地址 → 只杀程序 |
 | **7** | **M3 定时器/抢占** ✅ | PIT 100 Hz、时间片、超时终止 | 已完成 | `run spin.bin` 1 秒内被终止，shell 存活 |
 | **8** | **M4 进程** ✅ | PCB、上下文切换、每进程内核栈、轮转调度 | 已完成 | `spawn`/`ps`/`kill`/`reap` 可用 |
-| **9** | **M5 ELF32** | ELF 加载器、crt0、最小 libc | 4–6 天 | ELF 程序与平铺二进制并存 |
+| **9** | **M5 程序运行环境** | **PE32 加载器**（不引入交叉工具链）、crt0、argv、最小 libc | 3–4 天 | 程序能写 `main`、带参数、用 `printf`/`malloc` |
 
-合计约 21–24 个工作日。阶段 0–8 已完成，只剩阶段 9（M5）——它的硬前置是交叉工具链。
+合计约 21–24 个工作日。阶段 0–8 已完成（含 M4b），只剩阶段 9（M5）。
 
 ---
 
@@ -50,7 +50,7 @@
 | 磁盘 | 可用 | ATA PIO 28 位 LBA，轮询上限 2×10⁶ |
 | 文件系统 | **FAT16 + FAT32 读写完整** | 单卷；见 §1.3 与阶段 3 |
 | 内存 | **恒等映射的分页 + guard page** | 只有 1 MiB 内核区与两段用户区被映射；见阶段 6 |
-| 用户态 | 可用 | 进程表 8 项、100 ms 轮转、前台 1 s CPU 预算；共用一处镜像窗口 |
+| 用户态 | 可用 | 进程表 8 项、100 ms 轮转、前台 1 s CPU 预算、每进程地址空间 |
 | 控制台 | 稳定 | VGA 文本 80×25，启动时上传 8×16 字形（可退回 ROM），仅 ASCII |
 | 构建 | **增量、并行，全量 ≈ 2 秒** | `Makefile` + `-MMD` 依赖跟踪 + 构建期断言 |
 
@@ -632,12 +632,43 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
    子进程永久卡住、连 `kill` 都敲不进去。所以命令是非阻塞回收，阻塞等待只发生在
    `run` 内部（它自己知道在等哪个 pid）。
 2. **没有每进程地址空间**。分页是单张静态表、没有物理页分配器，`0x400000` 那
-   512 KiB 窗口只有一份。`proc_spawn()` 因此拒绝加载与存活进程**不同**的文件
-   （同一个文件可以并存，它们只写自己的栈）。要真正隔离，得 PDE 分离 + 物理页
-   分配器，**这是 M4 没做的最大一块**。
+   512 KiB 窗口只有一份。`proc_spawn()` 因此拒绝加载与存活进程**不同**的文件。
+   → **M4b 补上了**，见下面"### 阶段 8b"。
 3. **文件相关的系统调用没做**（`SYS_READ`/`OPEN`/`CLOSE`/`BRK`）。它们和"程序
    怎么拿到参数、怎么用库"绑在一起，跟 M5 的 crt0 + libc 一起做更合理。所以
    "一个程序读 `/docs/readme.txt` 并打印"这条验收**没有达成**。
+
+### 阶段 8b — M4b：每进程地址空间与文件调用 ✅ 已完成
+
+M4 留下的最大窟窿是"所有进程共用一个 512 KiB 窗口"，M4b 把它补上。两件事：
+
+**1. 物理页框分配器 + 每进程地址空间**
+
+- `kernel/mm/frame.c`：位图，768 个 4 KiB 页框，范围 **1--4 MiB**。下界是内核
+  镜像、VGA、内核栈；上界是恒等映射窗口的尽头（页目录 0 号项只覆盖 0--4 MiB）。
+  范围用 E820 核对，不假设"1 MiB 以上都是 RAM"。
+- 每进程：一张页目录 + 一张用户页表（都来自页框池）+ 按 `image_bytes` 分配的镜像页
+  + 16 页用户栈。页目录的 0 号项在所有人那里都指向同一张内核页表。
+- **加载时切 CR3**：`paging_activate(child)` → `fs_read` 写 `0x400000` → 落进子进程
+  自己的页框 → `paging_activate(kernel)`。内核区在所有空间里都映射，所以切换期间
+  中断照常、内核照常跑。
+- 调度时 `sched_activate()` 里换 CR3（与 `TSS.esp0` 一起换）；回收时
+  `paging_destroy_user_space()` 遍历用户页表把页框全还回去。
+- 副作用：程序窗口里只映射文件真正占用的页，**跑到自己镜像之外立刻 #PF**
+  （以前整段 512 KiB 都映射着，越界只是读到零）。
+
+**2. 文件系统调用**
+
+- `SYS_OPEN`(3) / `SYS_READ`(4) / `SYS_CLOSE`(5)，每个进程 4 个 fd；fd 里只有
+  路径、偏移、大小，内核不缓存文件内容，每次读走 `fs_read_at()`。
+- `SYS_READ` 是内核**写**用户内存，所以缓冲区要 `need_write = 1`；路径字符串逐字符
+  查页表，必须在内核缓冲装满前遇到 `\0`。
+- `programs/cat.c` 是第一个读文件的程序——也正是 M4 欠下的那条验收。
+
+**验证**：`paging` 自检涨到 26 条（内核地图 + 现造一个用户空间逐条探针、再销毁并
+断言页框一个不少地回来）；`ps` 多了页框数列、`info` 多了内存行；两个**不同**的程序
+可以同时活着（M4 时代会被拒）；`reap` 之后页框回到 0。回归 93 → **95 项**，两套盘
+各跑一遍全过。
 
 **目标**：多进程、`exec`/`wait`、程序能读文件。
 
@@ -655,23 +686,51 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 
 ---
 
-### 阶段 9 — M5 ELF32 与 libc（4–6 天）
+### 阶段 9 — M5 程序运行环境（PE32 加载器 + 最小 libc，3–4 天）
 
-**前置条件**：交叉工具链。当前 `ld` 只支持 `i386pe`/`i386pep`，**需要
-`i686-elf-gcc`（或 `clang --target=i686-elf`）**，这是本阶段唯一的硬依赖。
+**为什么不是 ELF**：原计划是 ELF32，硬前置是交叉工具链（`i686-elf-gcc` 或
+`clang --target=i686-elf`），而这台机器上两样都没有，Windows 下装它们很痛苦。
+而这个环境的工具链（MinGW `ld`）**本来就在产 PE32 可执行文件**——现在的
+`build/obj/programs/hello.elf` 就是一个合法的 PE，只是被 `objcopy -O binary`
+压扁成了平铺二进制。所以 M5 改成**直接加载 PE**：零新依赖，还白拿三件事。
+
+实测的 PE 结构（`hello.elf`，5934 字节）：
+
+```
+MZ, e_lfanew=0x80, "PE\0\0", machine 0x14c, 4 节区, optsz 0xE0
+ImageBase=0x003FF000  SectionAlign=0x1000  FileAlign=0x200
+SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
+  .text va 0x1000 rawsize 0x400   .rdata va 0x2000 rawsize 0x200
+  .idata va 0x3000 rawsize 0x200  .reloc va 0x4000 rawsize 0x200
+```
 
 **设计**
 
-- 加载器按 `e_ident` 分派：ELF → 解析 `PT_LOAD`（`p_vaddr`/`p_filesz`/`p_memsz`、
-  清零 bss、入口 `e_entry`）；否则退回平铺二进制（保持兼容）。
-- 链接脚本：用户程序链到 `0x400000`，段按 4 KiB 对齐，`crt0.o` 第一段。
-- `crt0`：设栈、调用 `main(argc, argv)`、`sys_exit`。
-- 最小 libc：`printf`（格式化解耦自内核 `kprintf`）、`malloc`（基于 `SYS_BRK`）、
-  `string.h` 若干函数。
-- 配置 `-fno-pic -fno-stack-protector -nostdlib` 等与现在一致。
+1. **PE 加载器**（`kernel/loader.c` 的前端）：
+   - 读头（`fs_read_at`）→ 校验 `MZ`、`PE\0\0`、`machine==0x14c`、`magic==0x10b`、
+     `ImageBase == PROGRAM_BASE`、`SizeOfImage <= 512 KiB`；
+   - 逐节区 `fs_read_at(RawPtr → ImageBase+VA, RawSize)`，再补
+     `VirtualSize - RawSize` 的零（bss 由 `VirtualSize` 表达，不再需要 objcopy 物化）；
+   - 校验每个节区的落点都在窗口内、`RawPtr+RawSize` 不越过文件长度；
+   - 重定位不做（固定基址加载，`.reloc` 原样忽略）。
+2. **链接改 `--image-base=0x400000`**（现在是 `0x3FF000` 的 hack），于是
+   `ImageBase == PROGRAM_BASE`，第一个节区落在 `0x401000`。
+   **入口由 `AddressOfEntryPoint` 决定**，`program_entry` 不再必须是第一个函数，
+   `-fno-toplevel-reorder` 可以删掉。
+3. **程序后缀 `.bin` → `.exe`**；删掉 `objcopy --set-section-flags .bss` 与
+   `-O binary` 两步；`check_layout.py program` 改成解析 PE。
+4. `crt0`（`kernel/arch/crt0.asm` 或 `programs/crt0.asm`）：`_start`（PE 入口）→
+   从用户栈取 `argc/argv` → 调 `main` → `sys_exit(返回值)`。
+5. **内核把 `argv` 摆到用户栈**：`proc_spawn()` 在栈顶写 argc、argv 指针数组和
+   字符串；`run`/`spawn` 接受参数（`run cat.exe docs/readme.txt`）。
+6. **最小 libc**（`userlib/`）：`printf`（格式化解耦自内核 `kprintf`）、
+   `string.h`、`malloc`（基于新的 `SYS_BRK`）。
+7. `SYS_BRK`：进程内堆，起始地址放在镜像窗口之后（如 `0x500000`），按需分配页框。
 
-**验收**：`run hello-elf` 与 `run hello.bin` 并存；ELF 里 `main` 的返回值成为退出码；
-`malloc` 能分配 >64 KiB 并读写校验。
+**验收**：`run hello.exe` 与现有的平铺二进制示例并存（或全部迁过去）；
+程序能写 `int main(int argc, char **argv)` 并返回退出码；
+`run cat.exe docs/readme.txt` 打印任意文件；`malloc` 能分配 >64 KiB 并读写校验；
+`run` 一个乱写的文件被拒（`not a PE image`），机器不死。
 
 ---
 
@@ -682,7 +741,7 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 | 构建断言 | `check_layout.py`：链接地址、`kernel.bin` 覆盖、栈顶、分区表自洽 | 每次构建 |
 | 静态检查 | `check_ascii.py`（阶段 6 之后可放宽）、`-Wall -Wextra` 零警告 | 每次构建 |
 | 单元测试 | 把 8.3 派生、LFN 校验和、路径解析抽成无硬件依赖的函数，用主机 `gcc` 跑一个 `tools/unit_test.c` | 阶段 1 开始引入 |
-| 端到端 | `smoke_test.ps1`，25 → 35 → 43 → 64 → 76 → 79 → 93 项；阶段 3 起**两套盘**各跑一遍 | 每阶段 |
+| 端到端 | `smoke_test.ps1`，25 → 35 → 43 → 64 → 76 → 79 → 93 → 95 项；阶段 3 起**两套盘**各跑一遍 | 每阶段 |
 | 互操作 | 7-Zip 列目录、Windows 挂载读写、VMware 启动 | 阶段 3、4 |
 | 压力 | 满盘、128 KiB 大文件、深目录、名字 63/64/255/256 边界、死循环程序 | 阶段 3、7 |
 
@@ -705,7 +764,7 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 | 7 | `feat(mm): 分页与用户地址空间，加 guard page (M2)` ✅ | 6 |
 | 8 | `feat(time): PIT 定时器与用户程序时间片 (M3)` ✅ | 7 |
 | 9 | `feat(proc): 进程表、上下文切换与轮转调度 (M4)` ✅ | 8 |
-| 10 | `feat(loader): ELF32 加载与最小 libc (M5)` | 9 |
+| 10 | `feat(loader): PE32 加载、crt0/argv 与最小 libc (M5)` | 9 |
 
 ---
 
@@ -718,7 +777,7 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 | R3 | 分区偏移错位 | 高（全部 LBA 错） | `check_layout.py` 解析自己的分区表并断言自洽 |
 | R4 | 字体上传在 VMware/真机行为不同 | 低（外观） | 保留备份与开关，先 QEMU 验证 |
 | R5 | 分页后漏映射 VGA/键盘相关区域 | 高（黑屏/卡死） | 恒等映射 0–1 MiB，先只加用户区再收紧 |
-| R6 | M5 缺少交叉工具链 | 中（阻塞） | 阶段 9 前先装 `i686-elf-gcc` 并验证 `ld -m elf_i386` |
+| R6 | M5 缺少交叉工具链 | 中（已绕开） | 改加载 PE32（MinGW 的链接产物），不引入交叉工具链 |
 | R7 | 重构期改动叠加导致回归难定位 | 中 | 阶段 1 只搬代码不改行为，行为改动单独提交 |
 
 ---
@@ -773,7 +832,7 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 | `cat` | 每页 22 行，不再截断 | 5 ✅ |
 | `write` | ≤511 字节 | 8：配合文件写句柄放宽 |
 | `rm` | 文件，只读拒绝 | — |
-| `run` | 不校验格式；1 秒时间片，超时退出码 -100 | 7 ✅；9：ELF |
+| `run` | 不校验格式；1 秒时间片，超时退出码 -100 | 7 ✅；9：PE 校验 |
 | `mem`/`info` | 可用；`info` 显示变体与空闲簇 | — |
 | `paging` | 打印页表实况 + 24 条自检 | 6 ✅ |
 | `clear`/`reboot` | 可用 | — |

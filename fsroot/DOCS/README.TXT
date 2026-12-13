@@ -34,14 +34,13 @@ quote them) and are case insensitive:
     cat docs/A_LONG~1.TXT
 
 The programs are flat binaries linked at 0x400000, built from
-programs/ in the project. hello.bin prints, crash.bin runs a
-privileged instruction, fault.bin writes to kernel memory,
-guard.bin moves its stack into the guard page and spin.bin loops
-forever: only the program dies, the kernel keeps running.
+programs/: hello.bin prints, cat.bin reads this README (open,
+read, close), and crash/fault/guard/spin deliberately misbehave.
+In every case only the program dies, the kernel keeps running.
 
-Memory is paged: the kernel owns the first 1 MiB, user code gets
-0x400000..0x480000 and a 64 KiB stack under 0x800000. Every other
-address is unmapped, so a bad pointer is a page fault, not a slow
-memory corruption.
+Memory is paged per process: the kernel owns the first 4 MiB (1-4
+MiB is the frame pool), each program gets its own 512 KiB window at
+0x400000 and a 64 KiB stack under 0x800000. Nothing else is mapped,
+so a bad pointer is a page fault, not slow corruption.
 
 See DOCS/NOTES.TXT for the design notes.

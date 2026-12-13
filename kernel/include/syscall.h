@@ -11,9 +11,9 @@
  *     mov ecx, length
  *     int 0x80
  *
- * 返回值约定：>= 0 表示成功（SYS_WRITE 返回写入的字节数），< 0 是错误码。
- * 内核永远不会把原始指针直接解引用：它先检查缓冲区是否落在程序自己的地址
- * 范围里（镜像窗口或用户栈），越界就返回 SYS_ERR_FAULT。
+ * 返回值约定：>= 0 表示成功（SYS_WRITE 返回写入的字节数，SYS_READ 返回读到
+ * 的字节数，SYS_OPEN 返回 fd），< 0 是错误码。内核永远不会直接解引用用户指针：
+ * 它先逐页查页表（paging_user_range_ok），越界就返回 SYS_ERR_FAULT。
  */
 #ifndef KERNEL_SYSCALL_H
 #define KERNEL_SYSCALL_H
@@ -23,10 +23,15 @@
 /* ---- 调用号 ---- */
 #define SYS_EXIT   1       /* exit(status)：结束程序，status 成为 run 命令看到的退出码 */
 #define SYS_WRITE  2       /* write(buffer, length)：输出 length 个字节，不认 '\0' */
+#define SYS_OPEN   3       /* open(path, flags)：只读打开，返回 fd（0..3） */
+#define SYS_READ   4       /* read(fd, buffer, length)：顺序读，返回字节数，0 = EOF */
+#define SYS_CLOSE  5       /* close(fd) */
 
 /* ---- 错误码 ---- */
 #define SYS_ERR_INVALID  (-1)   /* 不认识的调用号 */
 #define SYS_ERR_FAULT    (-2)   /* 缓冲区不在程序自己的地址范围里 */
+#define SYS_ERR_NO_FD    (-3)   /* fd 无效或进程的文件表满了 */
+/* 其余负数原样来自文件系统（FS_ERR_NOT_FOUND = -1 之类），用户只看 < 0 即可 */
 
 /* ---- 内核侧：安装 int 0x80 的门与处理函数 ---- */
 void syscall_init(void);
@@ -39,6 +44,39 @@ static inline int sys_write(const char *buffer, uint32_t length)
     __asm__ __volatile__("int $0x80"
                          : "=a"(result)
                          : "a"(SYS_WRITE), "b"(buffer), "c"(length)
+                         : "memory");
+    return result;
+}
+
+static inline int sys_open(const char *path, uint32_t flags)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_OPEN), "b"(path), "c"(flags)
+                         : "memory");
+    return result;
+}
+
+static inline int sys_read(int fd, void *buffer, uint32_t length)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_READ), "b"((uint32_t)fd), "c"(buffer), "d"(length)
+                         : "memory");
+    return result;
+}
+
+static inline int sys_close(int fd)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_CLOSE), "b"((uint32_t)fd)
                          : "memory");
     return result;
 }

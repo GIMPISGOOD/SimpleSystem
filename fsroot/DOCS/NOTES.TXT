@@ -8,9 +8,11 @@ Kernel
   * only IRQ1 (PS/2 keyboard) is unmasked
 
 Memory
-  * identity mapped: virtual == physical, one page directory in .bss
-  * kernel owns 0x00000000..0x00100000 (supervisor, rw)
+  * identity mapped: virtual == physical for the kernel region
+  * kernel owns 0x00000000..0x00400000; 1-4 MiB is the frame pool
+  * every process has its own page directory and user page table
   * program image 0x400000..0x480000, user stack 0x7F0000..0x800000
+  * only the pages the image really uses are mapped (escape = #PF)
   * one guard page below each stack; everything else is unmapped
   * a #PF prints CR2, kills the program if CPL=3, halts if CPL=0
 
@@ -36,11 +38,11 @@ Time
 
 Processes
   * 8 slots: pid 0 is the shell (kernel thread), 1..7 are ring 3
-  * 4 KiB kernel stack each; a switch is just swapping esp
+  * 4 KiB kernel stack each; a switch swaps esp, CR3 and TSS.esp0
   * 100 ms round robin; run gets a 1 s cpu budget, spawn has none
-  * system calls: int 0x80 with exit and write
+  * system calls: exit, write, open, read, close (4 fds per process)
   * syscall buffers are validated against the page tables, not a range
-  * one shared 512 KiB image window: only one program at a time
+  * each process has its own window, so different programs coexist
 
 Deliberate non-goals for now
   * context switch, processes, IPC    (M4)

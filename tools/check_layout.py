@@ -39,8 +39,9 @@ import sys
 KERNEL_STACK_TOP = 0x90000
 PAGE_BYTES = 0x1000
 
-# 必须 4 KiB 对齐的符号（页目录与页表）。名字允许带 i386pe 的前导下划线。
-PAGED_SYMBOLS = ("page_directory", "kernel_table", "user_table")
+# 必须 4 KiB 对齐的内核页表符号。名字允许带 i386pe 的前导下划线。
+# 用户页表不在这里：M4b 之后它们是每进程从页框池里分配的，运行期才存在。
+PAGED_SYMBOLS = ("page_directory", "kernel_table")
 
 SECTOR_SIZE = 512
 FAT16_MIN_CLUSTERS = 4085

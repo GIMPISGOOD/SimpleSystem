@@ -19,6 +19,7 @@
 #include "ata.h"
 #include "console.h"
 #include "fat16.h"
+#include "frame.h"
 #include "font.h"
 #include "gdt.h"
 #include "idt.h"
@@ -85,6 +86,14 @@ void kernel_main(void)
 
     syscall_init();
     report("int 0x80 (DPL 3)", 0);
+
+    /* 页框池要在分页之后、任何 proc_spawn 之前就位 */
+    int frame_status = frame_init();
+    report("physical frames (3 MiB pool)", frame_status);
+    if (frame_status != 0) {
+        kprintf("       hint: E820 must describe at least 1 MiB of usable RAM above\n");
+        kprintf("             1 MiB; without frames no process can be created.\n");
+    }
 
     int paging_status = paging_init();
     report("paging + guard pages", paging_status);

@@ -8,8 +8,9 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：阶段 0–8 完成（M1 + M1.5 + M2 分页 + M3 时间片 + M4 进程），只剩 M5
-（ELF32 + 最小 libc）没做，它的硬前置是交叉工具链。路线图见 `docs/ROADMAP.md`。
+当前进度：阶段 0–8 完成（M1 + M1.5 + M2 分页 + M3 时间片 + M4 进程 + M4b 每进程
+地址空间与文件调用），只剩 M5（程序侧运行环境：PE32 加载 + crt0 + libc）。
+路线图见 `docs/ROADMAP.md`。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
 - **功能与设计决定的说明**：`README.md`
@@ -49,21 +50,28 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 ```
 0x00400/0x04000  BIOS 数据区 / boot_info     0x05000 E820 表
 0x07C00 stage1   0x07E00 stage2              0x09000 内核镜像（.text 起点）
-0x1E000 用户页表   0x1F000 内核页表          0x20000 页目录（CR3）
 0x84000 内核栈 guard（不映射）               0x85000-0x90000 内核栈 44 KiB
 0xB8000 VGA 文本缓冲                         0xA0000 字形 plane 2 窗口
-0x400000 程序镜像（≤512 KiB）                0x480000 以上不映射
+0x100000-0x400000 物理页框池（768 × 4 KiB，恒等映射）
+0x400000 程序镜像（每进程 ≤512 KiB）         0x480000 以上不映射
 0x7EF000 用户栈 guard（不映射）              0x7F0000-0x800000 用户栈
 ```
+（pid 0 的页目录与内核页表在 `.bss` 里，地址每次构建都可能变——看构建输出的
+`page tables:` 那行，别把地址写进代码。用户页表不在这里：它们来自页框池。）
 
 - 中断线：IRQ0 = PIT 100 Hz 节拍（`kernel/time.c` → `proc_tick`），IRQ1 = 键盘。
   其余 14 条仍然屏蔽；`PIC_IRQ_BASE` 是 0x20。
 - 进程：pid 0 = 内核线程（shell，栈是 0x90000 引导栈），pid 1–7 = 用户进程，各有
-  4 KiB 内核栈（`.bss`）。切换只有 `switch_to(&old->esp, new->esp)`
-  （`kernel/arch/switch.asm`）——ring 3 现场本来就在那块栈上。
+  4 KiB 内核栈（`.bss`）。切换 = `switch_to(&old->esp, new->esp)` +
+  `gdt_set_kernel_stack` + `paging_activate`（`kernel/proc.c` 的 `sched_activate`）。
   100 ms 轮转；`run` 有 1 s 累计 CPU 预算（退出码 -100），`spawn` 没有。
-  **所有用户进程共用 0x400000 那 512 KiB 窗口，所以同时只能跑同一个程序。**
-- 分页是**恒等映射**，页表搭一次不改；没有物理页分配器、没有堆、没有按需分页。
+- 地址空间：内核区 0–4 MiB 在**所有**空间里恒等映射且共用一张内核页表；
+  **程序窗口 0x400000 与用户栈 0x7F0000 是每进程的**（页目录 1 号项指向各自的
+  用户页表）。pid 0 的空间里 0x400000 是空的——`paging` 自检的第一条断言。
+- 物理页框池：`kernel/mm/frame.c`，768 个 4 KiB 页框，范围 **1–4 MiB**
+  （上界 = 恒等映射尽头）。页表、页目录、镜像页、用户栈都从这里拿。
+  `info` 显示用量，`ps` 显示每进程占多少页框。
+- 内核区是**恒等映射**；没有堆、没有按需分页——页框在创建进程时一次性分配完。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
 - 用户程序 ABI：平铺二进制、链接在 `0x400000`、`program_entry` 必须是**第一个函数**、
@@ -109,8 +117,15 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 12. **切换必须在发完 EOI 之后**（`isr_dispatch` 里的 `proc_resched`）。在 IRQ 处理
     函数里直接切走会绕过 `pic_irq_ack()`，IRQ0 永远压在服务中——而且键盘照常可用，
     故障是静默的。
-13. **`TSS.esp0` 每次切换都要更新**（`sched_activate` 里的 `gdt_set_kernel_stack`），
-    否则 A 程序的中断帧会压在 B 程序的栈上。
+13. **`TSS.esp0` 与 CR3 每次切换都要一起更新**（`sched_activate` 里
+    `gdt_set_kernel_stack` + `paging_activate`），否则 A 程序的中断帧会压在 B 的栈上、
+    或者两个进程看到同一份 0x400000。
+14. **加载程序时要先切 CR3 再 `fs_read`**（`proc_spawn` 里那三行）：`fs_read` 的目标
+    是 `0x400000`，只有切到子进程的空间它才落进子进程的页框；读完必须切回来。
+15. **僵尸的地址空间在 `reap` 时释放**（`reap_zombies` 里 `paging_destroy_user_space`），
+    不在 `proc_exit` 里：退出时可能正跑在它的 CR3 上，而且 `wait` 之前它的栈还要留着。
+16. **页框池不能越过 4 MiB**：恒等映射只有 0–4 MiB，分配器给出 4 MiB 以上的页框，
+    内核一 `memset` 就 #PF。改 `FRAME_LIMIT_MAX` 之前先读 `paging.h` 的说明。
 
 ## 7. 改哪里（recipe）
 
@@ -120,6 +135,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 加系统调用 | `kernel/include/syscall.h` 加号，`kernel/syscall.c` 的 `syscall_dispatch()` 加 case，用户侧加 `static inline` 包装 |
 | 改映射/加一段内存 | `kernel/mm/paging.c` 的 `build_tables()`；同时在 `kernel/mm/paging_test.c` 的探针表里加断言，并更新本文件的 §4 |
 | 改调度 / 加进程状态 | `kernel/proc.c`：`proc_tick`（每拍策略）、`sched_pick`/`sched_switch`（选择与切换）、`proc_exit`（收场）；栈布局在 `kernel/arch/switch.asm` |
+| 加系统调用（文件类） | `kernel/proc.c` 的 fd 表（`proc_fd_open/read/close`）+ `kernel/syscall.c` 的 `handle_*`（用户指针要在那儿验） |
+| 改地址空间布局 | `kernel/mm/paging.c`（`build_tables` / `paging_create_user_space`）+ `kernel/mm/paging_test.c` 的探针表 + 本文件 §4 |
 | 改每拍要做的事 | `kernel/time.c` 的 `time_irq` 只加节拍，然后调 `proc_tick(regs)` |
 | 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |
 | 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |

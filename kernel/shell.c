@@ -14,6 +14,7 @@
 #include "console.h"
 #include "fat16.h"
 #include "font.h"
+#include "frame.h"
 #include "io.h"
 #include "keyboard.h"
 #include "loader.h"
@@ -678,9 +679,9 @@ static void report_spawn_error(const char *command, const char *name,
 {
     if (result == PROC_ERR_LOAD) {
         kprintf("%s: %s: %s\n", command, name, fs_error_text(load_error));
-    } else if (result == PROC_ERR_BUSY) {
-        kprintf("%s: %s: another program is loaded in the shared 512 KiB window\n",
-                command, name);
+    } else if (result == PROC_ERR_MEM) {
+        kprintf("%s: %s: out of physical frames (%u of %u in use)\n",
+                command, name, frame_used(), frame_total());
     } else {
         kprintf("%s: %s: no free process slot (max %d)\n", command, name, PROC_MAX);
     }
@@ -873,6 +874,12 @@ static int cmd_info(int argc, char **argv)
     } else {
         kprintf("filesystem: not mounted\n");
     }
+
+    /* 物理页框：进程的镜像、栈、页表都从这里拿，所以它是"还能开几个进程"的答案 */
+    kprintf("memory: %u of %u frames used (%u KiB of %u KiB pool)\n",
+            frame_used(), frame_total(),
+            (frame_used() * FRAME_BYTES) / 1024,
+            (frame_total() * FRAME_BYTES) / 1024);
     return 0;
 }
 

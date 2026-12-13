@@ -6,6 +6,7 @@
  */
 #include "syscall.h"
 #include "console.h"
+#include "fat16.h"
 #include "idt.h"
 #include "paging.h"
 #include "proc.h"
@@ -20,6 +21,51 @@
 static int user_buffer_ok(uint32_t address, uint32_t length)
 {
     return paging_user_range_ok(address, length, 0);
+}
+
+/* 把用户传进来的路径字符串拷进内核缓冲。逐个字符校验页表（路径最长 512 字节，
+ * 这点开销无所谓），必须在内核缓冲装满之前遇到 '\0'。 */
+static int copy_user_string(uint32_t address, char *out, uint32_t capacity)
+{
+    for (uint32_t i = 0; i < capacity; i++) {
+        uint32_t at = address + i;
+
+        if (at < address) {
+            return 0;                              /* 地址回绕 */
+        }
+        if (!paging_user_range_ok(at, 1, 0)) {
+            return 0;
+        }
+        out[i] = *(const char *)(uintptr_t)at;
+        if (out[i] == '\0') {
+            return 1;
+        }
+    }
+    return 0;                                      /* 太长或者没有结束符 */
+}
+
+static int handle_open(uint32_t user_path)
+{
+    char path[FS_PATH_MAX];
+
+    if (!copy_user_string(user_path, path, sizeof(path))) {
+        return SYS_ERR_FAULT;
+    }
+    return proc_fd_open(path);
+}
+
+static int handle_read(uint32_t fd, uint32_t buffer, uint32_t length)
+{
+    /* SYS_READ 是内核**写**用户内存，所以要可写（need_write = 1） */
+    if (!paging_user_range_ok(buffer, length, 1)) {
+        return SYS_ERR_FAULT;
+    }
+    return proc_fd_read((int)fd, (void *)(uintptr_t)buffer, length);
+}
+
+static int handle_close(uint32_t fd)
+{
+    return proc_fd_close((int)fd);
 }
 
 static int handle_write(uint32_t buffer, uint32_t length)
@@ -45,6 +91,15 @@ static void syscall_dispatch(registers_t *regs)
         break;
     case SYS_WRITE:
         regs->eax = (uint32_t)handle_write(regs->ebx, regs->ecx);
+        break;
+    case SYS_OPEN:
+        regs->eax = (uint32_t)handle_open(regs->ebx);
+        break;
+    case SYS_READ:
+        regs->eax = (uint32_t)handle_read(regs->ebx, regs->ecx, regs->edx);
+        break;
+    case SYS_CLOSE:
+        regs->eax = (uint32_t)handle_close(regs->ebx);
         break;
     default:
         regs->eax = (uint32_t)SYS_ERR_INVALID;

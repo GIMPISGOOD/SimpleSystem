@@ -23,6 +23,7 @@
 #include "types.h"
 
 #define PROC_MAX          8
+#define PROC_MAX_FDS      4
 #define PROC_NAME_MAX     16
 #define PROC_STACK_BYTES  (4u * 1024u)
 
@@ -44,14 +45,19 @@
 /* 初始化进程表，把当前执行流登记成 pid 0（内核线程）。必须在 gdt_init() 之后。 */
 void proc_init(void);
 
-/* 创建一个用户进程并把文件装进共享的镜像窗口。返回 pid；<0 是错误码：
- *   PROC_ERR_SLOT  (-1) 进程表满了
- *   PROC_ERR_BUSY  (-2) 窗口里已经装着另一个程序（所有进程共用 0x400000）
- *   PROC_ERR_LOAD  (-3) 读文件失败（尺寸/路径/IO） */
+/* 创建一个用户进程：建它自己的地址空间、把文件读进去、摆好内核栈。
+ * 返回 pid；<0 是错误码（见下面的 PROC_ERR_*）。 */
 int proc_spawn(const char *path, uint32_t budget, int *load_error);
-#define PROC_ERR_SLOT (-1)
-#define PROC_ERR_BUSY (-2)
-#define PROC_ERR_LOAD (-3)
+#define PROC_ERR_SLOT  (-1)     /* 进程表满了 */
+#define PROC_ERR_MEM   (-2)     /* 页框不够（3 MiB 池子用完） */
+#define PROC_ERR_LOAD  (-3)     /* 读文件失败：*load_error 是 FS 错误码 */
+#define PROC_ERR_NO_FD (-4)     /* 文件描述符用完了 */
+
+/* ---- 进程内的文件表（SYS_OPEN / SYS_READ / SYS_CLOSE）----
+ * 只支持"顺序读"：偏移由内核维护，seek 等以后需要再说。 */
+int proc_fd_open(const char *path);                        /* 返回 fd，<0 = 错误 */
+int proc_fd_read(int fd, void *buffer, uint32_t length);   /* 返回读到的字节数 */
+int proc_fd_close(int fd);
 
 /* 前台执行：spawn 然后用当前线程等它退出，*status 拿到退出码。
  * 返回 0 或 PROC_ERR_*（此时 *load_error 是 loader 透传的 FS 错误码）。 */

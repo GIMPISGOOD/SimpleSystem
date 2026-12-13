@@ -1,20 +1,20 @@
-/* paging.h — 页表、恒等映射与用户地址空间（M2）
+/* paging.h — 页表、恒等映射与每进程地址空间（M2 引入，M4b 改成每进程一份）
  *
- * M1 买到的只是**特权隔离**：ring 3 不能关中断、不能碰端口，但它的指针仍指向
- * 与内核同一个物理内存。这个模块把"约定"换成"页表"：
+ * 内核区（0--4 MiB）在**所有**地址空间里都是同一份恒等映射；程序窗口与用户栈
+ * 是每进程一份（页目录的 1 号项指向各自的页表）：
  *
  *   0x00000000 - 0x00084000   内核镜像、boot_info、E820 表、引导栈  supervisor rw
  *   0x00084000 - 0x00085000   **不映射**（内核栈 guard）             ——
- *   0x00085000 - 0x00100000   VGA 文本缓冲、字形平面窗口、栈顶       supervisor rw
- *   0x00400000 - 0x00480000   程序镜像窗口                           user rw
- *   0x007F0000 - 0x00800000   用户栈（栈顶 0x800000）                user rw
+ *   0x00085000 - 0x00400000   VGA、字形窗口、栈顶、**物理页框池**    supervisor rw
+ *   0x00400000 - 0x00480000   程序镜像窗口（每进程，只映射实际用到的页） user rw
+ *   0x007F0000 - 0x00800000   用户栈（每进程，16 页）                 user rw
  *   其余                      不映射，访问即 #PF                     ——
  *
- * 除上面这些页之外没有任何页表项，所以用户程序写 0x9000 会拿到 #PF 而不是
- * 改掉内核代码；反过来内核访问 2 MiB 以上也会立刻暴露，而不是悄悄成功。
+ * 页框池在 1--4 MiB 是个有意的取舍：那张恒等映射覆盖不到 4 MiB 以上，所以
+ * 分配器也只用这么多（见 kernel/include/frame.h）。
  *
- * 映射全是恒等的（虚拟地址 == 物理地址）：还没有物理内存分配器，所以"映射一个
- * 新页"这件事本身没有可用的物理页——M4 有内存池之后再谈按需映射。
+ * pid 0（内核线程）的地址空间里**没有**用户窗口：0x400000 在它那里是空的。
+ * 这正是"窗口按进程"的直接证据，也是 paging 自检的第一条断言。
  */
 #ifndef KERNEL_PAGING_H
 #define KERNEL_PAGING_H
@@ -53,7 +53,7 @@
 #define KERNEL_STACK_GUARD  0x00084000u
 
 /* 恒等映射的上界：内核能看见的物理内存只到 1 MiB */
-#define KERNEL_MAP_LIMIT    0x00100000u
+#define KERNEL_MAP_LIMIT    0x00400000u   /* 内核恒等映射的上界 = 页框池上界 */
 
 /* 建立页表并打开 CR0.PG。必须在 idt_init() 之后调用（#PF 处理函数要注册到 IDT）。
  * 返回 0 = 已启用，-1 = 页表自检没过（此时分页保持关闭，系统仍能报错）。 */
@@ -69,9 +69,28 @@ uint32_t paging_cr0(void);
 /* 触发最近一次 #PF 的线性地址（读 CR2） */
 uint32_t paging_fault_address(void);
 
-/* 查一个虚拟地址：命中返回 1 并把原始页表项写进 *entry（entry 可为 NULL），
- * 没映射（或命中的是 4 MiB 页）返回 0。 */
+/* 查**当前**地址空间里的一个虚拟地址：命中返回 1 并把原始页表项写进 *entry
+ * （entry 可为 NULL），没映射（或命中的是 4 MiB 页）返回 0。
+ * "当前" = CR3 指向的那份，所以在用户进程里跑的系统调用看到的是它自己的空间。 */
 int paging_lookup(uint32_t address, uint32_t *entry);
+
+/* 在指定的页目录里查（调度器与自检用，不需要切换 CR3） */
+int paging_lookup_in(uint32_t directory, uint32_t address, uint32_t *entry);
+
+/* pid 0（内核线程）用的那份页目录，也是"没有用户窗口"的那一份 */
+uint32_t paging_kernel_directory(void);
+
+/* 装载 CR3。相同值不重复写（写一次就冲一次 TLB，没必要） */
+void paging_activate(uint32_t directory);
+
+/* 给用户进程建一个地址空间：一张页目录 + 一张用户页表，再按 image_bytes 映射
+ * 镜像页、固定映射 16 页用户栈。所有页框来自 frame_alloc()。
+ * 返回 0 = 成功（*directory 是 CR3 值），-1 = 页框不够。 */
+int paging_create_user_space(uint32_t image_bytes, uint32_t *directory);
+
+/* 释放一个地址空间：遍历用户页表归还所有页框，最后归还页表与页目录。
+ * 只对 paging_create_user_space() 造出来的空间调用；不能传内核那份。 */
+void paging_destroy_user_space(uint32_t directory);
 
 /* [address, address+length) 是否整段可被 ring 3 访问。
  * need_write 为真时还要求页表项可写。系统调用入口用它，

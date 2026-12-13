@@ -15,6 +15,10 @@ int program_init(void);
  *
  * 返回值：0 = 成功；<0 = 文件系统错误码（见 fat16.h）。
  * 窗口是共享的，所以"同时只能装一个程序"，这个约束由 proc_spawn() 检查。 */
+int program_file_size(const char *path, uint32_t *size);
+
+/* 把文件读进**当前地址空间**的 PROGRAM_BASE。调用者负责先 paging_activate()
+ * 切到目标进程的地址空间——proc_spawn() 就是这么做的。 */
 int program_load(const char *path);
 
 #endif /* KERNEL_LOADER_H */
