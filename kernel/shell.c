@@ -63,6 +63,8 @@ static const command_t commands[] = {
     { "pwd",    "pwd",               "print the current directory", NULL, cmd_pwd },
     { "df",     "df",                "show filesystem usage", NULL, cmd_df },
     { "echo",   "echo [text...]",    "print the arguments", NULL, cmd_echo },
+    { "date",   "date",              "show the real time clock",
+      "also what FAT directory entries get as their timestamp", cmd_date },
     { "tick",   "tick <lines>",      "print a line every ~30 ms",
       "slow output source: good for trying scrollback", cmd_tick },
     { "run",    "run <file.exe>",    "run a program in the foreground",

@@ -57,6 +57,7 @@ int cmd_paging(int argc, char **argv);
 int cmd_info(int argc, char **argv);
 int cmd_font(int argc, char **argv);
 int cmd_echo(int argc, char **argv);
+int cmd_date(int argc, char **argv);
 int cmd_tick(int argc, char **argv);
 int cmd_clear(int argc, char **argv);
 int cmd_reboot(int argc, char **argv);

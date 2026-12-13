@@ -287,6 +287,7 @@ $cases = @(
     @{ tag = "boot_frames"; input = $null;            expect = "physical frames:" },
     # D1a：管道对象的自检（写满、EOF、槽位回收）在启动时跑一遍
     @{ tag = "boot_pipes"; input = $null;             expect = "pipe buffers (4 x 512 bytes)" },
+    @{ tag = "boot_rtc"; input = $null;               expect = "real time clock" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
     # 命令表 23 条、每页 20 行：fstest 在第二页，按一次空格才看得到
     @{ tag = "help_more"; input = "help";             expect = "-- more --" },
@@ -402,6 +403,8 @@ $cases = @(
     @{ tag = "pipe_grep"; input = "run cat.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped" },
     @{ tag = "libc_wc"; input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
     # stdin：程序用 getchar() 逐字符读键盘（D2）
+    # E1：RTC 与 date 命令（真机上时间可能是 2000 年，断言只看格式）
+    @{ tag = "date";      input = "date";             expect = ":" },
     @{ tag = "libc_stdin"; input = "run ask.exe"; keys = @("b", "o", "b", "ret");
        expect = "hi, bob" },
     # fopen 失败要带上 strerror 的那句
@@ -487,7 +490,7 @@ $cases = @(
 )
 
 if ($Fast) {
-    $FastSkip = "boot,boot_font,boot_paging,boot_pit,boot_proc,boot_frames,boot_pipes"
+    $FastSkip = "boot,boot_font,boot_paging,boot_pit,boot_proc,boot_frames,boot_pipes,boot_rtc"
     $Skip = if ($Skip -ne "") { "$Skip,$FastSkip" } else { $FastSkip }
     $SkipFill = $true
 }

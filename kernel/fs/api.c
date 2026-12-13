@@ -8,6 +8,7 @@
  * 根目录到底是固定区域还是簇链由 dir.c 决定。
  */
 #include "fs_internal.h"
+#include "rtc.h"
 
 static uint8_t read_buffer[SECTOR_SIZE];
 static uint8_t write_buffer[SECTOR_SIZE];
@@ -279,6 +280,32 @@ static int fs_finish(int status)
 
 /* 生成一个 32 字节目录项。时间戳固定（没有 RTC），attr 决定是文件还是目录。
  * 簇号按完整 32 位写：FAT16 用不到高 16 位，FAT32 的簇号却可能超过 65535。 */
+/* FAT 的时间戳：日期 = ((年-1980)<<9)|(月<<5)|日，时间 = (时<<11)|(分<<5)|(秒/2)。
+ * 以前写死成 FAT_FIXED_DATE；现在读 RTC，读不到就退回固定值（别让写盘失败）。 */
+static uint16_t fat_date_now(void)
+{
+    rtc_time_t now;
+
+    if (rtc_read(&now) != 0 || now.year < 1980) {
+        return FAT_FIXED_DATE;
+    }
+    return (uint16_t)(((uint16_t)(now.year - 1980) << 9) |
+                      ((uint16_t)(now.month & 0x0F) << 5) |
+                      (uint16_t)(now.day & 0x1F));
+}
+
+static uint16_t fat_time_now(void)
+{
+    rtc_time_t now;
+
+    if (rtc_read(&now) != 0) {
+        return 0;
+    }
+    return (uint16_t)(((uint16_t)now.hour << 11) |
+                      ((uint16_t)now.minute << 5) |
+                      (uint16_t)(now.second / 2));
+}
+
 static void build_entry_bytes(uint8_t out[DIR_ENTRY_SIZE], const uint8_t short11[11],
                               uint8_t attr, uint32_t cluster, uint32_t size)
 {
@@ -286,16 +313,21 @@ static void build_entry_bytes(uint8_t out[DIR_ENTRY_SIZE], const uint8_t short11
     memcpy(out, short11, 11);
     out[11] = attr;
     out[13] = 0;
-    out[14] = 0; out[15] = 0;                                 /* 创建时间 */
-    out[16] = (uint8_t)(FAT_FIXED_DATE & 0xFF);               /* 创建日期 */
-    out[17] = (uint8_t)(FAT_FIXED_DATE >> 8);
-    out[18] = (uint8_t)(FAT_FIXED_DATE & 0xFF);               /* 访问日期 */
-    out[19] = (uint8_t)(FAT_FIXED_DATE >> 8);
+    uint16_t date = fat_date_now();
+    uint16_t time = fat_time_now();
+
+    out[14] = (uint8_t)(time & 0xFF);                         /* 创建时间 */
+    out[15] = (uint8_t)(time >> 8);
+    out[16] = (uint8_t)(date & 0xFF);                         /* 创建日期 */
+    out[17] = (uint8_t)(date >> 8);
+    out[18] = (uint8_t)(date & 0xFF);                         /* 访问日期 */
+    out[19] = (uint8_t)(date >> 8);
     out[20] = (uint8_t)((cluster >> 16) & 0xFF);              /* 簇号高 16 位 */
     out[21] = (uint8_t)((cluster >> 24) & 0xFF);
-    out[22] = 0; out[23] = 0;                                 /* 修改时间 */
-    out[24] = (uint8_t)(FAT_FIXED_DATE & 0xFF);               /* 修改日期 */
-    out[25] = (uint8_t)(FAT_FIXED_DATE >> 8);
+    out[22] = (uint8_t)(time & 0xFF);                         /* 修改时间 */
+    out[23] = (uint8_t)(time >> 8);
+    out[24] = (uint8_t)(date & 0xFF);                         /* 修改日期 */
+    out[25] = (uint8_t)(date >> 8);
     out[26] = (uint8_t)(cluster & 0xFF);                      /* 簇号低 16 位 */
     out[27] = (uint8_t)((cluster >> 8) & 0xFF);
     out[28] = (uint8_t)(size & 0xFF);

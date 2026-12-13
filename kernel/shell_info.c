@@ -8,6 +8,7 @@
 #include "frame.h"
 #include "io.h"
 #include "paging.h"
+#include "rtc.h"
 #include "proc.h"
 #include "selftest.h"
 #include "time.h"
@@ -55,6 +56,22 @@ int cmd_tick(int argc, char **argv)
             proc_idle();               /* 让后台进程跑，同时等节拍前进 */
         }
     }
+    return 0;
+}
+
+/* date：打印 RTC 时间（写盘用的就是它） */
+int cmd_date(int argc, char **argv)
+{
+    rtc_time_t now;
+
+    (void)argc;
+    (void)argv;
+    if (rtc_read(&now) != 0) {
+        kprintf("date: cannot read the real time clock\n");
+        return 1;
+    }
+    kprintf("%04u-%02u-%02u %02u:%02u:%02u\n",
+            now.year, now.month, now.day, now.hour, now.minute, now.second);
     return 0;
 }
 
