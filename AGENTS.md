@@ -1,0 +1,127 @@
+# AGENTS.md — 给 agent 的工作手册
+
+这个文件是**入口**。目标是让一次会话不必通读整个仓库：先读这里，再只读你要改的
+那个模块和它的头文件。文档里的"事实"都写在代码/构建脚本里，不要凭印象。
+
+## 1. 这是什么
+
+x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
+保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
+VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
+当前进度：阶段 0–6 完成（M1 + M1.5），路线图见 `docs/ROADMAP.md`。
+
+- **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
+- **功能与设计决定的说明**：`README.md`
+- **盘上的用户文档**：`fsroot/DOCS/{README,NOTES,HELLO}.TXT`（ASCII，会打进镜像）
+
+## 2. 命令（照抄，别猜）
+
+```powershell
+mingw32-make -j8                # 增量构建，全量约 2 秒；会自动跑 lint 与所有断言
+mingw32-make clean              # 删 build/。**永远不要加 -j**（clean 与 all 并行会互删）
+mingw32-make run                # 构建 + QEMU 启动（FAT32 盘）
+mingw32-make run16              # 同上，FAT16 旧盘
+mingw32-make font               # 重新生成 kernel/drivers/font_8x16.c（需要本机 TTF）
+
+# 回归（必须用 powershell.exe 5.1 跑一次，见 §6 的 BOM 坑）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke_test.ps1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\smoke_test.ps1 -Disk build\disk16.img
+powershell.exe ... -SkipFill    # 跳过满盘测试，快一半
+
+qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
+7z   在 C:\Program Files\7-Zip\7z.exe
+```
+
+一次完整验证 = 构建绿 + 两套盘各跑一遍回归（每套约 1 分钟，含满盘约 2 分钟）。
+`smoke_test.ps1` 自己解析镜像的分区表与 BPB 判断变体，同一份用例跑两套盘。
+
+## 3. 完成的定义（每个改动都要过）
+
+1. `mingw32-make -j8` 零警告（`-Wall -Wextra`），所有构建期断言通过；
+2. 两套盘回归全过，**不删旧用例**；改行为才改期望值，并在提交信息里说明；
+3. 文档三处一起更新：`README.md`、`docs/ROADMAP.md`（补"实现结果"）、
+   `fsroot/DOCS/*.TXT`（如果盘上行为变了）；
+4. 新坑写进代码注释与 ROADMAP——这个仓库的价值一半在"踩过什么坑"。
+
+## 4. 内存与地址（改之前先看这张表）
+
+```
+0x00400/0x04000  BIOS 数据区 / boot_info     0x05000 E820 表
+0x07C00 stage1   0x07E00 stage2              0x09000 内核镜像（.text 起点）
+0x1E000 用户页表   0x1F000 内核页表          0x20000 页目录（CR3）
+0x84000 内核栈 guard（不映射）               0x85000-0x90000 内核栈 44 KiB
+0xB8000 VGA 文本缓冲                         0xA0000 字形 plane 2 窗口
+0x400000 程序镜像（≤512 KiB）                0x480000 以上不映射
+0x7EF000 用户栈 guard（不映射）              0x7F0000-0x800000 用户栈
+```
+
+- 分页是**恒等映射**，页表搭一次不改；没有物理页分配器、没有堆、没有按需分页。
+- 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
+  shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
+- 用户程序 ABI：平铺二进制、链接在 `0x400000`、`program_entry` 必须是**第一个函数**、
+  **不能 return**、结束只能 `sys_exit()`。约束细节在 `kernel/include/program.h`。
+- 系统调用：`int 0x80`，`eax`= 号（1 exit / 2 write），返回值放 `eax`；
+  负数错误码见 `kernel/include/syscall.h`。用户指针一律过
+  `paging_user_range_ok()`（逐页查 PTE），不要写"范围检查"。
+
+## 5. 代码约定
+
+- **注释用中文，字符串字面量只能是 ASCII**：`tools/check_ascii.py` 每次构建都扫
+  `kernel/` 与 `programs/` 的字符串（注释会被剥掉）。VGA 文本模式没有中文字形。
+- freestanding：没有 libc；`memset/memcpy/strlen` 在 `kernel/lib/string.c`。
+- 不要引入浮点/SSE（`-mno-sse -mno-mmx`）、不要用 `-fpic`、不要变构建标志
+  （PE 镜像基址的 `--image-base` 花招是布局的一部分，见 `Makefile` 顶部）。
+- 文件按职责切，单文件 120–400 行；公开接口进 `kernel/include/*.h`，内部契约进
+  `kernel/fs/fs_internal.h` 这类内部头。
+- 命名：`模块_动作()`，状态查询 `模块_状态()`；错误返回 `int`（0 = 成功，负数 = FS/系统错误）。
+- 结构体要贴硬件时用 `PACKED`，并在注释里写明"必须与 asm/硬件布局一致"。
+
+## 6. 坑（每一条都是实际踩过的，代价以分钟计）
+
+1. **`tools/smoke_test.ps1` 必须带 UTF-8 BOM**。用编辑器/脚本重写它会丢 BOM，
+   然后 Windows PowerShell 5.1 把中文注释读成乱码并报 "Missing closing '}'"。
+   编辑后检查前三字节是 `EF BB BF`（`[IO.File]::ReadAllBytes`）。
+2. **`make clean` 不能和 `all` 并行**（`-j`），否则产物被自己的 clean 删掉。
+3. **Makefile recipe 里的 `echo` 不能出现 `>` `<` `|`**：cmd.exe 会当成重定向/管道。
+4. **VGA 字符发生器按 32 字节一个字符寻址**（plane 2 是 8 KiB），8×16 字形只占每槽
+   前 16 字节；按 16 字节步长拷贝会让文本全花。
+5. **页地址不能和字节地址比大小**（`>= address+length-1` 会多查一页）——区间检查
+   的经典错误，改 `paging_user_range_ok()` 时别忘了两端都按页对齐。
+6. **FAT 目录里第一个 `0x00` 是结束标记**：新条目不能绕到它后面去写，否则条目
+   "隐身"（盘上有、`ls` 看不见）。
+7. **`system.iso` 不是逐字节可复现的**（oscdimg 写时间戳）；`kernel.bin`/`boot.bin`/
+   两套盘是可复现的，验证"构建没变产物"时只比这几个。
+8. **QEMU 必须 `-boot order=d`**：数据盘上也有 `0x55AA`，不指定顺序 BIOS 可能先引导硬盘。
+9. **`screendump` 写的是 PPM**（即使文件名是 .png），用 Pillow 转一下才能看。
+10. **改 `kernel/include/paging.h` 的 `KERNEL_STACK_GUARD`** 会让 `check_layout.py`
+    重新断言镜像末端；镜像长大到压住 guard 页时会构建失败——这是有意的，别放宽。
+
+## 7. 改哪里（recipe）
+
+| 想做的事 | 动哪里 |
+|----------|--------|
+| 加一条 shell 命令 | `kernel/shell.c`：写 `cmd_x()` + 在 `commands[]` 加一行（含 `detail`，`help <cmd>` 用它）+ 前置声明；`help` 表已接近一屏（20 行），别再加太多 |
+| 加系统调用 | `kernel/include/syscall.h` 加号，`kernel/syscall.c` 的 `syscall_dispatch()` 加 case，用户侧加 `static inline` 包装 |
+| 改映射/加一段内存 | `kernel/mm/paging.c` 的 `build_tables()`；同时在 `kernel/mm/paging_test.c` 的探针表里加断言，并更新本文件的 §4 |
+| 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |
+| 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |
+| 改盘内容 | `fsroot/`（文档）或 `programs/`（示例程序）；`mkdisk.py` 在构建时重新生成两套盘 |
+| 改构建断言 | `tools/check_layout.py`（子命令：kernel / program / boot / disk） |
+
+## 8. 省 token 的读法
+
+- 先读本文件；要改哪个模块就读那个 `.c` 和它的 `.h`，**不要**为了"了解全局"把
+  `kernel/` 全读一遍（`shell.c` 与 `docs/ROADMAP.md` 都很大）。
+- `README.md` 很长：按标题跳（`^## ` 有目录意义），需要细节再看小节。
+- 找东西用 `grep` 工具（不是 `find`/`rg` 命令行），定位到行再用 `read` 的
+  `offset/limit` 读窗口，不要整文件打印。
+- 验证靠 `smoke_test.ps1`，不要手工开 QEMU 猜；要截图就照 §6.9 的流程写十几行脚本。
+- 改完一处就构建（2 秒）；回归放到一批改动之后跑，别每改一行跑一次 2 分钟的矩阵。
+
+## 9. 提交约定
+
+- 提交信息：一行 `feat|fix|refactor|docs|build(范围): 中文摘要`，正文按"做了什么 /
+  为什么 / 踩了什么坑 / 怎么验证"分段，中文、每行约 76 列。
+- 每个提交都要能构建、能跑、回归全绿；跨阶段的改动如果没有清晰边界，宁可合成
+  一个提交并在正文里分节（比伪造三个"各自可构建"的提交诚实）。
+- 不要 `git add -A` 之外的清理动作；`build/` 是产物目录，已在 `.gitignore` 里。
