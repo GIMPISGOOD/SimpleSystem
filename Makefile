@@ -1,11 +1,12 @@
 # =============================================================================
-# Makefile — 引导器 + 内核 + 示例程序 + FAT16 镜像 + 可引导 ISO
+# Makefile — 引导器 + 内核 + 示例程序 + 两套 FAT 数据盘 + 可引导 ISO
 # =============================================================================
 # 用法（Windows；make 由 MinGW 提供，可执行文件叫 mingw32-make）:
 #   mingw32-make            # 增量构建
 #   mingw32-make -j8        # 并行构建
 #   mingw32-make clean      # 删掉 build/
-#   mingw32-make run        # 构建并启动 QEMU
+#   mingw32-make run        # 构建并用 FAT32 盘启动 QEMU
+#   mingw32-make run16      # 构建并用 FAT16 旧盘启动 QEMU
 #
 # build.ps1 只是这个文件的薄包装：-Clean → clean，-Run → 构建后启动 QEMU。
 #
@@ -32,6 +33,7 @@ KERNEL_ELF := $(BUILD)/kernel.elf
 KERNEL_BIN := $(BUILD)/kernel.bin
 BOOT_BIN   := $(BUILD)/boot.bin
 DISK_IMG   := $(BUILD)/disk.img
+DISK16_IMG := $(BUILD)/disk16.img
 ISO        := $(BUILD)/system.iso
 
 # 必须与 boot/boot.asm 的 KERNEL_BASE 一致。写错了不会静默通过：
@@ -72,13 +74,14 @@ LINK_OBJ := $(ENTRY_OBJ) $(ARCH_OBJ) $(KERNEL_OBJ)
 
 .DELETE_ON_ERROR:
 
-.PHONY: all lint clean run help FORCE
+.PHONY: all lint clean run run16 help FORCE
 
-all: lint $(ISO) $(DISK_IMG)
+all: lint $(ISO) $(DISK_IMG) $(DISK16_IMG)
 	@echo.
 	@echo 构建完成:
 	@echo   镜像   : $(ISO)
-	@echo   数据盘 : $(DISK_IMG)
+	@echo   数据盘 : $(DISK_IMG)  (FAT32 + MBR, 64 MiB)
+	@echo   旧盘   : $(DISK16_IMG)  (FAT16 superfloppy, 16 MiB)
 
 # VGA 文本模式只有 ASCII 字形，内核与用户程序的字符串都必须是 ASCII。
 # 这个目标每次构建都跑（0.1 秒），因为它不是产物，是一道门槛。
@@ -142,14 +145,25 @@ $(BOOT_BIN): boot/boot.asm $(KERNEL_BIN) | $(BUILD)
 	@cd $(BUILD) && $(NASM) -f bin ../boot/boot.asm -o boot.bin
 	@$(PYTHON) tools/check_layout.py boot $@ $(KERNEL_BIN) $(KERNEL_BASE)
 
-# ---- FAT16 数据盘 ----
+# ---- 数据盘 ----
+# 两套盘，内容相同、几何不同：
+#   disk.img     FAT32 + MBR，64 MiB，512 字节簇 —— 默认盘，run 用的就是它
+#   disk16.img   FAT16 superfloppy，16 MiB，2048 字节簇 —— 旧格式的回归样本，
+#                它证明"卷从 LBA 0 开始 + 固定根目录区"那条路径没有因为
+#                FAT32 的加入而退化
 # 数据盘不做增量：fsroot/ 里有带空格的文件名，make 的 $(wildcard) 会被空格切碎，
-# 用 FORCE 每次重生成反而更简单也更可靠——它只要 0.08 秒。
+# 用 FORCE 每次重生成反而更简单也更可靠——两套盘加起来 0.2 秒。
 FORCE:
 
-$(DISK_IMG): FORCE tools/mkdisk.py $(PROG_BIN) | $(BUILD)
-	@echo   DISK    disk.img
-	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --out $@
+$(DISK_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_BIN) | $(BUILD)
+	@echo   DISK    disk.img (FAT32 + MBR)
+	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --fat 32 --out $@
+	@$(PYTHON) tools/check_layout.py disk $@
+
+$(DISK16_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_BIN) | $(BUILD)
+	@echo   DISK    disk16.img (FAT16 superfloppy)
+	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --fat 16 --out $@
+	@$(PYTHON) tools/check_layout.py disk $@
 
 # ---- 可引导 ISO ----
 $(ISO): tools/mkiso.py $(BOOT_BIN) | $(BUILD)
@@ -161,6 +175,10 @@ run: all
 	@$(QEMU) -cdrom $(ISO) -drive "file=$(DISK_IMG),format=raw,if=ide,index=0" \
 	         -boot order=d -m 128
 
+run16: all
+	@$(QEMU) -cdrom $(ISO) -drive "file=$(DISK16_IMG),format=raw,if=ide,index=0" \
+	         -boot order=d -m 128
+
 clean:
 	@powershell -NoProfile -Command "if (Test-Path $(BUILD)) { Remove-Item $(BUILD) -Recurse -Force }"
 
@@ -169,6 +187,7 @@ help:
 	@echo   all   增量构建（默认）
 	@echo   lint  只做 ASCII 检查
 	@echo   clean 删掉 $(BUILD)/
-	@echo   run   构建并启动 QEMU
+	@echo   run   构建并用 FAT32 盘启动 QEMU
+	@echo   run16 构建并用 FAT16 旧盘启动 QEMU
 
 -include $(KERNEL_OBJ:.o=.d) $(PROG_OBJ:.o=.d)

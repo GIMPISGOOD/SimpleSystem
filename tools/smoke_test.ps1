@@ -1,12 +1,19 @@
-# =============================================================================
+﻿# =============================================================================
 # smoke_test.ps1 — 端到端回归测试
 # =============================================================================
 # 无头启动 QEMU，通过 monitor 的 sendkey 真实敲入命令，然后直接读 VGA 显存
 # (0xB8000) 校验屏幕内容。不依赖截图，也不依赖任何 GUI。
 #
+# 盘有两种格式（FAT32 + MBR / FAT16 superfloppy），脚本先自己解析镜像的
+# 分区表与 BPB 判断是哪一种，再据此决定"应当看到 FAT32 还是 FAT16"——
+# 期望值来自盘本身，而不是手写死的常量，这样两套盘可以跑同一份用例：
+#
+#   powershell tools/smoke_test.ps1                        # 默认 build/disk.img
+#   powershell tools/smoke_test.ps1 -Disk build/disk16.img # 旧盘
+#
 # 用法:
-#   powershell tools/smoke_test.ps1
-#   powershell tools/smoke_test.ps1 -Qemu "C:\Program Files\qemu\qemu-system-i386.exe"
+#   powershell tools/smoke_test.ps1 [-Qemu <path>] [-Disk <img>] [-Iso <iso>]
+#                                   [-SkipFill] [-BootWaitSec <n>]
 #
 # 退出码: 0 = 全部通过, 1 = 有失败项
 # =============================================================================
@@ -16,7 +23,10 @@ param(
     [string]$Iso,
     [string]$Disk,
     [int]$Port = 5720,
-    [int]$BootWaitSec = 5
+    [int]$BootWaitSec = 5,
+    # fstest fill 要把 64 MiB 的盘写满再删干净，QEMU 里约十几秒；
+    # 调界面时可以用 -SkipFill 跳过它。
+    [switch]$SkipFill
 )
 
 $ErrorActionPreference = "Stop"
@@ -45,6 +55,87 @@ New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
 # 写测试会改动数据盘，所以每次都在副本上跑，保证 build/disk.img 不被污染、测试可重复
 $workDisk = Join-Path $tempDir "disk-working.img"
 Copy-Item $Disk $workDisk -Force
+
+# ---------------------------------------------------------------- 盘格式探测
+
+function Read-ImageBytes([string]$path, [long]$offset, [int]$count) {
+    $stream = [System.IO.File]::OpenRead($path)
+    try {
+        $null = $stream.Seek($offset, [System.IO.SeekOrigin]::Begin)
+        $buffer = New-Object byte[] $count
+        $read = $stream.Read($buffer, 0, $count)
+        if ($read -ne $count) { throw "读 $path 的偏移 $offset 时提前结束" }
+        return $buffer
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+# 解析分区表与 BPB，返回变体、卷起点与簇数。
+# 这一步同时是"镜像结构自洽"的第一道断言：解析失败说明 mkdisk.py 写坏了。
+function Get-DiskVariant([string]$path) {
+    $sector0 = Read-ImageBytes $path 0 512
+    $volumeStart = 0
+    $partitionType = $null
+
+    if ($sector0[510] -eq 0x55 -and $sector0[511] -eq 0xAA) {
+        foreach ($index in 0..3) {
+            $base = 446 + $index * 16
+            $type = $sector0[$base + 4]
+            $start = [BitConverter]::ToUInt32($sector0, $base + 8)
+            $length = [BitConverter]::ToUInt32($sector0, $base + 12)
+            if (@(0x01, 0x04, 0x06, 0x0B, 0x0C, 0x0E) -contains $type -and $start -gt 0 -and $length -gt 0) {
+                $volumeStart = $start
+                $partitionType = $type
+                break
+            }
+        }
+    }
+
+    if ($volumeStart -gt 0) {
+        $bpb = Read-ImageBytes $path ([long]$volumeStart * 512) 512
+    } else {
+        $bpb = $sector0
+    }
+
+    $bytesPerSector = [BitConverter]::ToUInt16($bpb, 11)
+    $sectorsPerCluster = [int]$bpb[13]
+    $reserved = [BitConverter]::ToUInt16($bpb, 14)
+    $numFats = [int]$bpb[16]
+    $rootEntries = [BitConverter]::ToUInt16($bpb, 17)
+    $total16 = [BitConverter]::ToUInt16($bpb, 19)
+    $fat16 = [BitConverter]::ToUInt16($bpb, 22)
+    $total32 = [BitConverter]::ToUInt32($bpb, 32)
+    $fat32 = [BitConverter]::ToUInt32($bpb, 36)
+
+    if ($bytesPerSector -ne 512) { throw "BPB 的扇区大小是 $bytesPerSector，不是 512" }
+    if ($sectorsPerCluster -eq 0) { throw "BPB 的簇大小是 0" }
+
+    $total = if ($total16 -ne 0) { $total16 } else { $total32 }
+    $fatSize = if ($fat16 -ne 0) { $fat16 } else { $fat32 }
+    if ($total -eq 0 -or $fatSize -eq 0) { throw "BPB 缺少总扇区数或 FAT 大小" }
+
+    $rootSectors = [int][math]::Ceiling($rootEntries * 32 / 512)
+    $dataStart = $reserved + $numFats * $fatSize + $rootSectors
+    $clusters = [int][math]::Floor(($total - $dataStart) / $sectorsPerCluster)
+
+    if ($clusters -ge 65525) { $variant = "FAT32" }
+    elseif ($clusters -ge 4085) { $variant = "FAT16" }
+    else { throw "簇数 $clusters 属于 FAT12 范围，本内核不支持" }
+
+    return [pscustomobject]@{
+        Variant   = $variant
+        VolumeStart = $volumeStart
+        Clusters  = $clusters
+        ClusterBytes = $sectorsPerCluster * 512
+        Mbr       = ($partitionType -ne $null)
+    }
+}
+
+$diskInfo = Get-DiskVariant $Disk
+Write-Host ("测试盘: {0}  {1}, {2} 个簇 × {3} 字节, 卷起点 LBA {4}" -f `
+    (Split-Path -Leaf $Disk), $diskInfo.Variant, $diskInfo.Clusters, `
+    $diskInfo.ClusterBytes, $diskInfo.VolumeStart) -ForegroundColor Cyan
 
 # ---------------------------------------------------------------- 显存解码
 
@@ -150,15 +241,20 @@ function Wait-ForText([string]$needle, [string]$tag, [int]$timeoutMs = 5000) {
 
 # ---------------------------------------------------------------- 测试用例
 
+$variant = $diskInfo.Variant
+
 $cases = @(
-    @{ tag = "boot";      input = $null;              expect = "FAT16 filesystem" },
+    # 自检行按实际挂载结果打印：FAT32 盘必须报 FAT32，旧盘必须报 FAT16
+    @{ tag = "boot";      input = $null;              expect = "$variant filesystem" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
+    @{ tag = "help_fstest"; input = "help";           expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
     # README 比一屏长，和下面的长名文件一样只校验结尾，开头会滚出可视区
     @{ tag = "cat";       input = "cat docs/readme.txt"; expect = "design notes" },
     @{ tag = "cat_nested";input = "cat docs/notes.txt"; expect = "Deliberate non-goals" },
     @{ tag = "info";      input = "info";             expect = "label 'SYSTEM'" },
+    @{ tag = "info_variant"; input = "info";          expect = "$variant, label" },
     @{ tag = "lfn";       input = "ls docs";          expect = "a long file name.txt" },
     # 这个文件比屏幕长，只能校验结尾附近的文字，开头会被滚出可视区
     @{ tag = "cat_lfn";   input = 'cat "docs/a long file name.txt"'; expect = "bye for now" },
@@ -192,8 +288,18 @@ $cases = @(
     @{ tag = "run_status"; input = "run crash.bin";    expect = "program exited with status -14" },
     @{ tag = "alive";      input = "ls";               expect = "DOCS" },
     @{ tag = "mem";        input = "mem";              expect = "E820 memory map" },
-    @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" }
+    @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" },
+    # ---- 文件系统自检：跨 256 个簇的大文件、255 字符名字、满盘 ----
+    @{ tag = "fstest_big";   input = "fstest big";     expect = "read back byte for byte" },
+    @{ tag = "fstest_names"; input = "fstest names";   expect = "255 chars created" },
+    @{ tag = "fstest_256";   input = "fstest names";   expect = "256 chars rejected" },
+    @{ tag = "fstest_usage"; input = "fstest bogus";   expect = "usage: fstest" }
 )
+
+if (-not $SkipFill) {
+    $cases += @{ tag = "fstest_fill"; input = "fstest fill"; expect = "free clusters back to" }
+    $cases += @{ tag = "after_fill";  input = "ls";          expect = "DOCS" }
+}
 
 $failures = 0
 Clear-Buffer
@@ -204,11 +310,13 @@ foreach ($case in $cases) {
     if ($case.input) {
         Send-Line $case.input
     }
-    $screen = Wait-ForText $case.expect $case.tag
+    # fstest fill 要写满 64 MiB 再删干净，给它更长的超时
+    $timeout = if ($case.tag -eq "fstest_fill") { 120000 } else { 5000 }
+    $screen = Wait-ForText $case.expect $case.tag $timeout
     if ($screen -like "*$($case.expect)*") {
-        Write-Host ("[{0,2}/{1}] PASS  {2,-12} 包含 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Green
+        Write-Host ("[{0,2}/{1}] PASS  {2,-14} 包含 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Green
     } else {
-        Write-Host ("[{0,2}/{1}] FAIL  {2,-12} 缺少 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Red
+        Write-Host ("[{0,2}/{1}] FAIL  {2,-14} 缺少 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Red
         $failures++
     }
 }
@@ -225,5 +333,5 @@ if ($failures -gt 0) {
     Write-Host "`n$failures 项失败，显存快照保存在 build\smoke\" -ForegroundColor Red
     exit 1
 }
-Write-Host "`n全部 $($cases.Count) 项通过" -ForegroundColor Green
+Write-Host "`n全部 $($cases.Count) 项通过 ($($diskInfo.Variant) 盘)" -ForegroundColor Green
 exit 0

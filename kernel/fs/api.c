@@ -1,8 +1,11 @@
 /* api.c — 对外接口与路径解析
  *
- * fat16.h 里的六个函数都在这里（mount/table/dir 只提供零件）。
+ * fat16.h 里的对外函数都在这里（mount/table/dir/name 只提供零件）。
  * 路径规则：'/' 分隔，忽略大小写，一律从根目录算起——本系统没有当前目录
  * 的概念，`cd` 属于 shell 层（见 docs/ROADMAP.md 阶段 5）。
+ *
+ * 路径层完全不区分 FAT16 与 FAT32：它只用"目录句柄"（0 = 根目录）说话，
+ * 根目录到底是固定区域还是簇链由 dir.c 决定。
  */
 #include "fs_internal.h"
 
@@ -78,7 +81,9 @@ static int path_split(const char *path, char *dir_part, char *leaf)
     }
 
     if (last == NULL) {
-        if (dir_part[0] == '\0') {
+        /* 叶子就是整条路径：这里必须先查长度，否则 256 个字符以上的名字
+         * 会在 fs_copy_text 里写穿 leaf[]（FS_NAME_MAX 只有 256）。 */
+        if (strlen(dir_part) >= FS_NAME_MAX) {
             return FS_ERR_BAD_NAME;
         }
         fs_copy_text(leaf, dir_part);
@@ -87,6 +92,9 @@ static int path_split(const char *path, char *dir_part, char *leaf)
     }
 
     *last = '\0';
+    if (strlen(last + 1) >= FS_NAME_MAX) {
+        return FS_ERR_BAD_NAME;
+    }
     fs_copy_text(leaf, last + 1);
     if (leaf[0] == '\0') {
         return FS_ERR_BAD_NAME;
@@ -220,9 +228,18 @@ int fs_read(const char *path, void *buffer, uint32_t max_bytes)
 
 /* ------------------------------------------------------------ 写入接口 */
 
+/* 会改 FAT 的四个接口都从这里出去：先把缓存的 FAT 页与 FSInfo 落盘，
+ * 再把原错误码（如果有）交回去。少写这一句，磁盘上的 FAT 就会落后于
+ * 目录项——那是一场"重启之后文件变得莫名其妙"的灾难。 */
+static int fs_finish(int status)
+{
+    int flushed = fat_sync();
+
+    return (status != FS_OK) ? status : flushed;
+}
+
 /* 生成一个 32 字节目录项。时间戳固定（没有 RTC），attr 决定是文件还是目录。
- * 簇号的高 16 位也要写：FAT16 永远用不到，但 FAT32 需要，先按完整 32 位写。
- * （这是 stage 3 的前置准备，对 FAT16 是等价的。） */
+ * 簇号按完整 32 位写：FAT16 用不到高 16 位，FAT32 的簇号却可能超过 65535。 */
 static void build_entry_bytes(uint8_t out[DIR_ENTRY_SIZE], const uint8_t short11[11],
                               uint8_t attr, uint32_t cluster, uint32_t size)
 {
@@ -280,16 +297,13 @@ static int create_entry(uint32_t dir_cluster, const char *leaf, uint8_t attr,
 
     build_entry_bytes(entries + (uint32_t)chunks * DIR_ENTRY_SIZE, short11, attr, cluster, size);
 
+    /* 21 条目录项（255 字符的名字）比 512 字节簇里的 16 个槽还多，
+     * 预约时会连着扩簇，具体位置由 dir_reserve_run 决定。 */
     uint32_t needed = (uint32_t)chunks + 1u;
     uint32_t start_index;
-    status = dir_find_free_run(dir_cluster, needed, &start_index);
+    status = dir_reserve_run(dir_cluster, needed, &start_index);
     if (status != FS_OK) {
-        uint32_t new_index;
-        status = dir_extend(dir_cluster, &new_index);
-        if (status != FS_OK) {
-            return FS_ERR_NO_SPACE;
-        }
-        start_index = new_index;
+        return status;
     }
 
     for (uint32_t i = 0; i < needed; i++) {
@@ -301,7 +315,7 @@ static int create_entry(uint32_t dir_cluster, const char *leaf, uint8_t attr,
     return FS_OK;
 }
 
-int fs_delete(const char *path)
+static int delete_entry_by_path(const char *path)
 {
     char dir_part[FS_PATH_MAX];
     char leaf[FS_NAME_MAX];
@@ -333,7 +347,7 @@ int fs_delete(const char *path)
     return dir_delete_entry(dir_cluster, &entry);
 }
 
-int fs_write(const char *path, const void *data, uint32_t size)
+static int write_file(const char *path, const void *data, uint32_t size)
 {
     char dir_part[FS_PATH_MAX];
     char leaf[FS_NAME_MAX];
@@ -390,7 +404,7 @@ int fs_write(const char *path, const void *data, uint32_t size)
         }
         if (first == 0) {
             first = (uint32_t)fresh;
-        } else if (fat_set(previous, (uint16_t)fresh) != FS_OK) {
+        } else if (fat_set(previous, (uint32_t)fresh) != FS_OK) {
             fat_free_chain(first);
             return FS_ERR_IO;
         }
@@ -448,7 +462,7 @@ static void build_special_name(uint8_t out[11], const char *name)
     }
 }
 
-int fs_mkdir(const char *path)
+static int make_directory(const char *path)
 {
     char dir_part[FS_PATH_MAX];
     char leaf[FS_NAME_MAX];
@@ -512,7 +526,7 @@ int fs_mkdir(const char *path)
     return FS_OK;
 }
 
-int fs_rmdir(const char *path)
+static int remove_directory(const char *path)
 {
     char dir_part[FS_PATH_MAX];
     char leaf[FS_NAME_MAX];
@@ -549,4 +563,41 @@ int fs_rmdir(const char *path)
         return FS_ERR_NOT_EMPTY;
     }
     return dir_delete_entry(parent, &entry);
+}
+
+/* ------------------------------------------------------------ 对外接口 */
+
+/* 四个会改盘的操作都套一层 fs_finish：内部实现按"先数据、后目录项"的顺序走，
+ * 每一步都可能提前返回，把落盘统一放在外面，就不会漏掉任何一条出口。 */
+
+int fs_delete(const char *path)
+{
+    return fs_finish(delete_entry_by_path(path));
+}
+
+int fs_write(const char *path, const void *data, uint32_t size)
+{
+    return fs_finish(write_file(path, data, size));
+}
+
+int fs_mkdir(const char *path)
+{
+    return fs_finish(make_directory(path));
+}
+
+int fs_rmdir(const char *path)
+{
+    return fs_finish(remove_directory(path));
+}
+
+/* ------------------------------------------------------------ 统计 */
+
+/* 空闲簇数。FAT32 走 FSInfo 的缓存值（挂载时校验过，每次分配/释放都更新），
+ * FAT16 没有 FSInfo，现扫一遍 FAT——16 MiB 的盘只有 16 KiB 表，代价可忽略。 */
+int fs_free_clusters(uint32_t *out)
+{
+    if (!fs_volume_mounted()) {
+        return FS_ERR_NOT_MOUNTED;
+    }
+    return fat_free_count(out);
 }

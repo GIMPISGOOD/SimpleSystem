@@ -74,9 +74,14 @@ void kernel_main(void)
     }
 
     int fs_status = fs_init();
-    report("FAT16 filesystem", fs_status);
+    const char *fs_label = "filesystem";
+    if (fs_status == 0) {
+        /* 变体是挂载之后才知道的，所以自检行按实际结果打印 FAT16 / FAT32 */
+        fs_label = fs_get_info()->is_fat32 ? "FAT32 filesystem" : "FAT16 filesystem";
+    }
+    report(fs_label, fs_status);
     if (fs_status != 0 && ata_status == 0) {
-        kprintf("       hint: the disk answered IDENTIFY but has no FAT16 volume.\n");
+        kprintf("       hint: the disk answered IDENTIFY but has no FAT16/FAT32 volume.\n");
         kprintf("             Is it build/disk.img, not a blank virtual disk?\n");
     }
 

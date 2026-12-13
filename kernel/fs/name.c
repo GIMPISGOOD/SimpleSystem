@@ -5,7 +5,9 @@
  *   - LFN 编码：把名字切成 13 字符一段，倒序写进属性 0x0F 的伪条目；
  *   - LFN 解码：从原始 32 字节条目还原名字，校验和不匹配就退回短名。
  *
- * 未来把名字上限从 63 提到 255（阶段 3）只需要动这里和 FS_NAME_MAX。
+ * 名字上限是 255 个字符（FAT 规范里 LFN 的硬上限），也就是最多 20 个 LFN
+ * 条目；上限只出现在 FS_NAME_MAX 与 LFN_MAX_ENTRIES 两个地方，其余代码按
+ * 长度算，不写死数字。
  */
 #include "fs_internal.h"
 
@@ -28,7 +30,7 @@ uint8_t name_checksum(const uint8_t name11[11])
 }
 
 /* 把 8.3 的 11 字节原始名转成 "NAME.EXT" */
-void name_short_to_text(const fat16_dirent_t *entry, char out[13])
+void name_short_to_text(const fat_dirent_t *entry, char out[13])
 {
     int length = 0;
 
@@ -258,7 +260,7 @@ void name_collect_lfn(dir_iter_t *iter, const uint8_t *raw, uint32_t index)
 /* 把一条普通目录项转成 dir_entry_t，并合并紧邻的 LFN 名字 */
 void name_build_entry(dir_iter_t *iter, const uint8_t *raw, uint32_t index, dir_entry_t *out)
 {
-    const fat16_dirent_t *entry = (const fat16_dirent_t *)raw;
+    const fat_dirent_t *entry = (const fat_dirent_t *)raw;
 
     memset(out, 0, sizeof(*out));
     memcpy(out->short11, raw, 11);

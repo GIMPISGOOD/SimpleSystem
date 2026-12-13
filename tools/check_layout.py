@@ -10,6 +10,10 @@ PowerShell 构建，走的都是**同一份**检查，不会出现"某个入口�
   3. 内核镜像末端必须留在 0x90000 的引导栈顶之下，否则栈会长进内核数据
 程序还有一条：.text 与入口都必须是 0x400000（program_entry 是第一个函数）。
 
+数据盘还有一条（阶段 3 加的）：解析镜像自己的分区表与 BPB，断言
+volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相矛盾。
+分区偏移算错是"全部 LBA 一起错"的故障，在构建期抓住比在 QEMU 里猜便宜得多。
+
 输出刻意只用 ASCII：这些文字要经过 make -> cmd -> 管道，中间任何一层的代码页
 不匹配都会变成乱码。中文写在注释和文档里就够了。
 
@@ -17,16 +21,30 @@ PowerShell 构建，走的都是**同一份**检查，不会出现"某个入口�
     kernel  <boot.asm> <kernel.elf> <kernel.bin>
     program <program.elf> <expected-base> [<program.bin>]
     boot    <boot.bin> <kernel.bin> <kernel-base>
+    disk    <disk.img>
 
 退出码: 0 = 全部通过，1 = 断言失败
 """
 
 import os
 import re
+import struct
 import subprocess
 import sys
 
 KERNEL_STACK_TOP = 0x90000
+
+SECTOR_SIZE = 512
+FAT16_MIN_CLUSTERS = 4085
+FAT16_MAX_CLUSTERS = 65524
+FAT32_MIN_CLUSTERS = 65525
+FSINFO_LEAD = 0x41615252
+FSINFO_STRUCT = 0x61417272
+FSINFO_TRAIL = 0xAA550000
+FSINFO_SECTOR_OFFSET = 0x1E8
+
+# 分区类型码 -> 该类型声明的 FAT 位宽
+FAT_PARTITION_TYPES = {0x01: 16, 0x04: 16, 0x06: 16, 0x0B: 32, 0x0C: 32, 0x0E: 16}
 
 
 class LayoutError(Exception):
@@ -130,10 +148,184 @@ def cmd_boot(boot_bin, kernel_bin, base):
     print("      boot.bin %d bytes (loader + kernel.bin)" % actual)
 
 
+# --------------------------------------------------------------------- disk
+
+def read_sector(handle, lba):
+    handle.seek(lba * SECTOR_SIZE)
+    data = handle.read(SECTOR_SIZE)
+    if len(data) != SECTOR_SIZE:
+        raise LayoutError("short read at LBA %d (image truncated?)" % lba)
+    return data
+
+
+def find_partition(sector0):
+    """返回 (起始 LBA, 扇区数, 类型码)；没有分区表返回 None"""
+    if sector0[510:512] != b"\x55\xAA":
+        return None
+    for index in range(4):
+        entry = sector0[446 + index * 16: 446 + (index + 1) * 16]
+        part_type = entry[4]
+        start, count = struct.unpack_from("<II", entry, 8)
+        if part_type in FAT_PARTITION_TYPES and start and count:
+            return start, count, part_type
+    return None
+
+
+def cmd_disk(image):
+    try:
+        size = os.path.getsize(image)
+    except OSError as error:
+        raise LayoutError("cannot read %s: %s" % (image, error))
+    if size % SECTOR_SIZE != 0:
+        raise LayoutError("%s is not a whole number of sectors (%d bytes)"
+                          % (image, size))
+    disk_sectors = size // SECTOR_SIZE
+
+    with open(image, "rb") as handle:
+        sector0 = read_sector(handle, 0)
+
+        partition = find_partition(sector0)
+        if partition is None:
+            volume_start, part_sectors, part_type = 0, disk_sectors, None
+        else:
+            volume_start, part_sectors, part_type = partition
+            if volume_start % 8 != 0:
+                raise LayoutError("partition start LBA %d is not 8-sector aligned"
+                                  % volume_start)
+            if volume_start + part_sectors > disk_sectors:
+                raise LayoutError("partition ends at LBA %d, past the %d-sector image"
+                                  % (volume_start + part_sectors, disk_sectors))
+
+        bpb = read_sector(handle, volume_start)
+        if bpb[510:512] != b"\x55\xAA":
+            raise LayoutError("no 0x55AA signature in the volume boot sector")
+
+        (bytes_per_sector, spc, reserved, num_fats, root_entries,
+         total16, media, fat_size16, spt, heads,
+         hidden, total32) = struct.unpack_from("<HBHBHHBHHHII", bpb, 0x0B)
+
+        if bytes_per_sector != SECTOR_SIZE:
+            raise LayoutError("BPB bytes_per_sector is %d, expected %d"
+                              % (bytes_per_sector, SECTOR_SIZE))
+        if spc == 0 or spc & (spc - 1):
+            raise LayoutError("BPB sectors_per_cluster %d is not a power of two" % spc)
+        if reserved == 0 or num_fats < 1 or num_fats > 4:
+            raise LayoutError("BPB reserved/fat count is invalid (%d/%d)"
+                              % (reserved, num_fats))
+
+        total = total16 or total32
+        fat_size = fat_size16 or struct.unpack_from("<I", bpb, 0x24)[0]
+        if total == 0 or fat_size == 0:
+            raise LayoutError("BPB has no total sector count or no FAT size")
+        if hidden != volume_start:
+            raise LayoutError("BPB hidden_sectors is %d but the volume starts at LBA %d"
+                              % (hidden, volume_start))
+
+        root_sectors = (root_entries * 32 + SECTOR_SIZE - 1) // SECTOR_SIZE
+        fat_start = reserved
+        data_start = fat_start + num_fats * fat_size + root_sectors
+        if total <= data_start:
+            raise LayoutError("volume is too small: %d sectors, data starts at %d"
+                              % (total, data_start))
+        clusters = (total - data_start) // spc
+
+        if volume_start + total > disk_sectors:
+            raise LayoutError("volume covers %d sectors from LBA %d, past the image"
+                              % (total, volume_start))
+
+        if clusters >= FAT32_MIN_CLUSTERS:
+            variant = 32
+        elif clusters >= FAT16_MIN_CLUSTERS:
+            variant = 16
+        else:
+            raise LayoutError("%d clusters is FAT12 territory; not supported" % clusters)
+
+        if variant == 32:
+            if fat_size16 != 0 or root_entries != 0:
+                raise LayoutError("cluster count says FAT32 but BPB has FAT16 fields")
+            root_cluster = struct.unpack_from("<I", bpb, 0x2C)[0]
+            fsinfo_sector = struct.unpack_from("<H", bpb, 0x30)[0]
+            backup_boot = struct.unpack_from("<H", bpb, 0x32)[0]
+            version = struct.unpack_from("<H", bpb, 0x2A)[0]
+            if version != 0:
+                raise LayoutError("FAT32 BPB version is %d, only 0.0 is defined" % version)
+            if fsinfo_sector == 0 or fsinfo_sector >= reserved:
+                raise LayoutError("FSInfo sector %d is outside the reserved area (%d)"
+                                  % (fsinfo_sector, reserved))
+            if backup_boot == 0 or backup_boot + fsinfo_sector >= reserved:
+                raise LayoutError("backup boot sector %d does not fit before LBA %d"
+                                  % (backup_boot, reserved))
+            if not (2 <= root_cluster < clusters + 2):
+                raise LayoutError("root cluster %d is outside the data area" % root_cluster)
+            if part_type is not None and FAT_PARTITION_TYPES[part_type] != 32:
+                raise LayoutError("cluster count says FAT32 but the partition type is 0x%02X"
+                                  % part_type)
+        else:
+            if fat_size16 == 0 or root_entries == 0:
+                raise LayoutError("cluster count says FAT16 but BPB has FAT32 fields")
+            if clusters > FAT16_MAX_CLUSTERS:
+                raise LayoutError("%d clusters does not fit a 16-bit FAT entry" % clusters)
+            if part_type is not None and FAT_PARTITION_TYPES[part_type] != 16:
+                raise LayoutError("cluster count says FAT16 but the partition type is 0x%02X"
+                                  % part_type)
+
+        entry_bytes = 4 if variant == 32 else 2
+        needed = ((clusters + 2) * entry_bytes + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if fat_size < needed:
+            raise LayoutError("FAT is %d sectors, %d clusters need %d"
+                              % (fat_size, clusters, needed))
+
+        # FAT[0] 的低字节是介质描述符，FAT[1] 必须是链尾标记
+        fat0 = read_sector(handle, volume_start + fat_start)
+        if fat0[0] != media or media != 0xF8:
+            raise LayoutError("FAT[0] media byte 0x%02X does not match BPB 0x%02X"
+                              % (fat0[0], media))
+        first_used = struct.unpack_from("<I" if variant == 32 else "<H", fat0, entry_bytes)[0]
+        eoc = 0x0FFFFFFF if variant == 32 else 0xFFFF
+        if variant == 32:
+            first_used &= 0x0FFFFFFF
+        if first_used != eoc:
+            raise LayoutError("FAT[1] is 0x%X, expected the end-of-chain mark 0x%X"
+                              % (first_used, eoc))
+
+        # 两份 FAT 的内容必须一致（内核改表时同步写所有副本）
+        for copy in range(1, num_fats):
+            other = read_sector(handle, volume_start + fat_start + copy * fat_size)
+            if other != fat0:
+                raise LayoutError("FAT copy %d differs from FAT 0 in its first sector"
+                                  % copy)
+
+        extra = ""
+        if variant == 32:
+            fsinfo = read_sector(handle, volume_start + fsinfo_sector)
+            lead, = struct.unpack_from("<I", fsinfo, 0)
+            struct_sig, = struct.unpack_from("<I", fsinfo, 0x1E4)
+            free_count, next_free = struct.unpack_from("<II", fsinfo, FSINFO_SECTOR_OFFSET)
+            trail, = struct.unpack_from("<I", fsinfo, 0x1FC)
+            if (lead, struct_sig, trail) != (FSINFO_LEAD, FSINFO_STRUCT, FSINFO_TRAIL):
+                raise LayoutError("FSInfo signatures are wrong (0x%08X/0x%08X/0x%08X)"
+                                  % (lead, struct_sig, trail))
+            if free_count != 0xFFFFFFFF and free_count > clusters:
+                raise LayoutError("FSInfo claims %d free clusters of %d" % (free_count, clusters))
+            if next_free != 0xFFFFFFFF and not (2 <= next_free < clusters + 2):
+                raise LayoutError("FSInfo next_free %d is outside the data area" % next_free)
+            backup = read_sector(handle, volume_start + backup_boot)
+            if backup != bpb:
+                raise LayoutError("backup boot sector (LBA %d) differs from the primary"
+                                  % (volume_start + backup_boot))
+            extra = ", %d free" % free_count
+
+        where = ("MBR partition type 0x%02X at LBA %d" % (part_type, volume_start)
+                 if part_type is not None else "superfloppy (volume at LBA 0)")
+        print("      %s: FAT%d, %d clusters of %d bytes, %s%s"
+              % (os.path.basename(image), variant, clusters, spc * SECTOR_SIZE, where, extra))
+
+
 COMMANDS = {
     "kernel": (cmd_kernel, (3,)),
     "program": (cmd_program, (2, 3)),
     "boot": (cmd_boot, (3,)),
+    "disk": (cmd_disk, (1,)),
 }
 
 

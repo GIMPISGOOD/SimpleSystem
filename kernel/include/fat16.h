@@ -1,20 +1,24 @@
-/* fat16.h — FAT16 读写文件系统
+/* fat16.h — FAT 文件系统读写（FAT16 与 FAT32 双变体）
  *
  * 支持：
+ *   - FAT16（superfloppy，卷从 LBA 0 开始）与 FAT32（MBR 分区表，卷从分区起点开始）；
  *   - 读写、删除文件；创建与删除空目录；
- *   - 长文件名（VFAT LFN）的读取与生成，短名别名自动派生；
+ *   - 长文件名（VFAT LFN）的读取与生成，最长 255 个字符，短名别名自动派生；
  *   - 8.3 短名始终可访问（长名与短名都能匹配路径）；
  *   - 只读属性（0x01）：带这个位的文件不能被覆盖或删除，随盘文档用它防误删。
  *
- * 不支持（有意为之，见 README）：改名、截断、目录改名、崩溃一致性。
+ * 变体不是两套实现：卷几何（fat_geometry_t）与表项宽度参数化，目录项、LFN、
+ * 路径解析完全共用一套代码。见 kernel/fs/fs_internal.h。
+ *
+ * 不支持（有意为之，见 README）：改名、截断、FAT12、exFAT、崩溃一致性。
  */
 #ifndef KERNEL_FAT16_H
 #define KERNEL_FAT16_H
 
 #include "types.h"
 
-#define FS_NAME_MAX      64     /* 长文件名缓冲（最多 63 个字符 + '\0'） */
-#define FS_PATH_MAX      128
+#define FS_NAME_MAX      256    /* 长文件名缓冲（最多 255 个字符 + '\0'） */
+#define FS_PATH_MAX      512
 #define FS_ATTR_READONLY 0x01   /* 标准 FAT 只读位：写入/删除一律拒绝 */
 #define FS_ATTR_DIR      0x10
 #define FS_ATTR_VOLUME   0x08
@@ -42,15 +46,16 @@ typedef struct {
     int      mounted;
     uint16_t bytes_per_sector;
     uint8_t  sectors_per_cluster;
-    uint16_t fat_sectors;
+    uint32_t fat_sectors;          /* 单份 FAT 的扇区数 */
     uint8_t  num_fats;
     uint32_t total_sectors;
     uint32_t cluster_count;
     uint32_t cluster_bytes;
+    uint8_t  is_fat32;             /* 变体：0 = FAT16，1 = FAT32 */
     char     volume_label[12];
 } fs_info_t;
 
-/* 挂载（解析 BPB）。成功返回 FS_OK */
+/* 挂载（解析 MBR / BPB）。成功返回 FS_OK */
 int fs_init(void);
 
 const fs_info_t *fs_get_info(void);
@@ -75,5 +80,9 @@ int fs_mkdir(const char *path);
 
 /* 删除空目录：内部会拒绝非空目录、只读目录和普通文件 */
 int fs_rmdir(const char *path);
+
+/* 空闲簇数。FAT32 取自 FSInfo（挂载时校验、写盘时同步维护），FAT16 现扫 FAT。
+ * 成功返回 FS_OK 并写入 *out；未挂载或读盘失败返回负的错误码。 */
+int fs_free_clusters(uint32_t *out);
 
 #endif /* KERNEL_FAT16_H */

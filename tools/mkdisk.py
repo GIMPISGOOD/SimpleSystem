@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""mkdisk.py — 把一个目录打包成 FAT16 磁盘镜像
+"""mkdisk.py — 把一个目录打包成 FAT16 或 FAT32 磁盘镜像
 
 用法:
-    python tools/mkdisk.py --src fsroot --out build/disk.img
+    python tools/mkdisk.py --src fsroot --src build/programs --out build/disk.img
+    python tools/mkdisk.py --fat 16 --size-mb 16 --out build/disk16.img
+
+默认按 FAT32 打包：MBR 分区表、64 MiB、512 字节簇、32 个保留扇区、
+FSInfo 与备份引导扇区齐全。--fat 16 生成老式的 superfloppy（无分区表，
+卷从 LBA 0 开始），它同时是内核"两种卷形态都能挂载"的回归样本。
 
 支持:
   * 任意深度的目录树；
-  * 长文件名（VFAT LFN），短名别名按 Windows 的规则自动派生（NAME~1.TXT）；
+  * 长文件名（VFAT LFN），最长 255 个字符，短名别名按 Windows 的规则派生
+    （NAME~1.TXT）；
   * 固定时间戳，保证同样输入产生逐字节相同的镜像。
 
 约束（与内核实现保持一致）:
-  * 文件名最长 63 个字符，且必须是 ASCII —— VGA 字体没有中文字形；
-  * 目录树里不区分大小写，重名会直接报错。
+  * 文件名最长 255 个字符，且必须是 ASCII —— VGA 字体没有中文字形；
+  * 目录树里不区分大小写，重名会直接报错；
+  * 簇数必须落在所选变体的范围内（FAT32 至少要 65525 个簇，这是规范的硬要求）。
 
 不依赖任何第三方库。生成结果可以用 7-Zip 或 Linux 的 mount 独立校验。
 """
@@ -22,10 +29,34 @@ import struct
 import sys
 
 SECTOR_SIZE = 512
-RESERVED_SECTORS = 1
+
+# 变体相关的默认几何
+FAT16_MIN_CLUSTERS = 4085
+FAT16_MAX_CLUSTERS = 65524
+FAT32_MIN_CLUSTERS = 65525
+FAT32_MAX_CLUSTERS = 0x0FFFFFF5
+
+DEFAULT_SIZE_MB = {16: 16, 32: 64}
+DEFAULT_SPC = {16: 4, 32: 1}             # 2048 B/簇 vs 512 B/簇
+DEFAULT_RESERVED = {16: 1, 32: 32}       # FAT32 的 1 = FSInfo，6 = 备份引导
+DEFAULT_ROOT_ENTRIES = {16: 512, 32: 0}  # FAT32 的根目录是簇链，没有固定区
 NUM_FATS = 2
-ROOT_ENTRIES = 512
-SECTORS_PER_CLUSTER = 4          # 2048 字节/簇
+MBR_START_LBA = 2048                     # 1 MiB 对齐
+
+FSINFO_SECTOR = 1
+BACKUP_BOOT_SECTOR = 6
+BACKUP_FSINFO_SECTOR = 7
+
+FSINFO_LEAD = 0x41615252
+FSINFO_STRUCT = 0x61417272
+FSINFO_TRAIL = 0xAA550000
+
+MBR_TYPE_FAT16_LBA = 0x0E
+MBR_TYPE_FAT32_LBA = 0x0C
+# 分区表里的 CHS 字段：几何按 255 磁头 / 63 扇区算，超过 1023 柱面就填上限
+MBR_HEADS = 255
+MBR_SECTORS = 63
+MBR_MAX_CYLINDER = 1023
 
 ATTR_READ_ONLY = 0x01
 ATTR_ARCHIVE = 0x20
@@ -33,13 +64,11 @@ ATTR_DIRECTORY = 0x10
 ATTR_VOLUME_ID = 0x08
 ATTR_LFN = 0x0F
 
-FAT16_MIN_CLUSTERS = 4085
-FAT16_MAX_CLUSTERS = 65524
-
 # 固定时间戳: 2026-01-01 00:00:00
 FAT_DATE = ((2026 - 1980) << 9) | (1 << 5) | 1
+VOLUME_ID = 0x5A5A1234
 
-NAME_MAX = 63
+NAME_MAX = 255
 ALLOWED = set("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$~!#%&'()-@^`{}")
 
 # LFN 条目里 13 个 UTF-16 码元的位置
@@ -160,7 +189,7 @@ def build_lfn(name: str, short11: bytes) -> list:
 
 # ------------------------------------------------------------------ 扫描
 
-def validate(path: str, name: str):
+def validate(name: str):
     if len(name) > NAME_MAX:
         raise ValueError(f"文件名超过 {NAME_MAX} 字符: {name}")
     try:
@@ -176,7 +205,7 @@ def scan_directory(path: str, taken=None) -> list:
         taken = set()
 
     for name in sorted(os.listdir(path)):
-        validate(path, name)
+        validate(name)
         short, needs_lfn = make_short(name, taken)
         taken.add(short)
 
@@ -201,19 +230,20 @@ def scan_directory(path: str, taken=None) -> list:
 # ------------------------------------------------------------------ 目录项
 
 def make_dirent(name: bytes, attr: int, cluster: int, size: int) -> bytes:
+    """32 字节目录项。簇号写满 32 位：FAT32 的簇号可能超过 65535。"""
     return struct.pack(
         "<11sBBBHHHHHHHI",
         name,
         attr,
-        0,                  # NT 保留
-        0,                  # 创建时间(十分之一秒)
-        0,                  # 创建时间
-        FAT_DATE,           # 创建日期
-        FAT_DATE,           # 最后访问日期
-        0,                  # 起始簇号高 16 位
-        0,                  # 修改时间
-        FAT_DATE,           # 修改日期
-        cluster & 0xFFFF,   # 起始簇号低 16 位
+        0,                    # NT 保留
+        0,                    # 创建时间(十分之一秒)
+        0,                    # 创建时间
+        FAT_DATE,             # 创建日期
+        FAT_DATE,             # 最后访问日期
+        (cluster >> 16) & 0xFFFF,   # 起始簇号高 16 位
+        0,                    # 修改时间
+        FAT_DATE,             # 修改日期
+        cluster & 0xFFFF,     # 起始簇号低 16 位
         size,
     )
 
@@ -234,41 +264,174 @@ def entry_bytes(entry: Entry) -> list:
     return blocks
 
 
+# ------------------------------------------------------------------ 几何
+
+class Geometry:
+    """卷几何。fat_sectors 要迭代求解：FAT 自身的大小取决于簇数，
+    而簇数又取决于（保留区 + 各份 FAT + 根目录区）之后还剩多少扇区。"""
+
+    def __init__(self, fat_bits, total_sectors, volume_start,
+                 sectors_per_cluster, reserved_sectors, num_fats, root_entries):
+        self.fat_bits = fat_bits
+        self.total_sectors = total_sectors
+        self.volume_start = volume_start
+        self.sectors_per_cluster = sectors_per_cluster
+        self.reserved_sectors = reserved_sectors
+        self.num_fats = num_fats
+        self.root_entries = root_entries
+        self.entry_bytes = 4 if fat_bits == 32 else 2
+        self.cluster_bytes = sectors_per_cluster * SECTOR_SIZE
+        self.root_dir_sectors = (root_entries * 32 + SECTOR_SIZE - 1) // SECTOR_SIZE
+
+        fat_sectors = 1
+        for _ in range(64):
+            data_sectors = (total_sectors - reserved_sectors
+                            - num_fats * fat_sectors - self.root_dir_sectors)
+            if data_sectors <= 0:
+                raise ValueError("镜像太小，装不下保留区与 FAT")
+            clusters = data_sectors // sectors_per_cluster
+            needed = ((clusters + 2) * self.entry_bytes + SECTOR_SIZE - 1) // SECTOR_SIZE
+            if needed <= fat_sectors:
+                break
+            fat_sectors = needed
+        else:
+            raise RuntimeError("FAT 大小计算未收敛")
+
+        self.fat_sectors = fat_sectors
+        self.fat_start = reserved_sectors
+        self.root_start = self.fat_start + num_fats * fat_sectors
+        self.data_start = self.root_start + self.root_dir_sectors
+        self.cluster_count = (total_sectors - self.data_start) // sectors_per_cluster
+        self.root_cluster = 2 if fat_bits == 32 else 0
+
+    def check_variant(self):
+        if self.fat_bits == 32:
+            low, high = FAT32_MIN_CLUSTERS, FAT32_MAX_CLUSTERS
+        else:
+            low, high = FAT16_MIN_CLUSTERS, FAT16_MAX_CLUSTERS
+        if not (low <= self.cluster_count <= high):
+            raise ValueError(
+                f"簇数 {self.cluster_count} 不在 FAT{self.fat_bits} 范围 "
+                f"[{low}, {high}]，请调整镜像大小或簇大小")
+
+    def cluster_offset(self, cluster: int) -> int:
+        """簇在镜像里的字节偏移（绝对偏移，已含卷起点）"""
+        return (self.volume_start + self.data_start
+                + (cluster - 2) * self.sectors_per_cluster) * SECTOR_SIZE
+
+
+def chs_bytes(lba: int) -> bytes:
+    cylinder = lba // (MBR_HEADS * MBR_SECTORS)
+    if cylinder > MBR_MAX_CYLINDER:
+        return bytes([0xFE, 0xFF, 0xFF])
+    head = (lba // MBR_SECTORS) % MBR_HEADS
+    sector = lba % MBR_SECTORS + 1
+    return bytes([head,
+                  (sector & 0x3F) | ((cylinder >> 2) & 0xC0),
+                  cylinder & 0xFF])
+
+
 # ------------------------------------------------------------------ 组镜像
 
-def build_image(root_entries: list, total_sectors: int) -> bytes:
-    root_dir_sectors = (ROOT_ENTRIES * 32 + SECTOR_SIZE - 1) // SECTOR_SIZE
+def build_mbr(geometry: Geometry, part_type: int) -> bytes:
+    """分区表 + 一小段"不可引导"的引导代码。
 
-    fat_sectors = 1
-    for _ in range(16):
-        data_sectors = (total_sectors - RESERVED_SECTORS
-                        - NUM_FATS * fat_sectors - root_dir_sectors)
-        if data_sectors <= 0:
-            raise ValueError("镜像太小")
-        clusters = data_sectors // SECTORS_PER_CLUSTER
-        needed = ((clusters + 2) * 2 + SECTOR_SIZE - 1) // SECTOR_SIZE
-        if needed == fat_sectors:
-            break
-        fat_sectors = needed
+    引导代码只有 4 个字节（cli / hlt / jmp $）：这张盘是数据盘，万一 BIOS
+    先去引导它，得停在原地，而不是把分区表当成指令执行下去。"""
+    mbr = bytearray(SECTOR_SIZE)
+    mbr[0:4] = b"\xFA\xF4\xEB\xFD"
+    start = geometry.volume_start
+    count = geometry.total_sectors
+    end = start + count - 1
+    struct.pack_into("<B3sB3sII", mbr, 446,
+                     0x00,                    # 不标记活动：它不是引导盘
+                     chs_bytes(start), part_type, chs_bytes(end),
+                     start, count)
+    mbr[510:512] = b"\x55\xAA"
+    return bytes(mbr)
+
+
+def build_boot_sector(geometry: Geometry, label: str) -> bytes:
+    boot = bytearray(SECTOR_SIZE)
+    boot[0:3] = b"\xEB\x58\x90" if geometry.fat_bits == 32 else b"\xEB\x3C\x90"
+    boot[3:11] = b"SYSTEMFS"
+
+    total = geometry.total_sectors
+    total16 = total if total < 0x10000 else 0
+    total32 = 0 if total16 else total
+    fat_size16 = 0 if geometry.fat_bits == 32 else geometry.fat_sectors
+
+    struct.pack_into("<HBHBHHBHHHII", boot, 0x0B,
+                     SECTOR_SIZE,
+                     geometry.sectors_per_cluster,
+                     geometry.reserved_sectors,
+                     geometry.num_fats,
+                     geometry.root_entries,
+                     total16, 0xF8, fat_size16,
+                     32, 64,
+                     geometry.volume_start,      # hidden_sectors
+                     total32)
+
+    if geometry.fat_bits == 32:
+        struct.pack_into("<IHHIHH", boot, 0x24,
+                         geometry.fat_sectors,   # 0x24 BPB_FATSz32
+                         0,                      # 0x28 ExtFlags：镜像两份 FAT
+                         0,                      # 0x2A FSVer
+                         geometry.root_cluster,  # 0x2C BPB_RootClus
+                         FSINFO_SECTOR,          # 0x30 BPB_FSInfo
+                         BACKUP_BOOT_SECTOR)     # 0x32 BPB_BkBootSec
+        struct.pack_into("<BBBI11s8s", boot, 0x40,
+                         0x80, 0, 0x29, VOLUME_ID,
+                         label.encode("ascii").ljust(11)[:11], b"FAT32   ")
     else:
-        raise RuntimeError("FAT 大小计算未收敛")
+        struct.pack_into("<BBBI11s8s", boot, 0x24,
+                         0x80, 0, 0x29, VOLUME_ID,
+                         label.encode("ascii").ljust(11)[:11], b"FAT16   ")
 
-    if not (FAT16_MIN_CLUSTERS <= clusters <= FAT16_MAX_CLUSTERS):
-        raise ValueError(
-            f"簇数 {clusters} 不在 FAT16 范围 "
-            f"[{FAT16_MIN_CLUSTERS}, {FAT16_MAX_CLUSTERS}]，请调整镜像大小或簇大小")
+    boot[510:512] = b"\x55\xAA"
+    return bytes(boot)
 
-    fat_start = RESERVED_SECTORS
-    root_start = fat_start + NUM_FATS * fat_sectors
-    data_start = root_start + root_dir_sectors
-    cluster_bytes = SECTORS_PER_CLUSTER * SECTOR_SIZE
 
-    root_used = 1 + sum(entry.slots for entry in root_entries)   # 1 = 卷标
-    if root_used > ROOT_ENTRIES:
-        raise ValueError(f"根目录项超过 {ROOT_ENTRIES} 个")
+def build_fsinfo(free_count: int, next_free: int) -> bytes:
+    fsinfo = bytearray(SECTOR_SIZE)
+    struct.pack_into("<I", fsinfo, 0x00, FSINFO_LEAD)
+    struct.pack_into("<I", fsinfo, 0x1E4, FSINFO_STRUCT)
+    struct.pack_into("<I", fsinfo, 0x1E8, free_count)
+    struct.pack_into("<I", fsinfo, 0x1EC, next_free)
+    struct.pack_into("<I", fsinfo, 0x1FC, FSINFO_TRAIL)
+    return bytes(fsinfo)
 
-    # ---- 分配簇 ----
-    next_cluster = 2
+
+def find_parent(roots: list, target: Entry):
+    stack = [(node, None) for node in roots]
+    while stack:
+        node, parent = stack.pop()
+        if node is target:
+            return parent
+        if node.is_dir:
+            for child in node.children:
+                stack.append((child, node))
+    return None
+
+
+def build_image(root_entries: list, geometry: Geometry, label: str,
+                mbr_enabled: bool, disk_sectors: int) -> bytes:
+    geometry.check_variant()
+    cluster_bytes = geometry.cluster_bytes
+    eoc = 0x0FFFFFFF if geometry.fat_bits == 32 else 0xFFFF
+
+    # ---- 根目录：FAT32 也要占簇，而且必须是第一个簇（BPB_RootClus = 2） ----
+    root_slots = 1 + sum(entry.slots for entry in root_entries)   # 1 = 卷标
+    if geometry.fat_bits == 32:
+        root_clusters = max(1, (root_slots * 32 + cluster_bytes - 1) // cluster_bytes)
+        next_cluster = 2 + root_clusters
+    else:
+        if root_slots > geometry.root_entries:
+            raise ValueError(f"根目录项超过 {geometry.root_entries} 个")
+        root_clusters = 0
+        next_cluster = 2
+
+    # ---- 分配簇：父目录在前，子项紧随其后，因此每个目录/文件都是连续的一段 ----
     flat = []
 
     def allocate(entry: Entry):
@@ -288,66 +451,88 @@ def build_image(root_entries: list, total_sectors: int) -> bytes:
     for entry in root_entries:
         allocate(entry)
 
-    if next_cluster - 2 > clusters:
+    if next_cluster - 2 > geometry.cluster_count:
         raise ValueError("内容超出镜像容量")
 
     # ---- FAT ----
-    fat = [0] * (clusters + 2)
-    fat[0] = 0xFFF8
-    fat[1] = 0xFFFF
-    for entry in flat:
-        for i in range(entry.cluster_count):
-            cluster = entry.cluster + i
-            fat[cluster] = 0xFFFF if i == entry.cluster_count - 1 else cluster + 1
+    fat = [0] * (geometry.cluster_count + 2)
+    fat[0] = 0x0FFFFFF8 if geometry.fat_bits == 32 else 0xFFF8
+    fat[1] = eoc
 
-    image = bytearray(total_sectors * SECTOR_SIZE)
+    def link(first: int, count: int):
+        for i in range(count):
+            cluster = first + i
+            fat[cluster] = eoc if i == count - 1 else cluster + 1
+
+    if root_clusters:
+        link(geometry.root_cluster, root_clusters)
+    for entry in flat:
+        link(entry.cluster, entry.cluster_count)
+
+    # ---- 组装 ----
+    image = bytearray(disk_sectors * SECTOR_SIZE)
 
     def write_at(offset: int, payload: bytes):
         image[offset:offset + len(payload)] = payload
 
-    # ---- 引导扇区 + BPB ----
-    boot = bytearray(SECTOR_SIZE)
-    boot[0:3] = b"\xEB\x3C\x90"
-    boot[3:11] = b"SYSTEMFS"
-    total16 = total_sectors if total_sectors < 0x10000 else 0
-    total32 = 0 if total16 else total_sectors
-    struct.pack_into("<HBHBHHBHHHII", boot, 0x0B,
-                     SECTOR_SIZE, SECTORS_PER_CLUSTER, RESERVED_SECTORS,
-                     NUM_FATS, ROOT_ENTRIES, total16, 0xF8, fat_sectors,
-                     32, 64, 0, total32)
-    struct.pack_into("<BBBI11s8s", boot, 0x24,
-                     0x80, 0, 0x29, 0x5A5A1234, b"SYSTEM     ", b"FAT16   ")
-    boot[0x1FE:0x200] = b"\x55\xAA"
-    write_at(0, bytes(boot))
+    def write_sectors(lba: int, payload: bytes):
+        write_at(lba * SECTOR_SIZE, payload)
+
+    if mbr_enabled:
+        part_type = MBR_TYPE_FAT32_LBA if geometry.fat_bits == 32 else MBR_TYPE_FAT16_LBA
+        write_sectors(0, build_mbr(geometry, part_type))
+
+    boot = build_boot_sector(geometry, label)
+    write_sectors(geometry.volume_start, boot)
+    if geometry.fat_bits == 32:
+        used_clusters = (next_cluster - 2)
+        free_count = geometry.cluster_count - used_clusters
+        next_free = next_cluster if free_count > 0 else 0xFFFFFFFF
+        fsinfo = build_fsinfo(free_count, next_free)
+        write_sectors(geometry.volume_start + FSINFO_SECTOR, fsinfo)
+        # 备份引导扇区与备份 FSInfo：Windows 的 chkdsk 会读它们
+        write_sectors(geometry.volume_start + BACKUP_BOOT_SECTOR, boot)
+        write_sectors(geometry.volume_start + BACKUP_FSINFO_SECTOR, fsinfo)
 
     # ---- 两份 FAT ----
-    fat_bytes = bytearray(fat_sectors * SECTOR_SIZE)
+    fat_bytes = bytearray(geometry.fat_sectors * SECTOR_SIZE)
     for index, value in enumerate(fat):
-        struct.pack_into("<H", fat_bytes, index * 2, value)
-    for copy in range(NUM_FATS):
-        write_at((fat_start + copy * fat_sectors) * SECTOR_SIZE, bytes(fat_bytes))
+        struct.pack_into("<I" if geometry.fat_bits == 32 else "<H",
+                         fat_bytes, index * geometry.entry_bytes, value)
+    for copy in range(geometry.num_fats):
+        write_sectors(geometry.volume_start + geometry.fat_start
+                      + copy * geometry.fat_sectors, bytes(fat_bytes))
 
     # ---- 根目录 ----
-    root_dir = bytearray(root_dir_sectors * SECTOR_SIZE)
-    offset = 0
-    root_dir[0:32] = make_dirent(b"SYSTEM     ", ATTR_VOLUME_ID, 0, 0)
-    offset = 32
-    for entry in root_entries:
-        for block in entry_bytes(entry):
-            root_dir[offset:offset + 32] = block
-            offset += 32
-    write_at(root_start * SECTOR_SIZE, bytes(root_dir))
+    if geometry.fat_bits == 32:
+        payload = bytearray(root_clusters * cluster_bytes)
+        offset = 32
+        payload[0:32] = make_dirent(label.encode("ascii").ljust(11)[:11],
+                                    ATTR_VOLUME_ID, 0, 0)
+        for entry in root_entries:
+            for block in entry_bytes(entry):
+                payload[offset:offset + 32] = block
+                offset += 32
+        write_at(geometry.cluster_offset(geometry.root_cluster), bytes(payload))
+    else:
+        root_dir = bytearray(geometry.root_dir_sectors * SECTOR_SIZE)
+        root_dir[0:32] = make_dirent(label.encode("ascii").ljust(11)[:11],
+                                     ATTR_VOLUME_ID, 0, 0)
+        offset = 32
+        for entry in root_entries:
+            for block in entry_bytes(entry):
+                root_dir[offset:offset + 32] = block
+                offset += 32
+        write_sectors(geometry.volume_start + geometry.root_start, bytes(root_dir))
 
-    # ---- 数据区 ----
-    def cluster_offset(cluster: int) -> int:
-        return (data_start + (cluster - 2) * SECTORS_PER_CLUSTER) * SECTOR_SIZE
-
+    # ---- 子目录内容 ----
     for entry in flat:
         if not entry.is_dir:
             continue
         payload = bytearray(entry.cluster_count * cluster_bytes)
         offset = 0
-        payload[offset:offset + 32] = make_dirent(b".          ", ATTR_DIRECTORY, entry.cluster, 0)
+        payload[offset:offset + 32] = make_dirent(b".          ",
+                                                  ATTR_DIRECTORY, entry.cluster, 0)
         offset += 32
         payload[offset:offset + 32] = make_dirent(b"..         ", ATTR_DIRECTORY, 0, 0)
         offset += 32
@@ -355,46 +540,47 @@ def build_image(root_entries: list, total_sectors: int) -> bytes:
             for block in entry_bytes(child):
                 payload[offset:offset + 32] = block
                 offset += 32
-        write_at(cluster_offset(entry.cluster), bytes(payload))
+        write_at(geometry.cluster_offset(entry.cluster), bytes(payload))
 
+    # ---- 文件数据 ----
     for entry in flat:
         if entry.is_dir:
             continue
         padded = entry.data + b"\x00" * (entry.cluster_count * cluster_bytes - entry.size)
-        write_at(cluster_offset(entry.cluster), padded)
+        write_at(geometry.cluster_offset(entry.cluster), padded)
 
-    # 修正子目录里 '..' 指向的父目录簇号
+    # ---- 修正子目录里 '..' 指向的父目录簇号 ----
     for entry in flat:
         if not entry.is_dir:
             continue
         parent = find_parent(root_entries, entry)
-        parent_cluster = parent.cluster if parent is not None else 0
-        if parent_cluster:
-            base = cluster_offset(entry.cluster)
-            image[base + 32:base + 64] = make_dirent(
-                b"..         ", ATTR_DIRECTORY, parent_cluster, 0)
+        if parent is None:
+            continue                              # 根目录下的子目录：'..' = 0 已经写过
+        base = geometry.cluster_offset(entry.cluster)
+        image[base + 32:base + 64] = make_dirent(b"..         ", ATTR_DIRECTORY,
+                                                 parent.cluster, 0)
 
     return bytes(image)
 
 
-def find_parent(roots: list, target: Entry):
-    stack = [(node, None) for node in roots]
-    while stack:
-        node, parent = stack.pop()
-        if node is target:
-            return parent
-        if node.is_dir:
-            for child in node.children:
-                stack.append((child, node))
-    return None
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="生成 FAT16 磁盘镜像")
+    parser = argparse.ArgumentParser(description="生成 FAT16 / FAT32 磁盘镜像")
     parser.add_argument("--src", required=True, action="append",
                         help="源目录，可以给多次（后给的会合并进同一个根目录）")
     parser.add_argument("--out", required=True, help="输出镜像路径")
-    parser.add_argument("--size-mb", type=int, default=16, help="镜像大小(MiB)，默认 16")
+    parser.add_argument("--fat", type=int, choices=(16, 32), default=32,
+                        help="FAT 变体，默认 32")
+    parser.add_argument("--size-mb", type=int, default=0,
+                        help="镜像大小(MiB)；默认 FAT16 = 16，FAT32 = 64")
+    parser.add_argument("--sectors-per-cluster", type=int, default=0,
+                        help="簇大小(扇区)；默认 FAT16 = 4，FAT32 = 1")
+    parser.add_argument("--reserved-sectors", type=int, default=0,
+                        help="保留扇区数；默认 FAT16 = 1，FAT32 = 32")
+    parser.add_argument("--label", default="SYSTEM", help="卷标，默认 SYSTEM")
+    parser.add_argument("--mbr", dest="mbr", action="store_true", default=None,
+                        help="写 MBR 分区表（FAT32 默认开，FAT16 默认关）")
+    parser.add_argument("--no-mbr", dest="mbr", action="store_false",
+                        help="不写分区表（superfloppy，卷从 LBA 0 开始）")
     args = parser.parse_args()
 
     for root in args.src:
@@ -402,7 +588,34 @@ def main() -> int:
             print(f"error: source directory not found: {root}", file=sys.stderr)
             return 1
 
+    fat_bits = args.fat
+    size_mb = args.size_mb or DEFAULT_SIZE_MB[fat_bits]
+    spc = args.sectors_per_cluster or DEFAULT_SPC[fat_bits]
+    reserved = args.reserved_sectors or DEFAULT_RESERVED[fat_bits]
+    root_entries = DEFAULT_ROOT_ENTRIES[fat_bits]
+    mbr_enabled = (fat_bits == 32) if args.mbr is None else args.mbr
+
     try:
+        if spc < 1 or spc > 128 or (spc & (spc - 1)) != 0:
+            raise ValueError(f"簇大小必须是 1..128 之间的 2 的幂（扇区），收到 {spc}")
+        if fat_bits == 32 and reserved < 32:
+            raise ValueError("FAT32 的保留扇区至少 32 个（FSInfo 与备份引导要用）")
+        if fat_bits == 16 and root_entries == 0:
+            raise ValueError("FAT16 必须有固定的根目录区")
+
+        disk_sectors = size_mb * 1024 * 1024 // SECTOR_SIZE
+        if mbr_enabled:
+            volume_start = MBR_START_LBA
+            # 分区必须放得下（至少几十个扇区）；够不够 FAT32 由 check_variant 说
+            if volume_start + 64 > disk_sectors:
+                raise ValueError(f"{size_mb} MiB 太小，放不下 1 MiB 对齐的分区")
+        else:
+            volume_start = 0
+        volume_sectors = disk_sectors - volume_start
+
+        geometry = Geometry(fat_bits, volume_sectors, volume_start,
+                            spc, reserved, NUM_FATS, root_entries)
+
         # 多个 --src 合并成同一个根目录；短名查重要跨目录共享，
         # 否则两个目录里的同名文件会生成相同的 8.3 别名。
         entries = []
@@ -416,8 +629,8 @@ def main() -> int:
                 seen.add(key)
                 entries.append(entry)
         entries.sort(key=lambda item: item.name.lower())
-        total_sectors = args.size_mb * 1024 * 1024 // SECTOR_SIZE
-        image = build_image(entries, total_sectors)
+
+        image = build_image(entries, geometry, args.label, mbr_enabled, disk_sectors)
     except (ValueError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
@@ -426,7 +639,10 @@ def main() -> int:
     with open(args.out, "wb") as handle:
         handle.write(image)
 
+    where = f"MBR at LBA {volume_start}" if mbr_enabled else "superfloppy"
     print(f"wrote {args.out} ({len(image) // 1024} KiB, {len(image)} bytes)")
+    print(f"  FAT{fat_bits}, {geometry.cluster_count} clusters of "
+          f"{geometry.cluster_bytes} bytes, FAT {geometry.fat_sectors} sectors, {where}")
     return 0
 
 

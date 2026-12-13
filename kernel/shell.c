@@ -11,10 +11,11 @@
 #include "io.h"
 #include "keyboard.h"
 #include "loader.h"
+#include "selftest.h"
 #include "string.h"
 #include "types.h"
 
-#define SHELL_LINE_MAX   128
+#define SHELL_LINE_MAX   320          /* 名字上限 255，加上命令和参数要装得下 */
 #define SHELL_ARG_MAX    8
 #define SHELL_LIST_MAX   32
 #define SHELL_READ_MAX   2048
@@ -54,6 +55,7 @@ static const command_t commands[] = {
     { "run",    "run <file.bin>", "load and run a program", cmd_run  },
     { "mem",    "mem",         "show the E820 memory map", cmd_mem   },
     { "info",   "info",        "show disk and filesystem info", cmd_info },
+    { "fstest", "fstest [big|names|fill]", "run filesystem self-tests", selftest_command },
     { "clear",  "clear",       "clear the screen",       cmd_clear  },
     { "reboot", "reboot",      "restart the machine",    cmd_reboot },
 };
@@ -70,7 +72,9 @@ static void print_padded(const char *text, int width)
     int length = (int)strlen(text);
 
     console_write(text);
-    for (int i = length; i < width; i++) {
+    /* 超宽时也要留一个空格，否则 usage 和说明会粘在一起 */
+    int padding = (width > length) ? width - length : 1;
+    for (int i = 0; i < padding; i++) {
         console_putc(' ');
     }
 }
@@ -103,7 +107,7 @@ static int cmd_help(int argc, char **argv)
     kprintf("Available commands:\n");
     for (unsigned i = 0; i < COMMAND_COUNT; i++) {
         console_write("  ");
-        print_padded(commands[i].usage, 16);
+        print_padded(commands[i].usage, 24);
         kprintf("%s\n", commands[i].description);
     }
     return 0;
@@ -120,7 +124,8 @@ static int cmd_clear(int argc, char **argv)
 static int cmd_ls(int argc, char **argv)
 {
     const char *path = (argc > 1) ? argv[1] : "/";
-    fs_entry_t  entries[SHELL_LIST_MAX];
+    /* 32 项 × 264 字节 ≈ 8 KiB：名字上限提到 255 之后不能再放栈上 */
+    static fs_entry_t entries[SHELL_LIST_MAX];
 
     int count = fs_list(path, entries, SHELL_LIST_MAX);
     if (count < 0) {
@@ -324,9 +329,19 @@ static int cmd_info(int argc, char **argv)
     }
 
     if (fs->mounted) {
-        kprintf("filesystem: FAT16, label '%s'\n", fs->volume_label);
+        uint32_t free_clusters = 0;
+        int free_ok = (fs_free_clusters(&free_clusters) == FS_OK);
+
+        kprintf("filesystem: %s, label '%s'\n", fs->is_fat32 ? "FAT32" : "FAT16",
+                fs->volume_label);
         kprintf("  cluster size: %u bytes (%u sectors)\n", fs->cluster_bytes, fs->sectors_per_cluster);
         kprintf("  clusters: %u\n", fs->cluster_count);
+        if (free_ok) {
+            kprintf("  free: %u clusters (%u KiB)\n", free_clusters,
+                    (free_clusters * fs->cluster_bytes) / 1024);
+        } else {
+            kprintf("  free: unknown\n");
+        }
         kprintf("  capacity: %u KiB\n", (fs->cluster_count * fs->cluster_bytes) / 1024);
     } else {
         kprintf("filesystem: not mounted\n");
