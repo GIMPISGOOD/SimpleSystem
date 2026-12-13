@@ -124,7 +124,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - 用户进程读键盘（D2）：`SYS_READ_IN` 在 `pipe_in < 0` 时逐字符读键盘并回显。
   **等键时必须 `cpu_sti(); cpu_hlt(); cpu_cli();`**——系统调用跑在 IF=0 下（0x80 是
   中断门），不开中断键盘 IRQ1 永远进不来（踩过：程序卡在 "name? " 一个字符都收不到）。
-  用户侧 `getchar()`/`gets()` 建在它上面。
+  用户侧 `getchar()`/`gets()` 建在它上面。**后台进程不要读键盘**：它会把之后所有
+  按键都抢过去（踩过：`spawn cat.exe` 无参数 -> cat 读 stdin -> 后面 15 条用例全崩）。
 - 用户侧文件流：`userlib/file.c`，`FILE` 来自 4 槽静态池（不是 malloc），512 字节
   缓冲；**没有 fseek**（内核没有 SEEK），**stdin 还没有**（键盘还不是 fd）。
   `stdout`/`stderr` 是控制台流（行缓冲）。

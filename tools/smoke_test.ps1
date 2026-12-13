@@ -472,7 +472,8 @@ $cases = @(
     # 一条用例证明三件事：spawn 被接受（M4 时代这里会被"共用窗口"拒掉）、
     # 新进程有自己的地址空间、程序能读文件。不要去断言 "spawned pid 3"——
     # cat 自己的 26 行输出会把它滚出屏幕（第一次跑就踩了）。
-    @{ tag = "spawn_cat"; input = "spawn cat.exe";     expect = "cat: end of file" },
+    # 注意：cat.exe 无参数时读 stdin（D2 之后），后台跑会把键盘抢走、后面的用例全崩。
+    @{ tag = "spawn_cat"; input = "spawn cat.exe docs/readme.txt"; expect = "cat: end of file" },
     @{ tag = "kill1";     input = "kill 1";            expect = "killed pid 1" },
     @{ tag = "kill2";     input = "kill 2";            expect = "killed pid 2" },
     @{ tag = "ps_zombie"; input = "ps";                expect = "processes: 1 alive, 3 exited" },
