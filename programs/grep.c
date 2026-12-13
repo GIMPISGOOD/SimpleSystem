@@ -30,14 +30,14 @@ int main(int argc, char **argv)
 
     fd = sys_open(argv[2], 0);
     if (fd < 0) {
-        printf("grep: cannot open %s\n", argv[2]);
+        printf("grep: %s: %s\n", argv[2], strerror(fd));
         return 1;
     }
 
     for (;;) {
         int count = sys_read(fd, buffer, GREP_CHUNK);
         if (count < 0) {
-            printf("grep: read failed\n");
+            printf("grep: read: %s\n", strerror(count));
             sys_close(fd);
             return 1;
         }

@@ -919,6 +919,22 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
   `spin.exe` 10.4 KiB，之前一度到 13 KiB）。
 - 回归 128 → 129 项。
 
+### 阶段 15 — 用户侧 libc 第三批：错误码、退出与常量头 ✅ 已完成
+
+- `userlib/errors.h` 把内核的负错误码镜像成 `ULIB_ERR_*`，`errors.c` 提供
+  `errno` 与 `strerror()`（负号可有可无，认不出的返回 "unknown error"）。
+- **数值冲突是内核现有设计**（-1 同时是 NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT），
+  strerror 按"最常见的那层含义"给一句话，并在头文件里写明。要彻底解决得给每个模块
+  分一个百位段——不在这一批里。
+- 镜像值不能漂：`tools/unit_test.c` 同时包含内核头与 `errors.h`，逐条断言
+  `ULIB_ERR_NOT_FOUND == FS_ERR_NOT_FOUND` 等 12 组；内核改了数值忘同步，构建直接红。
+- `process.c`：`exit()`（调 `SYS_EXIT`）与 `abort()`（打一行 "abort" 后以 134 退出）。
+- 常量头：`limits.h`（32 位 int/long、`PATH_MAX`/`NAME_MAX` 与内核一致）与
+  `stddef.h`（转出 `types.h`，提供 `offsetof`）。
+- 系统调用包装在失败时登记 `errno`（存负码），程序可以直接 `strerror(n)`。
+- 程序侧示范：`cp.exe`/`grep.exe` 的错误信息改成 "%s: %s" + `strerror()`。
+- 单测 95 → 114 条；回归 129 → 130 项。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

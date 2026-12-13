@@ -41,6 +41,10 @@
  * -1 = 门类型不对——那意味着"无锁"的前提不成立，启动自检会把它报出来。 */
 int syscall_init(void);
 
+/* 用户侧的 errno：定义在 userlib/errors.c。内核从不定义也不使用它——只是同一个
+ * 头被两边共享，所以这里只声明（内核链接不会因为一个未使用的声明变胖）。 */
+extern int errno;
+
 /* ---- 用户侧：程序直接调用这两个包装，编译器会内联成一条 int 0x80 ---- */
 static inline int sys_write(const char *buffer, uint32_t length)
 {
@@ -50,6 +54,9 @@ static inline int sys_write(const char *buffer, uint32_t length)
                          : "=a"(result)
                          : "a"(SYS_WRITE), "b"(buffer), "c"(length)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 
@@ -61,6 +68,9 @@ static inline int sys_open(const char *path, uint32_t flags)
                          : "=a"(result)
                          : "a"(SYS_OPEN), "b"(path), "c"(flags)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 
@@ -72,6 +82,9 @@ static inline int sys_read(int fd, void *buffer, uint32_t length)
                          : "=a"(result)
                          : "a"(SYS_READ), "b"((uint32_t)fd), "c"(buffer), "d"(length)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 
@@ -83,6 +96,9 @@ static inline int sys_close(int fd)
                          : "=a"(result)
                          : "a"(SYS_CLOSE), "b"((uint32_t)fd)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 
@@ -95,6 +111,9 @@ static inline int sys_open_write(const char *path)
                          : "=a"(result)
                          : "a"(SYS_OPEN), "b"(path), "c"(1u)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 
@@ -107,6 +126,9 @@ static inline int sys_pwrite(int fd, const void *buffer, uint32_t length)
                          : "=a"(result)
                          : "a"(SYS_PWRITE), "b"(fd), "c"(buffer), "d"(length)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 
@@ -118,6 +140,9 @@ static inline int sys_fwrite(const char *path, const void *buffer, uint32_t leng
                          : "=a"(result)
                          : "a"(SYS_FWRITE), "b"(path), "c"(buffer), "d"(length)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 
@@ -129,6 +154,9 @@ static inline int sys_brk(uint32_t address)
                          : "=a"(result)
                          : "a"(SYS_BRK), "b"(address)
                          : "memory");
+    if (result < 0) {
+        errno = result;
+    }
     return result;
 }
 

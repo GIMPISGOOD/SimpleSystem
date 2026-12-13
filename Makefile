@@ -104,7 +104,7 @@ unit: $(UNIT_BIN)
 
 $(UNIT_BIN): tools/unit_test.c kernel/lib/path.c kernel/fs/name.c \
              userlib/string.c userlib/ctype.c userlib/stdlib.c userlib/format.c \
-             userlib/format.h \
+             userlib/format.h userlib/errors.c userlib/errors.h userlib/limits.h \
              kernel/include/loader.h kernel/include/path.h kernel/fs/fs_internal.h \
              userlib/userlib.h | $(BUILD)
 	@echo   UNIT    tools/unit_test.c
@@ -112,6 +112,7 @@ $(UNIT_BIN): tools/unit_test.c kernel/lib/path.c kernel/fs/name.c \
 	       -Ikernel/include -Ikernel/fs -Iuserlib tools/unit_test.c kernel/lib/path.c \
 	       kernel/fs/name.c kernel/lib/pe.c \
 	       userlib/string.c userlib/ctype.c userlib/stdlib.c userlib/format.c \
+	       userlib/errors.c \
 	       -Wl,--gc-sections -o $@
 
 # ---- 目录 ----

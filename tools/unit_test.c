@@ -19,6 +19,7 @@ extern int printf(const char *format, ...);
 #include "userlib.h"
 #include "format.h"
 #include "loader.h"
+#include "syscall.h"
 #include "path.h"
 
 static int failures;
@@ -405,6 +406,40 @@ static void test_format_lib(void)
     check(strcmp(buffer, "id-7") == 0 && written == 4, "sprintf");
 }
 
+
+/* ---------------------------------------------------------------- errno */
+
+static void test_errors_lib(void)
+{
+    /* 用户侧的镜像必须和内核头文件里的数值一致：内核改了数值忘了同步，这里就红 */
+    check(ULIB_ERR_NOT_FOUND == FS_ERR_NOT_FOUND, "ULIB_ERR_NOT_FOUND mirrors the kernel");
+    check(ULIB_ERR_IS_DIR == FS_ERR_IS_DIR, "ULIB_ERR_IS_DIR mirrors the kernel");
+    check(ULIB_ERR_NO_SPACE == FS_ERR_NO_SPACE, "ULIB_ERR_NO_SPACE mirrors the kernel");
+    check(ULIB_ERR_IO == FS_ERR_IO, "ULIB_ERR_IO mirrors the kernel");
+    check(ULIB_ERR_BAD_NAME == FS_ERR_BAD_NAME, "ULIB_ERR_BAD_NAME mirrors the kernel");
+    check(ULIB_ERR_NOT_MOUNTED == FS_ERR_NOT_MOUNTED, "ULIB_ERR_NOT_MOUNTED mirrors the kernel");
+    check(ULIB_ERR_ACCESS == FS_ERR_ACCESS, "ULIB_ERR_ACCESS mirrors the kernel");
+    check(ULIB_ERR_EXISTS == FS_ERR_EXISTS, "ULIB_ERR_EXISTS mirrors the kernel");
+    check(ULIB_ERR_NOT_EMPTY == FS_ERR_NOT_EMPTY, "ULIB_ERR_NOT_EMPTY mirrors the kernel");
+    check(ULIB_ERR_NOT_DIR == FS_ERR_NOT_DIR, "ULIB_ERR_NOT_DIR mirrors the kernel");
+    check(ULIB_ERR_NO_FD == SYS_ERR_NO_FD, "ULIB_ERR_NO_FD mirrors the kernel");
+    check(ULIB_ERR_FORMAT == PROG_ERR_FORMAT, "ULIB_ERR_FORMAT mirrors the kernel");
+
+    check(strcmp(strerror(ULIB_ERR_NOT_FOUND), "no such file or directory") == 0,
+          "strerror for a missing file");
+    check(strcmp(strerror(1), "no such file or directory") == 0,
+          "strerror accepts positive codes too");
+    check(strcmp(strerror(0), "success") == 0, "strerror(0)");
+    check(strcmp(strerror(-9999), "unknown error") == 0, "strerror falls back");
+
+    check(CHAR_BIT == 8 && INT_MAX == 2147483647 && UINT_MAX == 4294967295u,
+          "limits.h matches this ABI");
+    check(PATH_MAX == FS_PATH_MAX && NAME_MAX == FS_NAME_MAX, "limits.h path caps");
+
+    struct sample { int first; char second; };
+    check(offsetof(struct sample, second) == sizeof(int), "offsetof");
+}
+
 int main(void)
 {
     test_path();
@@ -414,6 +449,7 @@ int main(void)
     test_ctype_lib();
     test_stdlib_lib();
     test_format_lib();
+    test_errors_lib();
 
     if (failures != 0) {
         printf("unit: %d of %d checks FAILED\n", failures, checks);

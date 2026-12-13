@@ -16,6 +16,9 @@
 #define USERLIB_H
 
 #include "types.h"
+#include "errors.h"
+#include "limits.h"
+#include "stddef.h"
 
 /* 没有 <stdarg.h>：直接用编译器的内建类型。这样程序里也能写自己的可变参数函数。 */
 typedef __builtin_va_list va_list;
@@ -71,6 +74,11 @@ void *bsearch(const void *key, const void *base, size_t count, size_t size,
 int printf(const char *format, ...);
 int puts(const char *text);
 void putchar(int ch);
+
+/* ---- process.c：中途退出 ----
+ * 正常路径由 crt0 用 main 的返回值收尾；这两个是给错误分支用的。 */
+void exit(int status);            /* 不返回：调 SYS_EXIT */
+void abort(void);                 /* 打一行 "abort" 再以 134 退出 */
 
 /* 格式化到缓冲区：按 C 标准截断，返回值是"本应写多少"（不含 '\0'）。
  * 核心在 format.c，是纯函数，主机侧有单元测试。 */

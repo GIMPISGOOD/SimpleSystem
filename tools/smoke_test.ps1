@@ -384,6 +384,9 @@ $cases = @(
     @{ tag = "libc_sort";  input = "run sort.exe 5 3 9 1 -2"; expect = "-2 1 3 5 9" },
     # snprintf：格式化到缓冲区再打印（宽度/零填充/十六进制都要对）
     @{ tag = "libc_snprintf"; input = "run hello.exe";  expect = "snprintf: ok 00042 beef" },
+    # strerror：系统调用的负错误码要翻成人话
+    @{ tag = "libc_strerror"; input = "run cp.exe nope.txt out.txt";
+       expect = "no such file or directory" },
     # ---- 终端体验：命令历史（上下键）----
     @{ tag = "hist_mkdir"; input = "mkdir hist";          expect = "created directory hist" },
     @{ tag = "hist_marker"; input = "echo marker7";       expect = "marker7" },

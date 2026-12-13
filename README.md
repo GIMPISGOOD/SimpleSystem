@@ -914,6 +914,9 @@ program exited with status 0
 | `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch` | ✅ |
 | `format.c` | 格式化核心（`%d %i %u %x %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），`vsnprintf/snprintf/sprintf` | ✅ |
 | `printf.c` | `printf/puts/putchar`：把格式化核心接到 `SYS_WRITE` 上（512 字节一块，流式不截断） | ❌ 要 QEMU |
+| `errors.c` | `errno`、`strerror()`（内核负错误码 → 一句话） | ✅ |
+| `process.c` | `exit()`、`abort()`（134） | ❌ 要 `SYS_EXIT` |
+| `limits.h` / `stddef.h` | 数值边界、`offsetof`、把 `types.h` 转出来 | ✅ |
 | `malloc.c` | bump 分配器、`free`（空操作）、`strdup` | ❌ 要 `SYS_BRK` |
 
 前三个文件刻意不 include `syscall.h`——它们是纯函数，`tools/unit_test.c` 直接链接
@@ -1159,22 +1162,22 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 129 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 130 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
 
 还有一层**主机侧单元测试**（`make unit`，不到一秒，每次构建都跑）：路径折叠、
 PE 头解析与各类畸形输入、LFN 校验和与编码往返、用户侧 libc 的字符串/字符分类/
-数字解析/排序/格式化输出，共 95 条断言。它们覆盖的是"算错了
+数字解析/排序/格式化输出/错误码镜像，共 114 条断言。它们覆盖的是"算错了
 不会崩、只会悄悄错"的纯函数——端到端回归几分钟一轮，不适合拿来试边界。
 
 脚本会**先自己解析镜像的分区表与 BPB**，判断这是 FAT32 还是 FAT16 盘，再据此
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，129 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，129 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，130 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，130 项
 ```
 
 ```

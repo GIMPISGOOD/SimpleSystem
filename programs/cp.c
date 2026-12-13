@@ -22,13 +22,13 @@ int main(int argc, char **argv)
 
     int source = sys_open(argv[1], 0);
     if (source < 0) {
-        printf("cp: cannot open %s\n", argv[1]);
+        printf("cp: %s: %s\n", argv[1], strerror(source));
         return 1;
     }
 
     int target = sys_open_write(argv[2]);
     if (target < 0) {
-        printf("cp: cannot create %s\n", argv[2]);
+        printf("cp: %s: %s\n", argv[2], strerror(target));
         sys_close(source);
         return 1;
     }
@@ -39,7 +39,7 @@ int main(int argc, char **argv)
     for (;;) {
         int count = sys_read(source, buffer, CP_CHUNK);
         if (count < 0) {
-            printf("cp: read failed\n");
+            printf("cp: read: %s\n", strerror(count));
             sys_close(source);
             sys_close(target);
             return 1;
@@ -48,8 +48,8 @@ int main(int argc, char **argv)
             break;
         }
         int written = sys_pwrite(target, buffer, (uint32_t)count);
-        if (written != count) {
-            printf("cp: write failed (%d)\n", written);
+        if (written < 0) {
+            printf("cp: write: %s\n", strerror(written));
             sys_close(source);
             sys_close(target);
             return 1;
