@@ -32,6 +32,18 @@ static inline uint16_t inw(uint16_t port)
 }
 
 /* 向未使用的 0x80 端口写一次，产生约 1us 的总线延迟（用于老的 8259/8042） */
+static inline void outl(uint16_t port, uint32_t value)
+{
+    __asm__ __volatile__("outl %0, %1" : : "a"(value), "Nd"(port));
+}
+
+static inline uint32_t inl(uint16_t port)
+{
+    uint32_t value;
+    __asm__ __volatile__("inl %1, %0" : "=a"(value) : "Nd"(port));
+    return value;
+}
+
 static inline void io_wait(void)
 {
     outb(0x80, 0);

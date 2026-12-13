@@ -18,6 +18,7 @@
  */
 #include "ata.h"
 #include "console.h"
+#include "display.h"
 #include "fat16.h"
 #include "frame.h"
 #include "font.h"
@@ -70,16 +71,30 @@ static void report_font(void)
     console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 }
 
-/* VBE 探测（Bochs/QEMU 的 dispi 端口）：只查不切模式，
- * 真正 vbe_set_mode 由 F1b 的显示后端在能画字之后才调。 */
+/* VBE 探测（Bochs/QEMU 的 dispi 端口）：只查不切模式。 */
 static void report_vbe(void)
 {
     if (vbe_probe() == 0) {
         console_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
-        kprintf("[ ok ] vbe: bochs dispi id 0x%x (available, not set)\n", vbe_id());
+        kprintf("[ ok ] vbe: bochs dispi id 0x%x, fb base 0x%x (available)\n",
+                vbe_id(), vbe_probe_framebuffer());
     } else {
         console_set_color(VGA_YELLOW, VGA_BLACK);
         kprintf("[warn] vbe: no dispi interface (text only)\n");
+    }
+    console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+}
+
+/* 显示后端：分页就绪之后才有机会切到像素模式（framebuffer 要映射） */
+static void report_display(void)
+{
+    if (display_kind() == DISPLAY_FRAMEBUFFER) {
+        console_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
+        kprintf("[ ok ] display: framebuffer %ux%ux%u, %ux%u cells\n",
+                vbe_width(), vbe_height(), vbe_bpp(), DISPLAY_COLS, DISPLAY_ROWS);
+    } else {
+        console_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
+        kprintf("[ ok ] display: text %ux%u\n", DISPLAY_COLS, DISPLAY_ROWS);
     }
     console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 }
@@ -132,6 +147,13 @@ void kernel_main(void)
     }
 
     report_vbe();
+
+    /* 有 dispi 就切到像素后端；切换会把屏幕清空，所以切完立刻重画 shadow。
+     * 像素模式下 0xB8000 仍有一份字符镜像，回归脚本照旧读它。 */
+    if (display_try_framebuffer() == DISPLAY_FRAMEBUFFER) {
+        console_redraw();
+    }
+    report_display();
 
     pic_init();
     report("8259A remap", 0);

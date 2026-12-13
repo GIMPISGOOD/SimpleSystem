@@ -13,18 +13,14 @@
  * 回看时第 25 行会画一条状态条（反色），否则用户不知道自己不在实时视图里。
  */
 #include "console.h"
-#include "io.h"
+#include "display.h"
 #include "string.h"
 
-#define VGA_WIDTH   80
-#define VGA_HEIGHT  25
-#define VGA_MEMORY  ((volatile uint16_t *)0xB8000)
+#define VGA_WIDTH   DISPLAY_COLS
+#define VGA_HEIGHT  DISPLAY_ROWS
 
 #define SCROLLBACK_LINES  256          /* 40 KiB 的 .bss：约 10 屏 */
 #define SCROLLBACK_MAX    256
-
-#define CRTC_INDEX_PORT 0x3D4
-#define CRTC_DATA_PORT  0x3D5
 
 static uint8_t cursor_row;
 static uint8_t cursor_col;
@@ -41,52 +37,31 @@ static uint16_t make_cell(char ch, uint8_t attr)
     return (uint16_t)((uint8_t)ch | ((uint16_t)attr << 8));
 }
 
-static void set_cursor_visible(int visible)
-{
-    outb(CRTC_INDEX_PORT, 0x0A);
-    outb(CRTC_DATA_PORT, visible ? 0x0D : 0x20);
-}
-
+/* 回看时把光标停在状态条上，并且藏起来 */
 static void update_hardware_cursor(void)
 {
-    uint16_t position;
-
     if (view_offset != 0) {
-        /* 回看时把光标停在状态条上，并且藏起来 */
-        position = (uint16_t)((VGA_HEIGHT - 1) * VGA_WIDTH);
-        set_cursor_visible(0);
+        display_set_cursor(VGA_HEIGHT - 1, 0, 0);
     } else {
-        position = (uint16_t)(cursor_row * VGA_WIDTH + cursor_col);
-        set_cursor_visible(1);
+        display_set_cursor(cursor_row, cursor_col, 1);
     }
-    outb(CRTC_INDEX_PORT, 0x0F);
-    outb(CRTC_DATA_PORT, (uint8_t)(position & 0xFF));
-    outb(CRTC_INDEX_PORT, 0x0E);
-    outb(CRTC_DATA_PORT, (uint8_t)((position >> 8) & 0xFF));
 }
 
 static void blit_shadow(void)
 {
-    volatile uint16_t *video = VGA_MEMORY;
-
-    for (uint32_t i = 0; i < (uint32_t)VGA_WIDTH * VGA_HEIGHT; i++) {
-        video[i] = shadow[i];
-    }
+    display_blit(shadow);
 }
 
-/* 一行文字直接画进显存（不进 shadow）：回看时的状态条用，回到实时视图就没了 */
+/* 一行文字直接画到屏上（不进 shadow）：回看时的状态条用，回到实时视图就没了 */
 static void draw_status_line(const char *text)
 {
-    volatile uint16_t *video = VGA_MEMORY;
-    const uint16_t attr = (uint16_t)((VGA_LIGHT_GREY << 4) | VGA_BLACK);
-    uint32_t i = 0;
+    static uint16_t line[VGA_WIDTH];
+    const uint8_t attr = (uint8_t)((VGA_LIGHT_GREY << 4) | VGA_BLACK);
 
-    for (; i < VGA_WIDTH && text[i] != '\0'; i++) {
-        video[(uint32_t)(VGA_HEIGHT - 1) * VGA_WIDTH + i] = make_cell(text[i], (uint8_t)attr);
+    for (uint32_t i = 0; i < VGA_WIDTH; i++) {
+        line[i] = make_cell((i < VGA_WIDTH && text[i] != '\0') ? text[i] : ' ', attr);
     }
-    for (; i < VGA_WIDTH; i++) {
-        video[(uint32_t)(VGA_HEIGHT - 1) * VGA_WIDTH + i] = make_cell(' ', (uint8_t)attr);
-    }
+    display_blit_line(VGA_HEIGHT - 1, line);
 }
 
 /* 把 k 行文字写进一个小缓冲（无 printf，免得递归进 console_putc） */
@@ -148,7 +123,7 @@ static void status_append_new(char *out, uint32_t fresh)
  * 第 row 行显示的是全局第 (history_total - k + row) 行。 */
 static void render_view(void)
 {
-    volatile uint16_t *video = VGA_MEMORY;
+    static uint16_t view[VGA_HEIGHT * VGA_WIDTH];
     int32_t oldest = (int32_t)history_total - SCROLLBACK_LINES;
 
     if (view_offset == 0) {
@@ -171,10 +146,12 @@ static void render_view(void)
         }
 
         for (int col = 0; col < VGA_WIDTH; col++) {
-            video[(uint32_t)row * VGA_WIDTH + col] =
+            view[(uint32_t)row * VGA_WIDTH + col] =
                 (source != 0) ? source[col] : make_cell(' ', text_attr);
         }
     }
+
+    display_blit(view);
 
     char status[64];
     status_text(status, view_offset);
@@ -279,6 +256,7 @@ static void newline(void)
 
 void console_init(void)
 {
+    display_init();
     text_attr = (uint8_t)((VGA_BLACK << 4) | VGA_LIGHT_GREY);
     history_total = 0;
     view_offset = 0;
@@ -295,8 +273,14 @@ void console_clear(void)
     new_lines = 0;
     cursor_row = 0;
     cursor_col = 0;
-    blit_shadow();
+    display_clear(make_cell(' ', text_attr));
     update_hardware_cursor();
+}
+
+/* 换了显示后端之后整屏重画（像素模式切过去时屏幕是空的） */
+void console_redraw(void)
+{
+    render_view();
 }
 
 void console_set_color(uint8_t fg, uint8_t bg)
@@ -318,7 +302,7 @@ void console_putc(char c)
             cursor_col--;
             uint32_t at = (uint32_t)cursor_row * VGA_WIDTH + cursor_col;
             shadow[at] = make_cell(' ', text_attr);
-            VGA_MEMORY[at] = shadow[at];
+            display_put_cell(at, shadow[at]);
         }
         break;
     case '\t':
@@ -329,7 +313,7 @@ void console_putc(char c)
     default: {
         uint32_t at = (uint32_t)cursor_row * VGA_WIDTH + cursor_col;
         shadow[at] = make_cell(c, text_attr);
-        VGA_MEMORY[at] = shadow[at];
+        display_put_cell(at, shadow[at]);
         if (++cursor_col >= VGA_WIDTH) {
             newline();
         }

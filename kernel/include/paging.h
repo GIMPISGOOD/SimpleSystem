@@ -118,6 +118,11 @@ int paging_fault_in(uint32_t address);
 #define WINDOW_BASE   0xF0000000u
 #define WINDOW_SLOTS  1024u
 
+/* VBE framebuffer 长期占用窗口的**高端**槽位（1024x768x32 = 3 MiB = 768 页），
+ * 所以 0..WINDOW_LFB_SLOT-1 才是"临时映射"能用的范围。改这里要同步 display.c
+ * 的 DISPLAY_FB_* 与下面这条静态断言。 */
+#define WINDOW_LFB_SLOT   256u
+
 void *paging_window_map(uint32_t slot, uint32_t frame);
 void  paging_window_unmap(uint32_t slot);
 

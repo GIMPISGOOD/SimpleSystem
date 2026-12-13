@@ -3,7 +3,7 @@
 从裸机引导到带交互式 shell 的 32 位内核：自带 FAT32/FAT16 文件系统驱动（含 MBR
 分区表、FSInfo、255 字符长名）、启动时上传的 VGA 8×16 字形（可一键退回 ROM 字形）、
 PS/2 键盘驱动、E820 内存布局查询、**每进程的地址空间**（含 guard page 与物理
-页框分配器）、VBE 图形模式的端口探测（Bochs/QEMU dispi）、PIT 100 Hz 定时器、进程表与时间片轮转调度，以及一套"用户段 + TSS +
+页框分配器）、**VBE 像素控制台**（1024×768 framebuffer，可退回文本模式）、PIT 100 Hz 定时器、进程表与时间片轮转调度，以及一套"用户段 + TSS +
 `int 0x80`"的 ring 3 执行环境。不用任何操作系统、libc 或运行时。
 
 ```
@@ -12,7 +12,8 @@ PS/2 键盘驱动、E820 内存布局查询、**每进程的地址空间**（含
 [ ok ] int 0x80 (DPL 3)
 [ ok ] physical frames (3 MiB pool)
 [ ok ] paging + guard pages
-[ ok ] vbe: bochs dispi id 0xb0c5 (available, not set)
+[ ok ] vbe: bochs dispi id 0xb0c5, fb base 0xfd000000 (available)
+[ ok ] display: framebuffer 1024x768x32, 80x25 cells
 [ ok ] 8259A remap
 [ ok ] PS/2 keyboard (IRQ1)
 [ ok ] PIT 100 Hz (IRQ0)
@@ -1405,6 +1406,32 @@ Cluster Size = 2048     Label = SYSTEM
 `free_count`/`next_free` 合法、备份引导扇区与主引导扇区逐字节相同。分区偏移算错
 是"所有 LBA 一起错"的故障，在构建期抓住比在 QEMU 里猜便宜得多。
 
+## 显示后端（F1b）
+
+屏幕是 80×25 的字符网格，但**怎么画出来**有两套实现（`kernel/drivers/display.c`）：
+
+| 后端 | 怎么画 | 什么时候用 |
+|------|--------|-----------|
+| `text` | 直接写 0xB8000，光标走 CRTC | 没有 dispi 的机器；`-vga cirrus` 之类 |
+| `framebuffer` | dispi 切到 1024×768×32，把 8×16 字形画成 640×400 居中 | QEMU `-vga std`（默认） |
+
+切换点是 `paging_init()` 之后：framebuffer 要先把 LFB 映射进内核地址空间（复用
+0xF0000000 高内存窗口的高端 768 个槽位，见 `paging.h` 的 `WINDOW_LFB_SLOT`），
+再 `vbe_set_mode(1024, 768, 32)`。切完屏幕是空的，所以 `console_redraw()` 立刻用
+shadow 重画一遍。
+
+两件事值得记住：
+
+- **LFB 基址从 PCI 配置空间取**（class 0x0300 的 BAR0，QEMU 是 0xFD000000）。
+  dispi 的 0x0A 索引在 QEMU 上返回的是 **framebuffer 大小**（16 MiB），不是基址；
+  照它算会写到 0x01000000 去，屏幕上什么都不会出现。
+- **字符网格镜像放在 0x80000**，两种后端都写。VBE 图形模式下 0xB8000 不再是普通
+  内存（`pmemsave 0xb8000` 读回全 0），回归脚本靠这份镜像读屏，所以 143 项用例
+  在两种后端下都能跑，不用改脚本的断言。
+
+现在的局限（F1c/F1d 解决）：像素模式**还没有光标**、回看状态条没有反色高亮、
+滚屏是整屏重画而不是按行搬移。
+
 ## 截图
 
 所有"看得见"的验证都在 [docs/screenshots/](docs/screenshots/) 里，一张一个主题：
@@ -1428,6 +1455,8 @@ Cluster Size = 2048     Label = SYSTEM
 | `15-line-scroll.png` | PageUp + 两次 Shift+Up = 25 行（逐行滚动） |
 | `16-demand-paging.png` | B2：`cat.exe` 只占 7 个页框（之前 22 个），`info` 显示 9/32480 |
 | `17-file-streams.png` | `cat` 用 `fgets` 重写后的输出 + `wc` 的错误路径（strerror） |
+| `18-vbe-probe.png` | F1a：启动自检报出 dispi 的 ID 与 LFB 基址 |
+| `19-framebuffer-console.png` | F1b：1024×768 像素控制台（同样的 shell 与程序输出） |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。

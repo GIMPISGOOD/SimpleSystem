@@ -47,6 +47,12 @@ uint16_t vbe_bpp(void);
 /* 设置线性 framebuffer 模式。0 = 成功；负数 = 失败（未探测到/参数不支持） */
 int      vbe_set_mode(uint16_t width, uint16_t height, uint16_t bpp);
 uint32_t vbe_framebuffer(void);   /* 物理地址 */
+
+/* 读 dispi 报的线性 framebuffer 基址（单位 64 KiB → 字节），不依赖是否已设模式 */
+uint32_t vbe_probe_framebuffer(void);
+
+/* 关掉 VBE 模式，把卡交回文本模式（显示后端切换失败时的退路） */
+void     vbe_disable(void);
 uint16_t vbe_pitch(void);         /* 每行字节数 */
 
 #endif /* KERNEL_VBE_H */

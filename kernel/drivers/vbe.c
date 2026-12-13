@@ -11,6 +11,46 @@
 #define VBE_ERR_ABSENT (-501)
 #define VBE_ERR_MODE   (-502)
 
+#define PCI_CONFIG_ADDRESS 0x0CF8u
+#define PCI_CONFIG_DATA    0x0CFCu
+
+/* 从 PCI 配置空间读 32 位字（机制 #1：0xCF8 写地址、0xCFC 读数据） */
+static uint32_t pci_read32(uint8_t bus, uint8_t device, uint8_t function, uint8_t offset)
+{
+    uint32_t address = 0x80000000u | ((uint32_t)bus << 16) | ((uint32_t)device << 11) |
+                       ((uint32_t)function << 8) | (uint32_t)(offset & 0xFCu);
+
+    outl(PCI_CONFIG_ADDRESS, address);
+    return inl(PCI_CONFIG_DATA);
+}
+
+/* 找显示控制器（class 0x0300）的 BAR0。QEMU 的标准 VGA 把它放在 0xFD000000，
+ * **dispi 的 0x0A 索引在 QEMU 上返回的是 framebuffer 大小（16 MiB），不是基址**，
+ * 所以基址只能从 PCI 配置空间取。 */
+static uint32_t pci_vga_bar0(void)
+{
+    for (uint8_t device = 0; device < 32u; device++) {
+        uint32_t vendor = pci_read32(0, device, 0, 0x00);
+        uint32_t class_code;
+
+        if ((vendor & 0xFFFFu) == 0xFFFFu) {
+            continue;
+        }
+        class_code = pci_read32(0, device, 0, 0x08) >> 16;
+        if ((class_code & 0xFF00u) != 0x0300u) {
+            continue;
+        }
+        {
+            uint32_t bar0 = pci_read32(0, device, 0, 0x10);
+            if ((bar0 & 0x01u) != 0) {        /* bit0 = 1 表示这是 IO 空间 */
+                continue;
+            }
+            return bar0 & 0xFFFFFFF0u;
+        }
+    }
+    return 0;
+}
+
 static uint16_t dispi_read(uint16_t index)
 {
     outw(VBE_DISPI_IOPORT_INDEX, index);
@@ -99,7 +139,11 @@ int vbe_set_mode(uint16_t width, uint16_t height, uint16_t bpp)
     current_height = height;
     current_bpp    = bpp;
     frame_pitch    = (uint16_t)((uint32_t)width * (bpp / 8u));
-    frame_base     = (uint32_t)dispi_read(VBE_DISPI_INDEX_FB_BASE) * 0x10000u;
+    frame_base     = pci_vga_bar0();
+    if (frame_base == 0) {
+        /* 没有 PCI 信息的模拟器才退回 dispi 的 64 KiB 单位字段 */
+        frame_base = (uint32_t)dispi_read(VBE_DISPI_INDEX_FB_BASE) * 0x10000u;
+    }
     return 0;
 }
 
@@ -111,4 +155,20 @@ uint32_t vbe_framebuffer(void)
 uint16_t vbe_pitch(void)
 {
     return frame_pitch;
+}
+
+uint32_t vbe_probe_framebuffer(void)
+{
+    uint32_t base = pci_vga_bar0();
+    return (base != 0) ? base : (uint32_t)dispi_read(VBE_DISPI_INDEX_FB_BASE) * 0x10000u;
+}
+
+void vbe_disable(void)
+{
+    if (!probe_ok) {
+        return;
+    }
+    dispi_write(VBE_DISPI_INDEX_ENABLE, 0);
+    frame_base  = 0;
+    frame_pitch = 0;
 }

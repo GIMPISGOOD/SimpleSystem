@@ -24,6 +24,9 @@
 
 void console_init(void);
 void console_clear(void);
+
+/* 换了显示后端之后整屏重画（像素模式切过去时屏幕是空的） */
+void console_redraw(void);
 void console_set_color(uint8_t fg, uint8_t bg);
 void console_putc(char c);
 void console_write(const char *text);

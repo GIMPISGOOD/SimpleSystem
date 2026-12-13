@@ -19,8 +19,9 @@ M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行�
   （M7 高内存窗口、M7.5 终端回看、B2 按需分页）、阶段 20–21（C1 文件流、D1 管道、
   D2 stdin）、阶段 E1（RTC + 真实 FAT 时间戳 + `date`）。
 - **最近一次验证**：全量矩阵 **143/143**（FAT32），主机单测 132 条。
-- **下一步**：`docs/ROADMAP.md` 的「阶段 22 — F1 VBE」。F1a（dispi 探测）已完成，
-  接着做 F1b（显示后端：文本/像素两套实现）。
+- **下一步**：`docs/ROADMAP.md` 的「阶段 22 — F1 VBE」。F1a（dispi 探测）与
+  F1b（显示后端，像素模式已成为默认）已完成，接着做 F1c（像素模式的光标、
+  反色状态条、按行滚屏）。
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
@@ -119,8 +120,13 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   跟着推、`new_lines` 记数，状态条显示 `(+N new)`；只有键盘输入（`console_view_reset()`）
   或 End 才回实时视图。改 console 的写入路径时别绕过 shadow，否则回看会花。
 - `tick <行数>` 是慢速输出源（每 ~30 ms 一行），专供 `scroll_sticky` 用例和手动演示。
-- VBE：只用 **Bochs/QEMU dispi**（IO 0x1CE/0x1CF，`kernel/drivers/vbe.c`）。`vbe_probe()`
-  在启动时读 ID（QEMU 给 0xB0C5），`vbe_set_mode()` 只在显示后端能画字之后才调用。
+- 显示：`kernel/drivers/display.c` 有两套后端（`text` 写 0xB8000 + CRTC；
+  `framebuffer` 走 dispi 1024x768x32）。`console.c` 只跟"字符单元"打交道，不碰显存。
+  framebuffer 的 LFB **基址从 PCI 配置空间读**（class 0x0300 的 BAR0）；
+  dispi 的 0x0A 索引返回的是大小不是基址。
+- **字符网格镜像在 0x80000**（`display.h` 的 `DISPLAY_MIRROR_BASE`），两种后端都写：
+  VBE 模式下 0xB8000 读不回来了，回归脚本靠这份镜像读屏（`pmemsave 0x80000 4000`）。
+- VBE：只用 **Bochs/QEMU dispi**（IO 0x1CE/0x1CF，`kernel/drivers/vbe.c`）。
   **不要回到 BIOS 的 `int 0x10/4F0x`**：SeaBIOS 的 vgabios 在这台 QEMU 上返回的信息块
   签名是 `VSTA`、模式列表也读不出来（F1a 试过，见 ROADMAP 阶段 22）。
 - 分页提示（`page_prompt`）遇到非翻页键会 `keyboard_ungetc()` 退回队列：预输入
@@ -219,6 +225,12 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 18. **`int 0x10/4F00` 的 VBE 信息块在这台 QEMU 上不可信**：签名读出来是 `VSTA`，
     模式列表逐项 `4F01` 全是废值（预填 0xAA 证明 BIOS 写过了，只是字段对不上）。
     要图形模式就用 dispi 端口，别在 stage2 里跟 BIOS 猜偏移。
+19. **dispi 的 `FB_BASE`（索引 0x0A）在 QEMU 上返回的是大小，不是基址**（16 MiB）。
+    照着它当物理地址映射，写进去的东西全在 0x01000000 附近，屏幕上漆黑一片。
+    基址只能从 PCI 配置空间读 class 0x0300 设备的 BAR0。
+20. **VBE 图形模式下 0xB8000 不再是普通内存**：`pmemsave 0xb8000` 读回全 0，
+    回归脚本会一条都读不到。字符网格镜像因此在 0x80000（见 `display.h`），
+    两种后端都写它。
 
 ## 7. 改哪里（recipe）
 
@@ -235,7 +247,7 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 | 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |
 | 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |
 | 加一个用户程序 | `programs/x.c` 写 `int main(...)`；构建自动链 `userlib/` 出 `build/programs/x.exe`。要加参数就用 `argv`（shell 的 `run x.exe a b` 会原样传进去） |
-| 改显示/图形模式 | `kernel/drivers/vbe.c`（dispi 端口）+ `kernel/include/vbe.h`；文本控制台在 `console.c` |
+| 改显示/图形模式 | `kernel/drivers/display.c`（两套后端）+ `kernel/include/display.h`；dispi 端口在 `vbe.c`；`console.c` 只管字符网格 |
 | 改终端（滚屏/历史/按键） | `kernel/drivers/console.c`（shadow+history 两层）、`kernel/drivers/keyboard.c`（扩展键）、`kernel/shell.c` 的 `read_line`（历史） |
 | 改盘内容 | `fsroot/`（文档）或 `programs/`（示例程序）；`mkdisk.py` 在构建时重新生成两套盘 |
 | 改构建断言 | `tools/check_layout.py`（子命令：kernel / program / boot / disk） |

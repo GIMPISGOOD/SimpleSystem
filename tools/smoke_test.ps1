@@ -242,7 +242,7 @@ function Send-Line([string]$text) {
 function Save-Screen([string]$tag) {
     $path = Join-Path $tempDir "vga_$tag.bin"
     Remove-Item $path -ErrorAction SilentlyContinue
-    $writer.WriteLine("pmemsave 0xb8000 4000 $path")
+    $writer.WriteLine("pmemsave 0x80000 4000 $path")
     Start-Sleep -Milliseconds 300
     Clear-Buffer
     return (Read-ScreenText $path)

@@ -1,0 +1,294 @@
+/* display.c — 显示后端：VGA 文本 或 dispi framebuffer
+ *
+ * 只有两个概念：**字符单元**（u16：低字节字符 + 高字节属性）和**一屏 2000 个
+ * 单元**。上层的 console 只管维护 shadow/history 并把这些单元交下来，不知道
+ * 屏幕究竟是 25 行文本还是 3 MiB 像素。
+ *
+ * 像素后端把 8x16 字形画成 640x400，居中放在 1024x768 里（左边 192、上边 184）。
+ * 同时**照抄一份到 0xB8000**：回归脚本用 `pmemsave 0xb8000 4000` 读屏，换了显示
+ * 后端不该让它重写。0xB8000 在图形模式下只是普通内存。
+ */
+#include "display.h"
+#include "font.h"
+#include "io.h"
+#include "paging.h"
+#include "string.h"
+#include "vbe.h"
+
+#define CRTC_INDEX_PORT 0x3D4
+#define CRTC_DATA_PORT  0x3D5
+
+#define DISPLAY_FB_BPP   32u
+#define DISPLAY_FB_BYTES ((uint32_t)DISPLAY_FB_WIDTH * DISPLAY_FB_HEIGHT * (DISPLAY_FB_BPP / 8u))
+#define DISPLAY_FB_PAGES (DISPLAY_FB_BYTES / PAGE_BYTES)
+
+/* 静态断言：窗口高端的那 768 个槽位必须装得下 framebuffer */
+typedef char display_lfb_fits_window[
+    (DISPLAY_FB_PAGES <= WINDOW_SLOTS - WINDOW_LFB_SLOT) ? 1 : -1];
+
+static int      kind;
+static uint32_t cursor_row;
+static uint32_t cursor_col;
+
+static volatile uint16_t *const vga = (volatile uint16_t *)DISPLAY_VGA_MEMORY;
+
+/* 两种后端都写这份镜像：测试脚本读它，人看的是 vga 或 framebuffer */
+static void mirror_cell(uint32_t index, uint16_t cell)
+{
+    DISPLAY_MIRROR[index] = cell;
+}
+
+/* ---------------- 文本后端 ---------------- */
+
+static void text_cursor_visible(int visible)
+{
+    outb(CRTC_INDEX_PORT, 0x0A);
+    outb(CRTC_DATA_PORT, visible ? 0x0D : 0x20);
+}
+
+static void text_move_cursor(uint32_t row, uint32_t col, int visible)
+{
+    uint16_t position = (uint16_t)(row * DISPLAY_COLS + col);
+
+    text_cursor_visible(visible);
+    outb(CRTC_INDEX_PORT, 0x0F);
+    outb(CRTC_DATA_PORT, (uint8_t)(position & 0xFF));
+    outb(CRTC_INDEX_PORT, 0x0E);
+    outb(CRTC_DATA_PORT, (uint8_t)((position >> 8) & 0xFF));
+}
+
+static void text_blit(const uint16_t *cells)
+{
+    for (uint32_t i = 0; i < DISPLAY_CELLS; i++) {
+        vga[i] = cells[i];
+        mirror_cell(i, cells[i]);
+    }
+}
+
+static void text_blit_line(uint32_t row, const uint16_t *cells)
+{
+    for (uint32_t col = 0; col < DISPLAY_COLS; col++) {
+        uint32_t index = row * DISPLAY_COLS + col;
+        vga[index] = cells[col];
+        mirror_cell(index, cells[col]);
+    }
+}
+
+static void text_put_cell(uint32_t index, uint16_t cell)
+{
+    vga[index] = cell;
+    mirror_cell(index, cell);
+}
+
+static void text_clear(uint16_t cell)
+{
+    for (uint32_t i = 0; i < DISPLAY_CELLS; i++) {
+        vga[i] = cell;
+        mirror_cell(i, cell);
+    }
+}
+
+/* ---------------- 像素后端 ---------------- */
+
+static uint8_t *fb;
+static uint32_t fb_pitch;
+static uint32_t layout_x;
+static uint32_t layout_y;
+
+/* 标准 VGA 16 色 → 0x00RRGGBB（与文本模式的观感一致） */
+static const uint32_t vga_palette[16] = {
+    0x000000u, 0x0000AAu, 0x00AA00u, 0x00AAAAu,
+    0xAA0000u, 0xAA00AAu, 0xAA5500u, 0xAAAAAAu,
+    0x555555u, 0x5555FFu, 0x55FF55u, 0x55FFFFu,
+    0xFF5555u, 0xFF55FFu, 0xFFFF55u, 0xFFFFFFu
+};
+
+static const uint8_t blank_glyph[FONT_GLYPH_BYTES] = { 0 };
+
+static const uint8_t *glyph_bits(uint8_t ch)
+{
+    if (ch < FONT_ASCII_FIRST || ch > FONT_ASCII_LAST) {
+        return blank_glyph;
+    }
+    return &font_8x16_ascii[(uint32_t)(ch - FONT_ASCII_FIRST) * FONT_GLYPH_BYTES];
+}
+
+static void fb_fill(uint32_t color)
+{
+    for (uint32_t y = 0; y < DISPLAY_FB_HEIGHT; y++) {
+        uint32_t *line = (uint32_t *)(fb + (uintptr_t)y * fb_pitch);
+        for (uint32_t x = 0; x < DISPLAY_FB_WIDTH; x++) {
+            line[x] = color;
+        }
+    }
+}
+
+static void fb_draw_cell(uint32_t index, uint16_t cell)
+{
+    uint32_t row = index / DISPLAY_COLS;
+    uint32_t col = index % DISPLAY_COLS;
+    const uint8_t *bits = glyph_bits((uint8_t)(cell & 0xFFu));
+    /* 单元布局：低字节字符、高字节属性（低半字节前景、高半字节背景） */
+    uint32_t fg = vga_palette[(cell >> 8) & 0x0Fu];
+    uint32_t bg = vga_palette[(cell >> 12) & 0x0Fu];
+    uintptr_t base = (uintptr_t)fb + ((uintptr_t)layout_y + row * DISPLAY_CELL_HEIGHT) * fb_pitch +
+                     ((uintptr_t)layout_x + col * DISPLAY_CELL_WIDTH) * 4u;
+
+    for (uint32_t gy = 0; gy < DISPLAY_CELL_HEIGHT; gy++) {
+        uint32_t *line = (uint32_t *)(base + (uintptr_t)gy * fb_pitch);
+        uint8_t pattern = bits[gy];
+
+        for (uint32_t gx = 0; gx < DISPLAY_CELL_WIDTH; gx++) {
+            line[gx] = ((pattern << gx) & 0x80u) ? fg : bg;
+        }
+    }
+}
+
+/* 把 LFB 映射进高内存窗口的保留槽位 */
+static int map_lfb(uint32_t physical)
+{
+    if (physical == 0 || (physical & (PAGE_BYTES - 1u)) != 0) {
+        return -1;
+    }
+    for (uint32_t page = 0; page < DISPLAY_FB_PAGES; page++) {
+        paging_window_map(WINDOW_LFB_SLOT + page, physical + page * PAGE_BYTES);
+    }
+    fb = (uint8_t *)paging_window_map(WINDOW_LFB_SLOT, physical);
+    return 0;
+}
+
+static void fb_blit(const uint16_t *cells)
+{
+    for (uint32_t i = 0; i < DISPLAY_CELLS; i++) {
+        fb_draw_cell(i, cells[i]);
+        mirror_cell(i, cells[i]);
+    }
+}
+
+static void fb_blit_line(uint32_t row, const uint16_t *cells)
+{
+    for (uint32_t col = 0; col < DISPLAY_COLS; col++) {
+        uint32_t index = row * DISPLAY_COLS + col;
+        fb_draw_cell(index, cells[col]);
+        mirror_cell(index, cells[col]);
+    }
+}
+
+static void fb_put_cell(uint32_t index, uint16_t cell)
+{
+    fb_draw_cell(index, cell);
+    mirror_cell(index, cell);
+}
+
+static void fb_clear(uint16_t cell)
+{
+    for (uint32_t i = 0; i < DISPLAY_CELLS; i++) {
+        mirror_cell(i, cell);
+    }
+    fb_fill(vga_palette[(cell >> 12) & 0x0Fu]);
+}
+
+/* ---------------- 对外接口 ---------------- */
+
+void display_init(void)
+{
+    kind = DISPLAY_TEXT;
+    cursor_row = 0;
+    cursor_col = 0;
+    fb = 0;
+    fb_pitch = 0;
+}
+
+int display_kind(void)
+{
+    return kind;
+}
+
+const char *display_name(void)
+{
+    return (kind == DISPLAY_FRAMEBUFFER) ? "framebuffer" : "text";
+}
+
+int display_try_framebuffer(void)
+{
+    if (kind != DISPLAY_TEXT) {
+        return kind;
+    }
+    if (!paging_enabled()) {
+        return kind;
+    }
+    if (vbe_probe() != 0) {
+        return kind;
+    }
+    if (vbe_set_mode((uint16_t)DISPLAY_FB_WIDTH, (uint16_t)DISPLAY_FB_HEIGHT,
+                     (uint16_t)DISPLAY_FB_BPP) != 0) {
+        vbe_disable();                  /* 失败就把卡交回文本模式 */
+        return kind;
+    }
+
+    fb_pitch = vbe_pitch();
+    if (fb_pitch == 0 ||
+        map_lfb(vbe_framebuffer()) != 0) {
+        vbe_disable();
+        return kind;
+    }
+
+    /* 字形网格居中：640x400 放进 1024x768 */
+    layout_x = (DISPLAY_FB_WIDTH - DISPLAY_COLS * DISPLAY_CELL_WIDTH) / 2u;
+    layout_y = (DISPLAY_FB_HEIGHT - DISPLAY_ROWS * DISPLAY_CELL_HEIGHT) / 2u;
+
+    kind = DISPLAY_FRAMEBUFFER;
+    fb_fill(vga_palette[0]);
+    return kind;
+}
+
+void display_blit(const uint16_t *cells)
+{
+    if (kind == DISPLAY_FRAMEBUFFER) {
+        fb_blit(cells);
+    } else {
+        text_blit(cells);
+    }
+}
+
+void display_blit_line(uint32_t row, const uint16_t *cells)
+{
+    if (kind == DISPLAY_FRAMEBUFFER) {
+        fb_blit_line(row, cells);
+    } else {
+        text_blit_line(row, cells);
+    }
+}
+
+void display_put_cell(uint32_t index, uint16_t cell)
+{
+    if (index >= DISPLAY_CELLS) {
+        return;
+    }
+    if (kind == DISPLAY_FRAMEBUFFER) {
+        fb_put_cell(index, cell);
+    } else {
+        text_put_cell(index, cell);
+    }
+}
+
+void display_clear(uint16_t cell)
+{
+    if (kind == DISPLAY_FRAMEBUFFER) {
+        fb_clear(cell);
+    } else {
+        text_clear(cell);
+    }
+}
+
+void display_set_cursor(int row, int col, int visible)
+{
+    cursor_row = (uint32_t)row;
+    cursor_col = (uint32_t)col;
+
+    /* 像素模式还没有块状光标（F1c）：先把位置记下来，别去碰 CRTC */
+    if (kind == DISPLAY_FRAMEBUFFER) {
+        return;
+    }
+    text_move_cursor(cursor_row, cursor_col, visible);
+}

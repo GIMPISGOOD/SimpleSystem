@@ -1038,7 +1038,7 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   `run a.exe | b.exe`；`cat`/`grep` 支持无参数读 stdin。回归用例 `pipe_grep`：
   `run cat.exe docs/notes.txt | grep.exe identity`。
 
-### 阶段 22 — F1：VBE 图形控制台（F1a 已完成）
+### 阶段 22 — F1：VBE 图形控制台（F1a、F1b 已完成）
 
 目标：把 80×25 文本模式换成像素 framebuffer，同时**不破坏**现有 143 项回归。
 
@@ -1067,20 +1067,36 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 真实硬件上需要回到 `int 0x10/4F0x`（或 VGA 硬件寄存器）——本项目以 QEMU 为准，
 这条留作已知限制。
 
-**F1b 显示后端**
-- 文件：新增 `kernel/drivers/display.c` + `include/display.h`（`display_init/clear/putc/scroll/cursor`）；
-  `console.c` 改为调用 display；文本后端 = 现有 VGA 逻辑，像素后端 = framebuffer + 8×16 字形上色。
-- 验收：两种模式都能启动并打印日志；文本模式回归不变；新增启动自检 `display: text|framebuffer`。
+#### 实现结果（F1b，已完成）
 
-**F1c 像素控制台的完整行为**
+1. **新增 `kernel/drivers/display.c` + `include/display.h`**：接口只有"字符单元"和
+   "一屏 2000 个单元"——`display_blit/blit_line/put_cell/clear/set_cursor`，外加
+   `display_kind()`。`console.c` 里再没有一处直接触碰 0xB8000 或 CRTC。
+2. **两种后端**：`text` 就是原来那套 VGA 逻辑搬过去；`framebuffer` 用 dispi 切
+   1024×768×32，把 8×16 字形画成 640×400 居中（左 192、上 184），颜色查标准 16 色
+   → 0x00RRGGBB 的映射表。
+3. **LFB 基址必须从 PCI 配置空间取**（class 0x0300 的 BAR0）。dispi 的 0x0A 索引
+   在 QEMU 上返回的是 framebuffer **大小**（16 MiB），当基址用会写到 0x01000000，
+   屏幕全黑——这是 F1b 卡得最久的一处。
+4. **字符网格镜像是测试接口**：0xB8000 在 VBE 模式下不再是普通内存，所以镜像改放
+   0x80000（内核镜像末端与栈 guard 之间的空闲低内存），两种后端都写。
+   `tools/smoke_test.ps1` 的 `Save-Screen` 读这里，143 项用例因此**一套断言跑两种后端**。
+5. 启动自检新增 `[ ok ] display: text 80x25` / `[ ok ] display: framebuffer 1024x768x32,
+   80x25 cells`；`vbe` 那行顺带报 LFB 基址。
+6. 切换时机在 `paging_init()` 之后（framebuffer 要映射），切完 `console_redraw()`
+   用 shadow 重画，所以开机横幅不会丢。
+
+**已知局限（留给 F1c）**：像素模式没有光标、回看状态条不反色、滚屏是整屏重画。
+
+**F1c 像素控制台的完整行为**（下一步）
 - 文件：`display.c`（像素滚屏、256 行回看、反色状态条、块状光标、`0xA0000` 字形读取换成
   构建期字形表 `font_8x16`）。
 - 验收：截图对比；`tick 200` + PageUp/Shift+Up 回看在像素模式下仍可用。
 
-**F1d 测试后端**
-- 文件：`console.c`（维护字符网格）、`tools/smoke_test.ps1`（`-Mode text|vbe`，
-  读屏方式二选一：读 `0xB8000` 或让内核把字符网格通过串口/调试口吐出来）、
-  `AGENTS.md`（说明两种模式怎么跑）。
+**F1d 两种后端的回归矩阵**
+- 字符网格镜像与"一套断言跑两种后端"在 F1b 就已经做了，F1d 只剩：
+  `tools/smoke_test.ps1` 加 `-Mode text|vbe`（文本模式用 `-vga cirrus` 之类没有
+  dispi 的卡起 QEMU），并把矩阵在两种后端下各跑一遍；`AGENTS.md` 说明怎么跑。
 - 验收：**143 项在 text 与 vbe 两种模式下都绿**；`README` 加截图。
 
 ## 8. 附录
