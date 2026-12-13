@@ -1,15 +1,18 @@
 # SYSTEM — 一个 x86-32 玩具内核
 
 从裸机引导到带交互式 shell 的 32 位内核：自带 FAT32/FAT16 文件系统驱动（含 MBR
-分区表、FSInfo、255 字符长名）、PS/2 键盘驱动、E820 内存布局查询，以及一套
+分区表、FSInfo、255 字符长名）、启动时上传的 VGA 8×16 字形（可一键退回 ROM 字形）、
+PS/2 键盘驱动、E820 内存布局查询、页表与用户地址空间（含两处 guard page），以及一套
 "用户段 + TSS + `int 0x80`"的 ring 3 执行环境。不用任何操作系统、libc 或运行时。
 
 ```
 [ ok ] GDT + TSS (ring 3 segments)
 [ ok ] IDT
 [ ok ] int 0x80 (DPL 3)
+[ ok ] paging + guard pages
 [ ok ] 8259A remap
 [ ok ] PS/2 keyboard (IRQ1)
+[ ok ] VGA font (CascadiaMono 14px)
 [ ok ] ATA disk
 [ ok ] FAT32 filesystem
 [ ok ] user program area (E820)
@@ -27,8 +30,10 @@ filesystem: FAT32, label 'SYSTEM'
 system> ls
 crash.bin             12300 bytes  [ro]
 DOCS                  <DIR>  [ro]
+fault.bin             12300 bytes  [ro]
+guard.bin             12300 bytes  [ro]
 hello.bin             12344 bytes  [ro]
-3 entries
+5 entries
 system> ls docs
 HELLO.TXT             450 bytes  [ro]
 NOTES.TXT             1164 bytes  [ro]
@@ -39,6 +44,15 @@ system> mkdir work
 created directory work
 system> rm docs/readme.txt
 rm: docs/readme.txt: read-only file
+system> cd docs
+system> pwd
+/docs
+system> df
+filesystem: FAT32, 512 byte clusters
+  clusters: 126976 total, 61 used, 126915 free
+  size: 63488 KiB, used 30 KiB, free 63457 KiB
+system> font
+font: custom 8x16, CascadiaMono 14px
 system> fstest big
 big: 131072 bytes across 256 clusters, read back byte for byte
 system> run hello.bin
@@ -46,6 +60,11 @@ Hello from ring 3!
 my cs = 0x001b, cpl = 3
 ...
 program exited with status 0
+system> run fault.bin
+about to write to 0x9000 from ring 3...
+[user] page fault: CR2=0x00009000 (protection violation, write, user)
+[user] program terminated: Page Fault (#14) at eip=0x00400021
+program exited with status -15
 ```
 
 自检行打印的是**实际挂载到的变体**：同一份内核既可以挂 FAT32 盘，也可以挂老式的
@@ -126,9 +145,6 @@ VMware 不能直接加载 raw 镜像，需要先转成 VMDK：
 > 重新构建时报"无法覆盖 system.iso"，是虚拟机还挂着这个 ISO。先在虚拟机里弹出光盘
 > 或关机，再运行构建。
 
-> 重新构建时报"无法覆盖 system.iso"，是虚拟机还挂着这个 ISO。先在虚拟机里弹出光盘
-> 或关机，再运行构建。
-
 ---
 
 ## 目录结构
@@ -152,8 +168,14 @@ kernel/
     isr.asm          48 个异常/IRQ 桩 + int 0x80 桩，统一栈帧
     idt.c            IDT 安装（含 DPL3 门）、中断分发、异常处理
     pic.c            8259A 重映射与屏蔽控制
+  mm/
+    paging.c         页目录 + 两张页表、恒等映射、用户区间检查、页表报告
+    fault.c          #PF：打印 CR2 与错误码，用户态杀程序 / 内核态停机
+    paging_test.c    24 条页表自检（哪些页该在、权限对不对、边界地址的答案）
   drivers/
     console.c        VGA 文本控制台 + kprintf
+    font.c           把 8x16 字形上传到 VGA 字符发生器（plane 2），可回退
+    font_8x16.c      由 tools/mkfont.py 生成的 95 个可打印 ASCII 字形
     keyboard.c       PS/2 键盘 IRQ1，扫描码集 1 → ASCII
     ata.c            ATA PIO，28 位 LBA
   fs/
@@ -168,15 +190,18 @@ kernel/
 programs/
   hello.c            ring 3 示例：打印、算数、拒绝非法指针、sys_exit
   crash.c            故意触发 #GP，验证"只杀程序不杀内核"
+  fault.c            故意写内核地址 0x9000，验证分页挡住 ring 3（#PF）
+  guard.c            故意把 esp 挪到用户栈 guard 页，验证栈溢出会被抓住
 tools/
   mkdisk.py         把 fsroot/ 打包成 FAT16 / FAT32 镜像（--fat 16|32）
+  mkfont.py         把 TTF 或 PSF2 光栅化成 8x16 字形表（生成 kernel/drivers/font_8x16.c）
   mkiso.py          调 oscdimg 打包 ISO（ISO 被虚拟机占用时给可读的提示）
-  check_layout.py   构建期断言：链接地址、镜像覆盖、栈顶、分区表与 BPB 自洽
+  check_layout.py   构建期断言：链接地址、镜像覆盖、栈顶、页表对齐、分区表自洽
   check_ascii.py    检查会被打印的字符串是否为 ASCII
   smoke_test.ps1    QEMU 端到端回归测试（自己探测盘是 FAT16 还是 FAT32）
 fsroot/             数据盘内容：DOCS/ 放文档，根目录放示例程序
 docs/
-  ROADMAP.md        各阶段的实现方案与路线图（阶段 0--3 已实施）
+  ROADMAP.md        各阶段的实现方案与路线图（阶段 0--6 已实施）
 ```
 
 ---
@@ -185,19 +210,30 @@ docs/
 
 | 命令 | 说明 |
 |------|------|
-| `help` | 列出所有命令 |
-| `ls [路径]` | 列出目录内容，如 `ls`、`ls docs`；只读项标 `[ro]` |
-| `cat <文件>` | 打印文件内容，如 `cat docs/notes.txt` |
+| `help [命令]` | 列出所有命令；`help ls` 给出单条命令的用法与提示 |
+| `ls [路径]` | 列出目录内容，每页 20 条；只读项标 `[ro]` |
+| `cd [目录]` / `pwd` | 切换 / 打印当前目录；`cd` 不带参数回到 `/`，支持 `.` 与 `..` |
+| `cat <文件>` | 打印文件内容，每页 22 行（超过一页时提示 `-- more --`） |
 | `write <文件> [文本...]` | 创建或覆盖文件，如 `write notes.txt hello` |
 | `rm <文件>...` | 删除文件，可以一次删多个 |
 | `mkdir <目录>` | 新建目录，父目录必须已存在 |
 | `rmdir <目录>` | 删除空目录（非空会被拒） |
+| `df` | 容量与占用：总簇数 / 已用 / 空闲 |
+| `echo [文本...]` | 打印参数，便于一眼看出分词结果 |
 | `run <文件.bin>` | 在 ring 3 运行一个平铺二进制程序 |
 | `mem` | 打印 E820 内存表（64 位地址） |
+| `paging` | 打印页表实况（CR3/CR0、每段连续映射）并跑 24 条自检 |
 | `info` | 磁盘型号、容量、FAT 变体、簇大小、空闲簇 |
-| `fstest [big\|names\|fill]` | 文件系统自检（见下面的"测试"一节） |
+| `font [rom\|custom]` | 切换 8×16 字形；`font rom` 退回 VGA ROM 字形 |
+| `fstest [big\|names\|many\|fill]` | 文件系统自检（见下面的"测试"一节） |
 | `clear` | 清屏 |
 | `reboot` | 重启机器 |
+
+`ls` 与 `cat` 都是**分页**而不是截断：超过一屏时输出 `-- more --`，空格继续、
+`q` 退出。这两个命令以前分别是"只列 32 项"和"只读 2047 字节"，都是静默丢数据。
+提示只在**确实还有内容**时出现：`cat` 用 `fs_stat` 拿到文件大小来判断，`ls` 多取
+一项来判断——正好一页的文件或目录不会要求多按一次键（那个多余的按键会待在键盘
+队列里，把下一条命令的头几个字符吃掉）。
 
 随盘文件（文档和示例程序）都带 FAT 只读位：`rm` 和 `write` 会回答
 `read-only file`。它们是 `mkdisk.py` 从 `fsroot/` 生成的，要改就改仓库再重新构建。
@@ -259,6 +295,53 @@ system> write "my report.txt" hello
 上限只写在两个常量里（`FS_NAME_MAX` 与 `LFN_MAX_ENTRIES`），其余代码按长度算。
 `fstest names` 同时验证边界的两个方向：255 个字符能建、能 stat、能列出、能删，
 256 个字符必须报 `invalid name`（而不是悄悄截断成 255 个字符写进去）。
+
+---
+
+## 字体：启动时换掉那 4 KiB 字形
+
+改观感最省的做法不是上帧缓冲，而是换字形：VGA 文本模式的字形不在显存（`0xB8000`）
+里，而在"字符发生器"的 plane 2——一块 RAM。开机时按下面的顺序把它换成自己的：
+
+1. 备份 ROM 字形（可随时写回去，`font rom` 一句话回退）；
+2. 把 Sequencer / Graphics Controller 切成"只访问 plane 2"，CPU 从 `0xA0000` 就能读写；
+3. 写 4 KiB，再把寄存器**原样还原**（先读出来存好，不写死"标准值"）。
+
+因为文本模式是扫描时实时查字形表，切换后整屏——包括已经画好的文字——会立刻按新
+字形重画。这同时是"寄存器都还原对了"的最好证据。
+
+### 生成：`tools/mkfont.py`
+
+[kernel/drivers/font_8x16.c](kernel/drivers/font_8x16.c) 是**生成好并提交**的源文件，
+不是构建产物：
+
+```
+python tools/mkfont.py --ttf C:\Windows\Fonts\CascadiaMono.ttf   # 默认参数
+mingw32-make font                                               # 同上，走 make
+python tools/mkfont.py --psf2 assets/fonts/terminus-8x16.psf2   # 换位图字体
+```
+
+不让构建时生成的理由：它依赖开发机上有没有那套字体文件。放进构建，换台机器就编
+不过、或者编出不同的字节——"同样的源码"就不再等于"同样的镜像"了。生成器留在仓
+库里，所以随时可复现，也能换成别的字体（`--psf2` 那条路径连 Pillow 都不需要）。
+生成器自己会挡住两类失败：某个可打印字符**整格空白**（字形丢了）或**整格全亮**
+（阈值调错，变成方块）。
+
+许可：默认字形来自 Cascadia Mono（SIL OFL-1.1），生成的文件头里写明了来源与生成
+命令；要公开发布镜像时把那份许可一起附上。想完全避开这个问题就换 Terminus
+（同样 OFL）或任何 8×16 PSF2。
+
+### 两个只有动手做才会发现的坑
+
+**1. 字符发生器按 32 字节一个字符寻址。** 地址 = `字符码 * 32 + 行号`，所以 plane 2
+是 8 KiB；8×16 的字体只占每个槽的前 16 字节。把 4 KiB 按 16 字节步长直接拷进去，
+屏幕上每个字符都会显示"前一个字符的后半截 + 自己的前半截"——文本全花（第一次截
+屏就是这样）。`font.c` 读写时都按 32 字节步长展开/收紧。
+
+**2. 垂直方向必须按基线对齐。** 用"每个字形的墨迹框顶部"对齐看着没问题（大写字
+母确实顶在上边），但 `.` `,` `_` 的墨迹本来就在底部，会被推到单元格顶部——
+`HELLO.TXT` 里的点会飘到中间。改成按基线摆（Pillow 的 `anchor="ls"`）、只对水平
+方向做墨迹居中之后才对。
 
 ---
 
@@ -333,10 +416,136 @@ system> ls
 内核只终止这一个程序，shell 继续可用：异常处理看到 `cs` 的 CPL=3，就把栈直接
 恢复到 `program_run` 的调用点，退出码是 `-(向量号 + 1)`。
 
-**这个阶段的已知限制**：没有分页，ring 3 仍然能读写内核内存、直接跳到内核代码里
-执行。M1 买到的是**特权隔离**（不能关中断、不能碰端口、只能通过系统调用请求服务），
-不是内存隔离；程序死循环也仍然会卡住整个机器。前者是 M2（分页）要解决的，后者是
-M3（定时器 + 抢占）要解决的。
+**这个阶段（M1）的边界**：`#GP` 挡的是"特权指令"，不是"内存"。M1 没有分页，
+ring 3 的指针仍然指向与内核同一份物理内存——只是因为"程序不去写"，`0x9000`
+才没有被改掉。内存隔离是下一节（M2）的事；程序死循环会卡住整机则留到 M3。
+
+---
+
+## 分页与内存隔离（M2）
+
+M2 把"信任程序"换成"不信任程序"。页目录 + 两张页表放在 `.bss` 里，搭好之后
+一次都不改（没有按需分页、没有换出、没有堆），`CR0.PG` 一开，整张地图就生效：
+
+| 虚拟地址 | 页数 | 权限 | 用途 |
+|----------|------|------|------|
+| `0x00000000`–`0x00084000` | 132 | 内核 rw | 内核镜像、`boot_info`、E820 表、引导器 |
+| `0x00084000`–`0x00085000` | 1 | **不映射** | 内核栈 guard |
+| `0x00085000`–`0x00100000` | 123 | 内核 rw | 内核栈（44 KiB）、VGA `0xB8000`、字形平面 `0xA0000` |
+| `0x00400000`–`0x00480000` | 128 | **用户 rw** | 程序镜像窗口 |
+| `0x007F0000`–`0x00800000` | 16 | **用户 rw** | 用户栈（栈顶 `0x800000`） |
+| `0x007EF000`–`0x007F0000` | 1 | **不映射** | 用户栈 guard |
+| 其余 | — | 无页表项 | 访问即 `#PF` |
+
+映射是**恒等**的（虚拟地址 == 物理地址）：没有物理页分配器，"把某页映射到别处"
+这件事本身没有意义。恒等映射的好处是打开 `CR0.PG` 的前后逐字节等价——除了权限，
+什么都没变——风险最小。
+
+只有两张页表不是巧合：程序窗口（512 KiB）与用户栈（64 KiB）恰好同属页目录的
+`1` 号项（`0x400000`–`0x7FFFFF`），所以它们共用一张表。这条"省一张页表"的巧合被
+写成了编译期断言：哪天上限一改就会编不过，而不是静默映射到别处。
+
+### ring 3 写内核地址会怎样
+
+`run fault.bin` 往 `0x9000` 写一个字节：
+
+```
+system> run fault.bin
+about to write to 0x9000 from ring 3...
+[user] page fault: CR2=0x00009000 (protection violation, write, user)
+[user] program terminated: Page Fault (#14) at eip=0x00400021
+program exited with status -15
+system> ls
+```
+
+三个信息拼起来就是全部诊断：**CR2** 是出错的线性地址（它只在寄存器里，不在栈帧
+里），括号里三位是错误码——页存在但权限不够（`protection violation`）还是压根不存在
+（`page not present`）、读还是写、内核态还是用户态。同样是"程序死了"，原因完全不同：
+
+```
+system> run guard.bin
+about to set esp below the user stack...
+[user] page fault: CR2=0x007ef000 (page not present, write, user)
+[user] program terminated: Page Fault (#14) at eip=0x0040001a
+program exited with status -15
+```
+
+`guard.bin` 把 `esp` 挪到 `0x7EF000`（用户栈下面那一页，故意不映射）再写。这就是
+"栈溢出"的终点：真实的溢出一帧一帧压下去，第一页越界就撞在这里，而不是静默改写
+别的内存。
+
+内核自己踩到未映射地址则是另一种收场——没有"杀掉内核再继续"这回事：
+
+```
+[kernel] page fault: CR2=0x00100000 (page not present, write, supervisor)
+ *** SYSTEM HALTED ***
+ Exception 14: Page Fault
+   error=0x00000002  eip=0x0000e0a7  cs=0x0008  eflags=0x00010046
+ System halted.
+```
+
+这条是用一次性补丁验过的（往 `0x100000` 写一个 dword），补丁没有留在仓库里。
+
+### 系统调用入口也换成了页表检查
+
+`SYS_WRITE` 不再相信"地址落在某个范围内"这种约定，而是逐页查页表项的 P/U/W：
+
+```c
+/* M1：范围检查，只是约定 */
+if (address >= PROGRAM_BASE && end <= PROGRAM_BASE + PROGRAM_MAX_BYTES) ...
+/* M2：问页表本人 */
+return paging_user_range_ok(address, length, /* need_write = */ 0);
+```
+
+所以 `hello.bin` 里那句 `write to kernel memory rejected: yes` 现在是同一个地址的
+两层保护：程序根本写不进去（`#PF`），系统调用也不肯替它读。
+
+### `paging` 命令：证明它真的按以为的那样映射
+
+分页最难的从来不是写出来，而是**证明**。屏幕上看不出区别——漏映射一页和映射错一页
+都要等到某个程序踩上去才暴露，而那时现场已经没了。所以有一条 `paging` 命令：
+
+```
+system> paging
+paging: CR3=0x00020000  CR0=0x80010011  (PG=1, WP=1)
+  0x00000000-0x00084000  supervisor rw     132 pages
+  0x00084000-0x00085000  not mapped          1 page
+  0x00085000-0x00100000  supervisor rw     123 pages
+  0x00100000-0x00400000  not mapped        768 pages
+  0x00400000-0x00480000  user rw           128 pages
+  0x00480000-0x007f0000  not mapped        880 pages
+  0x007f0000-0x00800000  user rw            16 pages
+  above 0x00800000: no page tables at all
+paging checks: 24 passed, 0 failed
+```
+
+上半段是从页表里**扫出来**的（不是把上面那张表抄一遍），所以它和实际生效的映射
+不可能不一致。下半段是 24 条自检：3 条状态（`CR0.PG`、`CR3` 对齐、软件标志）、
+13 条按地址的探针（每段的第一页/最后一页/紧挨着的下一页、两处 guard、1 MiB 以上）、
+8 条区间检查（整个窗口可写、跨页缓冲区、内核地址必须被拒、`0xFFFFFFF0 + 0x20`
+不能因为回绕而被当成合法区间……）。
+
+### 两个只有动手才会发现的坑
+
+**1. 页地址不能和字节地址比大小。** `paging_user_range_ok()` 的循环原本是
+`if (page >= address + length - 1) return 1;`——左边是页起始地址，右边是字节地址。
+区间正好终止在映射区最后一行时，循环会多走一页：`0x400000 + 512 KiB` 的最后一步去查
+`0x480000`，那页不存在，于是"整个程序窗口可写"被拒。症状极其隐蔽：`hello.bin` 的
+静态字符串照常打印（下一页恰好也在映射里），但 `write_uint()` 用栈上的
+`char buffer[12]` 就静默丢字符——屏幕上出现 `my cs = , cpl =`。
+修法是把两端都换算成页起始地址；而**这个 bug 是 `paging` 的自检抓到的**，"整段窗口
+可写"和"跨页缓冲区"两条探针就是为它留的。
+
+**2. 内核栈 guard 只能防"静默改内存"，不能恢复。** 32 位保护模式没有 IST：栈指针
+已经掉进 guard 页时，压中断帧本身会再触发一次异常（#DF）。它把"栈长进内核数据"的
+静默故障变成一次可见的异常，这已经比 M1 好，但别指望它能打印出漂亮现场。
+真正的解法是每进程独立内核栈 + 更大的预留（M4）。
+
+页目录与页表的**对齐**也值得一提：`CR3` 的低 12 位是标志位，装一张错位的表只会
+表现为开机即三重故障，没有任何现场可查。所以这条不放在运行期，而是放进构建期断言
+（`check_layout.py`）：镜像末端不得越过 guard 页、三个页表符号必须 4 KiB 对齐且互不
+重叠。两条都用"故意破坏"验过——把 `aligned(4096)` 改成 16 会得到
+`user_table is at 0x1D010, not 4096-byte aligned`。
 
 ---
 
@@ -348,20 +557,28 @@ M3（定时器 + 抢占）要解决的。
 0x05000   E820 表       最多 64 条，每条 24 字节
 0x07C00   stage1        引导扇区
 0x07E00   stage2        最小 GDT + 进入保护模式
-0x09000   kernel        内核镜像（.text 起点），含 GDT/TSS、IDT 和用户态入口栈
-0x90000   内核栈顶      ESP 初始值，向下生长
+0x09000   kernel        内核镜像（.text 起点），含 GDT/TSS、IDT、页表和用户态入口栈
+0x1E000   user_table    用户页表（映射 0x400000--0x7FFFFF），见 `paging`
+0x1F000   kernel_table  内核页表（映射 0--1 MiB，0x84000 一页除外）
+0x20000   page_directory 页目录（CR3 指向它，只有 0 号和 1 号项非零）
+0x84000   内核栈 guard  —— 不映射
+0x90000   内核栈顶      ESP 初始值，向下生长（可用 44 KiB）
 0xB8000   VGA 文本缓冲
 0x400000  程序镜像      run 加载的平铺二进制，最大 512 KiB
+0x7EF000  用户栈 guard  —— 不映射
 0x7F0000  用户栈        64 KiB，栈顶 0x800000，向下生长
 ```
+
+镜像末端（含 `.bss`）目前是 `0x46824`，离第一个 guard 页还有 240 KiB 余量。
 
 为什么内核有两块栈：`0x90000` 是 `_start` 拿到的引导栈，shell 的整条调用链都压在
 它下面；TSS 的 `esp0` 指向 `.bss` 里另一块 16 KiB 的栈，用户态被中断或执行
 `int 0x80` 时 CPU 从 `esp0` 开始压栈。两块不能是同一处——否则压进去的栈帧会正好
 覆盖 shell 里挂起的调用帧，程序退出后回到的就是一个被写烂的现场。
 
-`tools/check_layout.py` 会断言内核镜像末端（含 `.bss`）留在 `0x90000` 之下，保证这两块栈不会
-互相踩到。
+`tools/check_layout.py` 会断言内核镜像末端留在 **guard 页 `0x84000`** 之下（以前是
+`0x90000`；有了 guard 页之后那条线往前挪了一页，否则镜像本身会长进不映射的区域），
+并且断言页目录与两张页表 4 KiB 对齐、互不重叠。
 
 `0x9000` 这个地址由三处约定共同保证，`check_layout.py` 会逐一断言：
 
@@ -376,7 +593,7 @@ M3（定时器 + 抢占）要解决的。
 
 **构建声明只有一个来源**。所有规则都在 `Makefile` 里，`build.ps1` 只负责找到
 `mingw32-make` 并把 `-Clean`/`-Run` 转过去——两套构建脚本迟早会分叉（改了一边忘
-了另一边）。四条布局断言住在 `tools/check_layout.py`，make 和 PowerShell 调的是
+了另一边）。布局断言住在 `tools/check_layout.py`，make 和 PowerShell 调的是
 同一份。数据盘不做增量：`fsroot/` 里有带空格的文件名，make 的 `$(wildcard)` 会被
 空格切碎，而重建整个盘只要 0.08 秒，用 `FORCE` 更简单也更可靠。
 
@@ -436,6 +653,17 @@ M3（定时器 + 抢占）要解决的。
 其余全部共用；`volume_start` 把"卷从哪里开始"变成一个字段，于是 superfloppy 和
 分区卷走同一条代码路径。这也是为什么"加 FAT32"没有变成"第二份文件系统"。
 
+**超出一屏就分页，不截断**。`ls` 与 `cat` 以前各有一次静默丢数据：`ls` 只列 32
+项、`cat` 只读 2047 字节，多出来的部分连提示都没有。现在的做法是"一页 + `-- more --`
++ 空格继续"：`fs_list()` 多了 `skip` 参数（分页取下一页），新增 `fs_read_at()`
+按偏移读（不再需要把整个文件塞进固定缓冲）。分页提示会被退格擦掉，所以它不占屏
+幕行数，也不会在日志里留下"半个提示"。
+
+**`cd` 住在 shell 里，不在文件系统里**。`current_dir` 是 shell 的一个静态字符串，
+所有命令先把它和参数拼成绝对路径（顺便折叠 `.` 和 `..`）再交给 `fs_*` 层。
+cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去；现在放进 FS 层只会
+让"文件系统"多背一个它不该有的概念。
+
 **防误删靠属性，不靠目录**。随盘文档和示例程序都带 FAT 只读位（0x01），`rm` 和
 `write` 直接拒绝。把文档放进 `DOCS/` 只是让根目录干净，真正挡住手滑的是属性——
 而且它是标准 FAT 语义，Windows 资源管理器显示成"只读"，7-Zip 也认得。
@@ -453,6 +681,24 @@ M3（定时器 + 抢占）要解决的。
 读取时用 LFN 里的校验和比对短名，校验不过就退回短名——这样即使遇到别的系统
 写的、LFN 损坏的镜像，也仍然能按短名访问文件。
 
+**分页是恒等映射，而且一次都不改**。没有物理页分配器，"映射到别处"没有意义；
+恒等映射让打开 `CR0.PG` 前后逐字节等价，风险最小。页表搭一次用到底，所以
+`invlpg` 都不需要——`mov cr3` 自己就把 TLB 冲干净了。按需映射留给 M4：
+有了每进程地址空间，才谈得上"分配一个新页再填进去"。
+
+**内核区只映射到 1 MiB**。多映射一段看起来无害，代价是内核里写错指针（比如
+`0x200000`）变成"悄悄改掉某块没人用的物理内存"，要等到很久以后才炸。只映射真正
+用到的 1 MiB，错误立刻变成一条带 `CR2` 的 `#PF`。这条同样适用于用户程序：
+`0x480000` 以上没有页表项，越界就是越界，不会"恰好还能用"。
+
+**guard 页比"大一点的内存"便宜得多**。内核栈下面一页不映射，栈就只剩 44 KiB 可用；
+换来的是栈溢出从"静默覆盖内核数据"变成一条可见异常。代价（shell 与 `fstest` 的
+大缓冲必须放 `.bss`）是明账：`pattern_buffer` 那 128 KiB 从来就在 `.bss` 里。
+
+**页表的对齐放在构建期断言里**。`CR3` 错位只会表现为开机即三重故障，运行期没有
+任何现场可查；而 `nm` 一眼就能看出符号是不是 4 KiB 对齐。能用构建期抓住的东西
+不要留给运行期，这条和"分区偏移算错"是同一类问题。
+
 ---
 
 ## 范围（有意不做的部分）
@@ -462,7 +708,9 @@ M3（定时器 + 抢占）要解决的。
 | 改名 / 截断 / 复制 | 只做了"建文件、覆盖、删除、建目录、删目录"这几件事 |
 | 崩溃一致性 | 写到一半掉电可能留下孤儿簇，没有日志或双写 |
 | FAT12 / exFAT / 多卷 | 变体只有 FAT16 与 FAT32 两种；`g_fat` 是单卷的 |
-| 分页 / 内存隔离 | M2 的事：现在 ring 3 仍能直接读写内核内存 |
+| 校验 FAT 非法字符（`* ? : < > \|`） | 这些名字 Windows 建不出来；真要互操作再补 |
+| 按需分页 / 换出 / 堆 | 分页只有一张静态表；物理页分配器与 `SYS_BRK` 留给 M4 |
+| 用户程序之间互相隔离 | 单任务：一次只有一个程序，地址空间是固定的一段 |
 | 多任务 / 抢占 | M3 的事：没有定时器，程序死循环会卡住整个系统 |
 | 程序读写文件 | 只有 `exit` 和 `write` 两个系统调用，文件相关调用留给 M4 |
 | 定时器 IRQ | 除 IRQ1 外全部屏蔽，shell 不需要 tick |
@@ -473,42 +721,58 @@ M3（定时器 + 抢占）要解决的。
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 43 项：文件系统读写、
-只读属性、目录增删、长文件名、ring 3 与系统调用、大文件、255 字符名、满盘。
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 76 项：文件系统读写、
+只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、页表自检、字形切换、
+`cd`/`pwd`/`df`、`help <cmd>`、`ls`/`cat` 分页、大文件、255 字符名、满盘。
 
 脚本会**先自己解析镜像的分区表与 BPB**，判断这是 FAT32 还是 FAT16 盘，再据此
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                      # FAT32 + MBR，43 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，43 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，76 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，76 项
 ```
 
 ```
 测试盘: disk.img  FAT32, 126976 个簇 × 512 字节, 卷起点 LBA 2048
-[ 1/43] PASS  boot           包含 'FAT32 filesystem'
-[ 2/43] PASS  help           包含 'list all commands'
+[ 1/76] PASS  boot           包含 'FAT32 filesystem'
+[ 2/76] PASS  boot_font      包含 'VGA font ('
+[ 3/76] PASS  boot_paging    包含 'paging + guard pages'
+[ 4/76] PASS  help           包含 'list all commands'
 ...
-[10/43] PASS  ls_ro          包含 '[ro]'
-[11/43] PASS  rm_ro          包含 'read-only file'
-[12/43] PASS  write_ro       包含 'read-only file'
-[13/43] PASS  rmdir_file     包含 'not a directory'
-[14/43] PASS  mkdir          包含 'created directory work'
+[19/76] PASS  many           包含 'created 25 files'
+[20/76] PASS  ls_more        包含 '-- more --'
+[21/76] PASS  ls_page2       包含 '25 entries'
+[30/76] PASS  font_rom       包含 'font: VGA ROM 8x16'
 ...
-[26/43] PASS  run            包含 'Hello from ring 3!'
-[27/43] PASS  run_ring3      包含 'cs = 0x001b'
+[57/76] PASS  run_pf_cr2     包含 'CR2=0x00009000'
+[58/76] PASS  run_pf_cause   包含 'protection violation, write, user'
+[59/76] PASS  run_pf_exit    包含 'program exited with status -15'
+[60/76] PASS  run_guard_cr2  包含 'CR2=0x007ef000'
 ...
-[38/43] PASS  fstest_big     包含 'read back byte for byte'
-[39/43] PASS  fstest_names   包含 '255 chars created'
-[40/43] PASS  fstest_256     包含 '256 chars rejected'
-[42/43] PASS  fstest_fill    包含 'free clusters back to'
-[43/43] PASS  after_fill     包含 'DOCS'
+[68/76] PASS  paging_pass    包含 'paging checks:'
+[69/76] PASS  paging_fail    包含 ', 0 failed'
+...
+[75/76] PASS  fstest_fill    包含 'free clusters back to'
+[76/76] PASS  after_fill     包含 'DOCS'
 ```
 
-`run_ring3` 校验程序自己读出的 `cs`，`alive` 在崩溃之后接着执行 `ls`——这两条
-一起证明了"确实进了用户态"和"用户态崩溃没有带走内核"。
+`run_ring3` 校验程序自己读出的 `cs`，`alive` 在两次崩溃（`#GP` 与 `#PF`）之后
+接着执行 `ls`——这几条一起证明了"确实进了用户态"、"用户态崩溃没有带走内核"。
 
-### 三组自检：`fstest`
+分页的用例刻意拆成两条：`ls_more`/`cat_more` 只断言 `-- more --` 出现（此时 shell
+停在提示上，屏幕不再变化，抓屏是确定的），下一条只发送一个空格、断言"继续之后才能
+看到的文字"（`25 entries` / 最后一页的内容）。这样即使分页坏成"一次性全打印"，
+第一条也会失败，而不是被第二条悄悄放过。
+
+`paging_fail` 断言的是 `, 0 failed` 而不是 `24 passed`：以后往探针表里加条目不用
+回来改回归脚本。两种 `#PF` 各断言三件事（`CR2` 的值、错误码的解读、退出码 `-15`），
+因为"程序死了"和"程序因为什么死了"是两件事。
+
+`pwd` 的三个用例把期望写成"换行 + 路径 + 两个空格"（例如 `'\n/a/b  '`），因为显存
+抓出来是 80 列定宽的，只有这样才能把 `/a` 与屏幕上残留的 `/a/b` 区分开。
+
+### 自检：`fstest`
 
 有三件事用 shell 的 `write` 表达不了（它一次只写 511 字节的文本），但它们正是
 FAT32 阶段最需要证明的路径，所以做成了内核里的诊断命令：
@@ -517,6 +781,7 @@ FAT32 阶段最需要证明的路径，所以做成了内核里的诊断命令�
 |--------|----------|------------|
 | `fstest big` | 一次写 128 KiB 再逐字节读回（512 字节簇下跨 256 个簇），校验链分配、按链写、按链读、`stat` 的大小、删除 | `big: 131072 bytes across 256 clusters, read back byte for byte` |
 | `fstest names` | 255 字符名能建/stat/列出/删；256 字符必须报 `invalid name` | `names: 255 chars created, stat, listed and deleted; 256 chars rejected` |
+| `fstest many` | 建一个 25 个文件的目录给 `ls` 分页用（`fstest many clean` 删掉） | `many: created 25 files in many (ls it to see paging)` |
 | `fstest fill` | 把盘写到满（必须返回"空间不足"），再把文件与目录全部删掉，**空闲簇数必须回到原值** | `fill: 495 files of 128 KiB, full, then free clusters back to 126915` |
 
 `fill` 是所有失败的照妖镜：簇链释放漏了一个、FSInfo 计数错了一位、目录扩簇没收
@@ -525,6 +790,21 @@ FAT32 阶段最需要证明的路径，所以做成了内核里的诊断命令�
 
 写测试会改动数据盘，所以每次都先把镜像复制一份再跑，保证测试可重复、仓库里的
 镜像不被污染。
+
+### 自检：`paging`
+
+分页没有"看得见"的行为，所以它自带一张断言表（`kernel/mm/paging_test.c`）：
+13 条按地址的探针 + 8 条区间检查 + 3 条状态检查，共 24 条，全过时只打一行。
+
+| 检查什么 | 例子 |
+|----------|------|
+| 该在的页在不在、权限对不对 | 程序窗口第一页/最后一页必须是 `user rw`；内核镜像那页必须 **不是** user |
+| 该没有的页是不是真的没有 | 两处 guard 页、`0x480000`（窗口之外）、`0x100000`（1 MiB 以上）|
+| 区间检查的边界答案 | 整个 512 KiB 窗口可写；跨页缓冲区可读；内核地址必须被拒；`0xFFFFFFF0 + 0x20` 不能因为回绕被当成合法区间 |
+
+这 24 条不是装饰：`paging_user_range_ok()` 里"页地址与字节地址比大小"那个 bug
+就是被"整个窗口可写"这条抓出来的（见"分页与内存隔离"一节），症状表现为
+`hello.bin` 打印 `my cs = , cpl =`——少了个数字。
 
 ### 用 7-Zip 独立校验
 
@@ -552,8 +832,12 @@ Cluster Size = 2048     Label = SYSTEM
 
 ## 路线图
 
-M1 已经完成（ring 3 + `int 0x80`），阶段 0–3（构建增量化、文件系统结构重构、
-文件系统能力、FAT32 + MBR）也都已完成。后续阶段——字体、命令补齐，以及分页（M2）、
-定时器与抢占（M3）、进程（M4）、ELF32 与 libc（M5）——写在
+M1 已经完成（ring 3 + `int 0x80`），阶段 0–6 也都已完成：构建增量化、文件系统结构
+重构、只读属性与目录、FAT32 + MBR、字体、命令补齐与分页、**分页与内存隔离（M2）**。
+接下来是定时器与抢占（M3）、进程（M4）、ELF32 与 libc（M5）——方案写在
 [docs/ROADMAP.md](docs/ROADMAP.md)：每个阶段都带设计、改动文件、验收标准和风险。
+
+下一个里程碑是 M3：PIT 100 Hz + 时间片，让 `run` 一个死循环程序不再挂死整机。
+它是 M2 之后最便宜的一步——只需要一个新的 IRQ 和一个 deadline 检查，
+上下文切换仍然留给 M4 与进程表一起做。
 

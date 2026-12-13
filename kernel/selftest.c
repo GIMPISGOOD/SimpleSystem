@@ -22,6 +22,8 @@
 #define FILL_BYTES       (128u * 1024u)
 #define FILL_DIR         "filltest"
 #define FILL_MAX_FILES   2048
+#define MANY_DIR         "many"      /* ls 分页用的样本目录 */
+#define MANY_FILES       25
 #define NAME_LIMIT       255
 
 /* 128 KiB 的测试数据。放 .bss 而不是栈上：内核栈只有 16 KiB。 */
@@ -56,6 +58,25 @@ static void fill_name(char *out, int index)
     }
     out[length++] = (char)('0' + (index / 1000) % 10);
     out[length++] = (char)('0' + (index / 100) % 10);
+    out[length++] = (char)('0' + (index / 10) % 10);
+    out[length++] = (char)('0' + index % 10);
+    out[length++] = '.';
+    out[length++] = 'b';
+    out[length++] = 'i';
+    out[length++] = 'n';
+    out[length] = '\0';
+}
+
+/* "many/f00.bin" —— 没有 sprintf，手工拼两位序号 */
+static void many_name(char *out, int index)
+{
+    static const char prefix[] = MANY_DIR "/f";
+    int length = 0;
+
+    while (prefix[length] != '\0') {
+        out[length] = prefix[length];
+        length++;
+    }
     out[length++] = (char)('0' + (index / 10) % 10);
     out[length++] = (char)('0' + index % 10);
     out[length++] = '.';
@@ -162,7 +183,7 @@ static int test_names(void)
         return 1;
     }
 
-    int count = fs_list("/", list_buffer, 16);
+    int count = fs_list("/", list_buffer, 16, 0);
     for (int i = 0; i < count; i++) {
         if (strcmp(list_buffer[i].name, long_name) == 0) {
             found = 1;
@@ -198,6 +219,51 @@ static int test_names(void)
     }
 
     kprintf("names: 255 chars created, stat, listed and deleted; 256 chars rejected\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------ many */
+
+/* 造一个有 25 个文件的目录：超过 ls 的每页 20 条，用来验证分页确实
+ * 把整目录都列出来了（旧实现会静默停在 32 条上）。
+ * `fstest many clean` 反过来把目录删干净。 */
+static int test_many(int clean)
+{
+    char name[32];
+    int status;
+
+    if (clean) {
+        for (int i = 0; i < MANY_FILES; i++) {
+            many_name(name, i);
+            status = fs_delete(name);
+            if (status != FS_OK && status != FS_ERR_NOT_FOUND) {
+                kprintf("fstest many: delete %d failed (%d)\n", i, status);
+                return 1;
+            }
+        }
+        status = fs_rmdir(MANY_DIR);
+        if (status != FS_OK && status != FS_ERR_NOT_FOUND) {
+            kprintf("fstest many: rmdir failed (%d)\n", status);
+            return 1;
+        }
+        kprintf("many: removed %d files from %s\n", MANY_FILES, MANY_DIR);
+        return 0;
+    }
+
+    status = fs_mkdir(MANY_DIR);
+    if (status != FS_OK && status != FS_ERR_EXISTS) {
+        kprintf("fstest many: mkdir failed (%d)\n", status);
+        return 1;
+    }
+    for (int i = 0; i < MANY_FILES; i++) {
+        many_name(name, i);
+        status = fs_write(name, "x", 1);
+        if (status != FS_OK) {
+            kprintf("fstest many: write %d failed (%d)\n", i, status);
+            return 1;
+        }
+    }
+    kprintf("many: created %d files in %s (ls it to see paging)\n", MANY_FILES, MANY_DIR);
     return 0;
 }
 
@@ -292,11 +358,15 @@ int selftest_command(int argc, char **argv)
     if (strcmp(what, "names") == 0) {
         return test_names();
     }
+    if (strcmp(what, "many") == 0) {
+        int clean = (argc > 2) && strcmp(argv[2], "clean") == 0;
+        return test_many(clean);
+    }
     if (strcmp(what, "fill") == 0) {
         return test_fill();
     }
     if (what[0] != '\0' && strcmp(what, "all") != 0) {
-        kprintf("usage: fstest [big|names|fill]\n");
+        kprintf("usage: fstest [big|names|many [clean]|fill]\n");
         return 1;
     }
 

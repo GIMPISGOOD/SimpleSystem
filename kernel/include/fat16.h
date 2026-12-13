@@ -60,11 +60,17 @@ int fs_init(void);
 
 const fs_info_t *fs_get_info(void);
 
-/* 列出目录内容，返回条目数（0..max_entries）；出错返回负的错误码 */
-int fs_list(const char *path, fs_entry_t *entries, int max_entries);
+/* 列出目录内容：跳过前 skip 个条目，最多填 max_entries 项，返回填了几项
+ * （0..max_entries）；出错返回负的错误码。
+ * skip 是给 shell 分页用的，fs_* 层本身没有"目录游标"这种东西。 */
+int fs_list(const char *path, fs_entry_t *entries, int max_entries, int skip);
 
 /* 读取整个文件到 buf，返回实际读到的字节数；出错返回负的错误码 */
 int fs_read(const char *path, void *buf, uint32_t max_bytes);
+
+/* 从 offset 起读文件，最多 max_bytes 字节，返回读到的字节数。
+ * cat 分页靠它：整文件读进固定缓冲的老接口会静默截断大文件。 */
+int fs_read_at(const char *path, uint32_t offset, void *buf, uint32_t max_bytes);
 
 /* 查找单个条目，成功返回 FS_OK */
 int fs_stat(const char *path, fs_entry_t *out);

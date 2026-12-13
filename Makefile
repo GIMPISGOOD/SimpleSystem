@@ -74,7 +74,7 @@ LINK_OBJ := $(ENTRY_OBJ) $(ARCH_OBJ) $(KERNEL_OBJ)
 
 .DELETE_ON_ERROR:
 
-.PHONY: all lint clean run run16 help FORCE
+.PHONY: all lint clean run run16 font help FORCE
 
 all: lint $(ISO) $(DISK_IMG) $(DISK16_IMG)
 	@echo.
@@ -119,14 +119,15 @@ $(KERNEL_ELF): $(LINK_OBJ) | $(BUILD)
 	@$(LD) -m i386pe --image-base=$(KERNEL_IMGBASE) -e _start -o $@ $(LINK_OBJ)
 
 # .bss 默认是 NOBITS，不物化的话内核的全局变量不会被清零。
-# 物化之后再断言镜像覆盖到最高节区末端，并确认没越过栈顶。
+# 物化之后再断言镜像覆盖到最高节区末端、没越过栈顶，并且页表符号按页对齐。
 # boot.asm 也是依赖：它里面的 KERNEL_BASE 是断言的一半，改了就要重新校验，
 # 否则只能等到 boot.bin 的大小断言才暴露出来（信息不够直接）。
-$(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm
+# paging.h 同理：KERNEL_STACK_GUARD 改了之后，镜像末端与 guard 的关系要重新验。
+$(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm kernel/include/paging.h
 	@echo   OBJCOPY kernel.bin
 	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents $< $(BUILD)/kernel.stage.elf
 	@$(OBJCOPY) -O binary $(BUILD)/kernel.stage.elf $@
-	@$(PYTHON) tools/check_layout.py kernel boot/boot.asm $< $@
+	@$(PYTHON) tools/check_layout.py kernel boot/boot.asm $< $@ kernel/include/paging.h
 
 # ---- 示例程序（平铺二进制，链接在 0x400000）----
 $(OBJDIR)/programs/%.elf: $(OBJDIR)/programs/%.o | $(OBJDIR)
@@ -164,6 +165,16 @@ $(DISK16_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_BIN) | $(BUILD
 	@echo   DISK    disk16.img (FAT16 superfloppy)
 	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --fat 16 --out $@
 	@$(PYTHON) tools/check_layout.py disk $@
+
+# ---- 字形表 ----
+# kernel/drivers/font_8x16.c 是**生成好并提交**的源文件：它只依赖
+# tools/mkfont.py 和一台装有 Cascadia Mono 的机器，把生成步骤放进构建会让
+# 构建结果依赖开发机的字体文件（换台机器就编不出来，或者编出不同的字节）。
+# 所以重新生成是一个显式的手动动作：
+#   mingw32-make font                        # 用默认字体与参数重新生成
+#   python tools/mkfont.py --ttf <path> ...  # 换字体/换参数
+font:
+	@$(PYTHON) tools/mkfont.py --out kernel/drivers/font_8x16.c
 
 # ---- 可引导 ISO ----
 $(ISO): tools/mkiso.py $(BOOT_BIN) | $(BUILD)

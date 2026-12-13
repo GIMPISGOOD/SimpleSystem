@@ -246,15 +246,48 @@ $variant = $diskInfo.Variant
 $cases = @(
     # 自检行按实际挂载结果打印：FAT32 盘必须报 FAT32，旧盘必须报 FAT16
     @{ tag = "boot";      input = $null;              expect = "$variant filesystem" },
+    # 阶段 4：启动时上传的自定义字形（自检行会打印字体来源）
+    @{ tag = "boot_font"; input = $null;              expect = "VGA font (" },
+    # 阶段 6：分页自检行（映射错了这一行就变成 [fail]）
+    @{ tag = "boot_paging"; input = $null;            expect = "paging + guard pages" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
     @{ tag = "help_fstest"; input = "help";           expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    # README 比一屏长，和下面的长名文件一样只校验结尾，开头会滚出可视区
-    @{ tag = "cat";       input = "cat docs/readme.txt"; expect = "design notes" },
-    @{ tag = "cat_nested";input = "cat docs/notes.txt"; expect = "Deliberate non-goals" },
+    @{ tag = "ls_count";  input = "ls";               expect = "5 entries" },
+    # ---- 阶段 5：cd / pwd / df / help <cmd> ----
+    @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
+    @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
+    @{ tag = "df";        input = "df";               expect = "total," },
+    @{ tag = "mkdir_a";   input = "mkdir a";          expect = "created directory a" },
+    # 相对路径也能建目录：a/b 建在 a 里面
+    @{ tag = "mkdir_ab";  input = "mkdir a/b";        expect = "created directory a/b" },
+    # 一次输入多行：cd 之后 pwd 必须打印新目录。pwd 的输出行是 "/a/b" 加 77 个空格，
+    # 用 "换行 + 路径 + 两个空格" 匹配，才不会误中屏幕上别的、以 /a 开头的旧行。
+    @{ tag = "pwd_deep";  input = @("cd a/b", "pwd"); expect = "`n/a/b  " },
+    @{ tag = "write_rel"; input = "write inside.txt hi"; expect = "wrote 3 bytes to inside.txt" },
+    @{ tag = "pwd_parent";input = @("cd ..", "pwd");  expect = "`n/a  " },
+    # 现在在 /a，inside.txt 在 /a/b 里：找不到就说明 cwd 真的生效了
+    @{ tag = "cd_effect"; input = "cat inside.txt";   expect = "no such file" },
+    @{ tag = "pwd_root";  input = @("cd /", "pwd");   expect = "`n/  " },
+    # ---- 阶段 5：ls 分页（25 个文件 > 每页 20 条）。分页时 shell 停在提示上，
+    # 屏幕不再变化，所以"看到提示"和"按键继续"拆成两个用例，各断言一件事 ----
+    @{ tag = "many";      input = "fstest many";      expect = "created 25 files" },
+    @{ tag = "ls_more";   input = "ls many";          expect = "-- more --" },
+    @{ tag = "ls_page2";  input = $null; keys = @("spc"); expect = "25 entries" },
+    @{ tag = "many_clean";input = "fstest many clean"; expect = "removed 25 files" },
+    # ---- 阶段 5：cat 分页（README 26 行、NOTES 29 行，都超过 22 行一页）----
+    @{ tag = "cat_more";  input = "cat docs/readme.txt"; expect = "-- more --" },
+    @{ tag = "cat";       input = $null; keys = @("spc"); expect = "design notes" },
+    @{ tag = "cat_nested_more"; input = "cat docs/notes.txt"; expect = "-- more --" },
+    # NOTES.TXT 现在 48 行：两页之后还有第三页（8 行），所以要按两次空格
+    @{ tag = "cat_nested"; input = $null; keys = @("spc", "spc"); expect = "orphaned clusters" },
     @{ tag = "info";      input = "info";             expect = "label 'SYSTEM'" },
     @{ tag = "info_variant"; input = "info";          expect = "$variant, label" },
+    # ---- 字形：默认自定义字形，能一键回到 ROM 字形（可回退） ----
+    @{ tag = "font";      input = "font";             expect = "font: custom 8x16" },
+    @{ tag = "font_rom";  input = "font rom";         expect = "font: VGA ROM 8x16" },
+    @{ tag = "font_back"; input = "font custom";      expect = "font: custom 8x16" },
     @{ tag = "lfn";       input = "ls docs";          expect = "a long file name.txt" },
     # 这个文件比屏幕长，只能校验结尾附近的文字，开头会被滚出可视区
     @{ tag = "cat_lfn";   input = 'cat "docs/a long file name.txt"'; expect = "bye for now" },
@@ -286,8 +319,24 @@ $cases = @(
     @{ tag = "run_crash";  input = "run crash.bin";    expect = "program terminated" },
     @{ tag = "run_fault";  input = "run crash.bin";    expect = "General Protection (#13)" },
     @{ tag = "run_status"; input = "run crash.bin";    expect = "program exited with status -14" },
+    # ---- 阶段 6：分页。两种 #PF 各一条：页存在但权限不够 / 页根本不存在 ----
+    # fault.bin 往 0x9000（内核镜像）写一个字节：那一页的 U/S=0，所以错误码 bit0=1
+    @{ tag = "run_pf_cr2";  input = "run fault.bin";   expect = "CR2=0x00009000" },
+    @{ tag = "run_pf_cause";input = "run fault.bin";   expect = "protection violation, write, user" },
+    @{ tag = "run_pf_exit"; input = "run fault.bin";   expect = "program exited with status -15" },
+    # guard.bin 把 esp 挪到用户栈下面那一页（0x7EF000，没映射）：bit0=0
+    @{ tag = "run_guard_cr2";   input = "run guard.bin"; expect = "CR2=0x007ef000" },
+    @{ tag = "run_guard_cause"; input = "run guard.bin"; expect = "page not present, write, user" },
+    @{ tag = "run_guard_exit";  input = "run guard.bin"; expect = "program exited with status -15" },
     @{ tag = "alive";      input = "ls";               expect = "DOCS" },
     @{ tag = "mem";        input = "mem";              expect = "E820 memory map" },
+    # ---- 阶段 6：页表实况 + 自检。断言的是"0 failed"，不是具体条数，
+    # 这样以后往 paging_test.c 里加探针不必回来改这里 ----
+    @{ tag = "paging_head"; input = "paging";          expect = "paging: CR3=0x" },
+    @{ tag = "paging_mode"; input = "paging";          expect = "(PG=1, WP=1)" },
+    @{ tag = "paging_user"; input = "paging";          expect = "user rw" },
+    @{ tag = "paging_pass"; input = "paging";          expect = "paging checks:" },
+    @{ tag = "paging_fail"; input = "paging";          expect = ", 0 failed" },
     @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" },
     # ---- 文件系统自检：跨 256 个簇的大文件、255 字符名字、满盘 ----
     @{ tag = "fstest_big";   input = "fstest big";     expect = "read back byte for byte" },
@@ -307,8 +356,17 @@ Clear-Buffer
 $caseIndex = 0
 foreach ($case in $cases) {
     $caseIndex++
-    if ($case.input) {
+    if ($case.input -is [array]) {
+        foreach ($line in $case.input) { Send-Line $line }
+    } elseif ($case.input) {
         Send-Line $case.input
+    }
+    # 分页的命令需要按键才能走完；按键先进键盘队列，命令执行到分页时取走
+    if ($case.keys) {
+        foreach ($key in $case.keys) {
+            Send-Key $key
+            Start-Sleep -Milliseconds 120
+        }
     }
     # fstest fill 要写满 64 MiB 再删干净，给它更长的超时
     $timeout = if ($case.tag -eq "fstest_fill") { 120000 } else { 5000 }

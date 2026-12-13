@@ -10,6 +10,10 @@ PowerShell 构建，走的都是**同一份**检查，不会出现"某个入口�
   3. 内核镜像末端必须留在 0x90000 的引导栈顶之下，否则栈会长进内核数据
 程序还有一条：.text 与入口都必须是 0x400000（program_entry 是第一个函数）。
 
+分页之后（阶段 6）多了三条更硬的：镜像末端不能越过内核栈的 guard 页，页目录
+与两张页表必须 4 KiB 对齐并且互不重叠。前一条是"镜像长大到压住 guard 页"，
+后两条是"CR3 装了个错位的表"——两者在运行期都只会表现为黑屏或莫名的 #PF。
+
 数据盘还有一条（阶段 3 加的）：解析镜像自己的分区表与 BPB，断言
 volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相矛盾。
 分区偏移算错是"全部 LBA 一起错"的故障，在构建期抓住比在 QEMU 里猜便宜得多。
@@ -18,7 +22,7 @@ volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相�
 不匹配都会变成乱码。中文写在注释和文档里就够了。
 
 子命令:
-    kernel  <boot.asm> <kernel.elf> <kernel.bin>
+    kernel  <boot.asm> <kernel.elf> <kernel.bin> [<paging.h>]
     program <program.elf> <expected-base> [<program.bin>]
     boot    <boot.bin> <kernel.bin> <kernel-base>
     disk    <disk.img>
@@ -33,6 +37,10 @@ import subprocess
 import sys
 
 KERNEL_STACK_TOP = 0x90000
+PAGE_BYTES = 0x1000
+
+# 必须 4 KiB 对齐的符号（页目录与页表）。名字允许带 i386pe 的前导下划线。
+PAGED_SYMBOLS = ("page_directory", "kernel_table", "user_table")
 
 SECTOR_SIZE = 512
 FAT16_MIN_CLUSTERS = 4085
@@ -108,7 +116,58 @@ def check_text_is_entry(elf, expected, what):
     return text_vma
 
 
-def cmd_kernel(boot_asm, elf, binary):
+def header_constant(path, name):
+    """从 C 头文件里读一个十六进制常量（#define NAME 0x1234）"""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            source = handle.read()
+    except OSError as error:
+        raise LayoutError("cannot read %s: %s" % (path, error))
+    match = re.search(r"^#define\s+" + name + r"\s+(0x[0-9A-Fa-f]+)", source, re.M)
+    if not match:
+        raise LayoutError("%s not found in %s" % (name, path))
+    return int(match.group(1), 16)
+
+
+def symbol_address(elf, name):
+    """符号的绝对地址；允许 i386pe 的前导下划线。找不到返回 None"""
+    result = subprocess.run(["nm", elf], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise LayoutError("nm failed: " + result.stderr.strip())
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[2] in ("_" + name, name):
+            try:
+                return int(parts[0], 16)
+            except ValueError:
+                continue
+    return None
+
+
+def check_paging_symbols(elf):
+    """页目录与页表必须 4 KiB 对齐、互不重叠：错位只会表现为运行期黑屏"""
+    addresses = []
+    for symbol in PAGED_SYMBOLS:
+        address = symbol_address(elf, symbol)
+        if address is None:
+            raise LayoutError("symbol %s not found in %s (was paging.c dropped?)"
+                              % (symbol, elf))
+        if address % PAGE_BYTES != 0:
+            raise LayoutError("%s is at 0x%04X, not %d-byte aligned"
+                              % (symbol, address, PAGE_BYTES))
+        addresses.append((symbol, address))
+
+    ordered = sorted(addresses, key=lambda item: item[1])
+    for (name_a, address_a), (name_b, address_b) in zip(ordered, ordered[1:]):
+        if address_b - address_a < PAGE_BYTES:
+            raise LayoutError("%s (0x%04X) and %s (0x%04X) overlap"
+                              % (name_a, address_a, name_b, address_b))
+
+    print("      page tables: %s"
+          % ", ".join("%s@0x%04X" % (name, address) for name, address in ordered))
+
+
+def cmd_kernel(boot_asm, elf, binary, paging_header=None):
     base = kernel_base(boot_asm)
     text_vma = check_text_is_entry(elf, base, "kernel")
     if text_vma != base:
@@ -123,6 +182,24 @@ def cmd_kernel(boot_asm, elf, binary):
                           " (image does not cover every section)" % (actual, expected))
     print("      kernel.bin %d bytes, covers up to 0x%04X (zero-filled .bss included)"
           % (actual, sections_end))
+
+    if paging_header is None:
+        print("      (paging layout checks skipped: pass kernel/include/paging.h)")
+    else:
+        # 内核镜像不能长进 guard 页：那一页是故意不映射的，镜像盖上去之后
+        # 分页一打开，内核自己就落在未映射的地址上。
+        guard = header_constant(paging_header, "KERNEL_STACK_GUARD")
+        if not 0 < guard < KERNEL_STACK_TOP:
+            raise LayoutError("KERNEL_STACK_GUARD 0x%04X is not below the stack top 0x%04X"
+                              % (guard, KERNEL_STACK_TOP))
+        if sections_end > guard:
+            raise LayoutError("kernel image ends at 0x%04X, past the kernel stack"
+                              " guard page 0x%04X (raise the guard or shrink .bss)"
+                              % (sections_end, guard))
+        usable = KERNEL_STACK_TOP - guard - PAGE_BYTES
+        print("      kernel stack 0x%04X-0x%04X = %d KiB, guard page at 0x%04X"
+              % (guard + PAGE_BYTES, KERNEL_STACK_TOP, usable // 1024, guard))
+        check_paging_symbols(elf)
 
     if sections_end >= KERNEL_STACK_TOP:
         raise LayoutError("kernel image ends at 0x%04X, past the boot stack top 0x%04X"
@@ -322,7 +399,7 @@ def cmd_disk(image):
 
 
 COMMANDS = {
-    "kernel": (cmd_kernel, (3,)),
+    "kernel": (cmd_kernel, (3, 4)),
     "program": (cmd_program, (2, 3)),
     "boot": (cmd_boot, (3,)),
     "disk": (cmd_disk, (1,)),

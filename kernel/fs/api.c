@@ -122,10 +122,13 @@ static int resolve_directory(const char *dir_part, uint32_t *cluster_out)
 
 /* ------------------------------------------------------------ 读取接口 */
 
-int fs_list(const char *path, fs_entry_t *entries, int max_entries)
+int fs_list(const char *path, fs_entry_t *entries, int max_entries, int skip)
 {
     if (!fs_volume_mounted() || entries == NULL || max_entries <= 0) {
         return FS_ERR_NOT_MOUNTED;
+    }
+    if (skip < 0) {
+        skip = 0;
     }
 
     uint32_t start_cluster = 0;
@@ -143,11 +146,15 @@ int fs_list(const char *path, fs_entry_t *entries, int max_entries)
 
     dir_iter_t iter;
     dir_entry_t entry;
+    int seen = 0;
     int count = 0;
 
     dir_iter_begin(&iter, start_cluster);
     while (dir_iter_next(&iter, &entry)) {
         if ((entry.attr & FS_ATTR_VOLUME) != 0 || is_dot_entry(&entry)) {
+            continue;
+        }
+        if (seen++ < skip) {
             continue;
         }
         if (count >= max_entries) {
@@ -179,7 +186,7 @@ int fs_stat(const char *path, fs_entry_t *out)
     return FS_OK;
 }
 
-int fs_read(const char *path, void *buffer, uint32_t max_bytes)
+int fs_read_at(const char *path, uint32_t offset, void *buffer, uint32_t max_bytes)
 {
     dir_entry_t entry;
     int status;
@@ -194,36 +201,68 @@ int fs_read(const char *path, void *buffer, uint32_t max_bytes)
     if (entry.attr & FS_ATTR_DIR) {
         return FS_ERR_IS_DIR;
     }
+    if (offset >= entry.size || max_bytes == 0) {
+        return 0;
+    }
 
-    uint32_t remaining = (entry.size < max_bytes) ? entry.size : max_bytes;
-    uint32_t cluster   = entry.cluster;
-    uint8_t *out       = (uint8_t *)buffer;
-    uint32_t copied    = 0;
+    uint32_t remaining = entry.size - offset;
+    if (remaining > max_bytes) {
+        remaining = max_bytes;
+    }
+
+    /* 定位到 offset：簇链只能从头走，所以先跳过整簇，再把剩下的偏移
+     * 落成"第几个扇区 + 扇区内字节偏移"。 */
+    uint32_t cluster_bytes = fs_cluster_bytes();
+    uint32_t cluster = entry.cluster;
+    uint32_t skip = offset / cluster_bytes;
+
+    while (skip > 0) {
+        int next = fat_next_cluster(cluster);
+        if (next < 0) {
+            return FS_ERR_IO;                 /* 文件比目录项声明的短 */
+        }
+        cluster = (uint32_t)next;
+        skip--;
+    }
+
+    uint32_t within = offset % cluster_bytes;
+    uint32_t sector = within / SECTOR_SIZE;
+    uint32_t sector_offset = within % SECTOR_SIZE;
+    uint8_t *out = (uint8_t *)buffer;
+    uint32_t copied = 0;
 
     while (copied < remaining && cluster >= 2) {
         uint32_t lba = fs_cluster_to_sector(cluster);
 
-        for (uint32_t sector = 0; sector < g_fat.sectors_per_cluster && copied < remaining; sector++) {
+        for (; sector < g_fat.sectors_per_cluster && copied < remaining; sector++) {
             if (fs_read_sector(lba + sector, read_buffer) != 0) {
                 return FS_ERR_IO;
             }
             uint32_t chunk = remaining - copied;
-            if (chunk > SECTOR_SIZE) {
-                chunk = SECTOR_SIZE;
+            uint32_t available = SECTOR_SIZE - sector_offset;
+            if (chunk > available) {
+                chunk = available;
             }
-            memcpy(out + copied, read_buffer, chunk);
+            memcpy(out + copied, read_buffer + sector_offset, chunk);
             copied += chunk;
+            sector_offset = 0;
         }
-
-        if (copied < remaining) {
-            int next = fat_next_cluster(cluster);
-            if (next < 0) {
-                break;
-            }
-            cluster = (uint32_t)next;
+        if (copied >= remaining) {
+            break;
         }
+        int next = fat_next_cluster(cluster);
+        if (next < 0) {
+            break;
+        }
+        cluster = (uint32_t)next;
+        sector = 0;
     }
     return (int)copied;
+}
+
+int fs_read(const char *path, void *buffer, uint32_t max_bytes)
+{
+    return fs_read_at(path, 0, buffer, max_bytes);
 }
 
 /* ------------------------------------------------------------ 写入接口 */

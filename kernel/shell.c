@@ -2,24 +2,32 @@
  *
  * 结构：一张静态命令表负责分发，每个命令是一个 int (*)(int, char **)。
  * 新增命令只需要写一个函数 + 在 commands[] 里加一行。
+ *
+ * 两条与"用户体验"有关的约定：
+ *   1. 所有命令参数里的相对路径都先拼成绝对路径再交给文件系统——fs_* 层没有
+ *      cwd 的概念（那是进程概念，M4 才有），`cd` 完全住在这一层；
+ *   2. 会超过一屏的输出（ls、cat）都分页，分页时不再静默截断数据。
  */
 #include "shell.h"
 #include "ata.h"
 #include "boot_info.h"
 #include "console.h"
 #include "fat16.h"
+#include "font.h"
 #include "io.h"
 #include "keyboard.h"
 #include "loader.h"
+#include "paging.h"
 #include "selftest.h"
 #include "string.h"
 #include "types.h"
 
 #define SHELL_LINE_MAX   320          /* 名字上限 255，加上命令和参数要装得下 */
 #define SHELL_ARG_MAX    8
-#define SHELL_LIST_MAX   32
-#define SHELL_READ_MAX   2048
-#define SHELL_TEXT_MAX   512
+#define SHELL_LIST_MAX   20           /* ls 每页 20 条：一屏放得下明细 + 提示 */
+#define SHELL_READ_MAX   2048         /* cat 每次读 2 KiB */
+#define SHELL_TEXT_MAX   512          /* write 的文本上限 */
+#define SHELL_PAGE_LINES 22           /* cat 每页 22 行，留出提示与命令行的位置 */
 
 typedef int (*command_fn_t)(int argc, char **argv);
 
@@ -27,6 +35,7 @@ typedef struct {
     const char *name;
     const char *usage;
     const char *description;
+    const char *detail;               /* help <cmd> 的补充说明；NULL = 没有 */
     command_fn_t handler;
 } command_t;
 
@@ -38,32 +47,62 @@ static int cmd_write(int argc, char **argv);
 static int cmd_rm(int argc, char **argv);
 static int cmd_mkdir(int argc, char **argv);
 static int cmd_rmdir(int argc, char **argv);
+static int cmd_cd(int argc, char **argv);
+static int cmd_pwd(int argc, char **argv);
+static int cmd_df(int argc, char **argv);
+static int cmd_echo(int argc, char **argv);
+static int cmd_font(int argc, char **argv);
 static int cmd_run(int argc, char **argv);
 static int cmd_mem(int argc, char **argv);
+static int cmd_paging(int argc, char **argv);
 static int cmd_info(int argc, char **argv);
 static int cmd_clear(int argc, char **argv);
 static int cmd_reboot(int argc, char **argv);
 
 static const command_t commands[] = {
-    { "help",   "help",        "list all commands",       cmd_help   },
-    { "ls",     "ls [path]",   "list directory contents", cmd_ls     },
-    { "cat",    "cat <file>",  "print a file",           cmd_cat    },
-    { "write",  "write <file> [text]", "create/overwrite a file", cmd_write },
-    { "rm",     "rm <file>...", "delete files",          cmd_rm     },
-    { "mkdir",  "mkdir <dir>", "create a directory",     cmd_mkdir  },
-    { "rmdir",  "rmdir <dir>", "remove an empty directory", cmd_rmdir },
-    { "run",    "run <file.bin>", "load and run a program", cmd_run  },
-    { "mem",    "mem",         "show the E820 memory map", cmd_mem   },
-    { "info",   "info",        "show disk and filesystem info", cmd_info },
-    { "fstest", "fstest [big|names|fill]", "run filesystem self-tests", selftest_command },
-    { "clear",  "clear",       "clear the screen",       cmd_clear  },
-    { "reboot", "reboot",      "restart the machine",    cmd_reboot },
+    { "help",   "help [cmd]",        "list all commands, or explain one",
+      "one line per command; 'help ls' explains a single command", cmd_help },
+    { "ls",     "ls [path]",         "list directory contents",
+      "20 entries per page: space continues, q quits", cmd_ls },
+    { "cat",    "cat <file>",        "print a file",
+      "22 lines per page: space continues, q quits", cmd_cat },
+    { "write",  "write <file> [text]", "create or overwrite a file",
+      "arguments are joined with spaces and end with a newline (<= 511 bytes)", cmd_write },
+    { "rm",     "rm <file>...",      "delete files",
+      "read-only files are refused; directories need rmdir", cmd_rm },
+    { "mkdir",  "mkdir <dir>",       "create a directory",
+      "the parent directory must already exist", cmd_mkdir },
+    { "rmdir",  "rmdir <dir>",       "remove an empty directory",
+      "refuses non-empty, read-only and non-directory targets", cmd_rmdir },
+    { "cd",     "cd [dir]",          "change the current directory",
+      "no argument goes back to '/'; '.' and '..' are understood", cmd_cd },
+    { "pwd",    "pwd",               "print the current directory", NULL, cmd_pwd },
+    { "df",     "df",                "show filesystem usage", NULL, cmd_df },
+    { "echo",   "echo [text...]",    "print the arguments", NULL, cmd_echo },
+    { "run",    "run <file.bin>",    "load and run a program in ring 3",
+      "flat binary linked at 0x400000; only sys_exit/sys_write are available", cmd_run },
+    { "mem",    "mem",               "show the E820 memory map",
+      "base and length are 64-bit; type 1 is usable RAM", cmd_mem },
+    { "paging", "paging",            "show the page tables and check them",
+      "identity 1 MiB + 512 KiB user window + 64 KiB stack; guard pages are unmapped",
+      cmd_paging },
+    { "info",   "info",              "show disk and filesystem info",
+      "FAT variant, cluster size, cluster count, free clusters", cmd_info },
+    { "font",   "font [rom|custom]", "switch the VGA 8x16 font",
+      "'font rom' falls back to the VGA ROM glyphs (always available)", cmd_font },
+    { "fstest", "fstest [big|names|many|fill]", "run filesystem self-tests",
+      "big/names = quick, many = 25 files for ls paging, fill = fill the disk", selftest_command },
+    { "clear",  "clear",             "clear the screen", NULL, cmd_clear },
+    { "reboot", "reboot",            "restart the machine", NULL, cmd_reboot },
 };
 
 #define COMMAND_COUNT (sizeof(commands) / sizeof(commands[0]))
 
 static char  line_buffer[SHELL_LINE_MAX];
 static char *argument_vector[SHELL_ARG_MAX];
+
+/* shell 自己的当前目录：绝对路径，总是以 '/' 开头 */
+static char current_dir[FS_PATH_MAX] = "/";
 
 /* ---------------------------------------------------------------- 工具 */
 
@@ -97,12 +136,163 @@ static const char *fs_error_text(int status)
     }
 }
 
+/* ---------------------------------------------------------------- 路径 */
+
+/* 把用户输入的路径变成绝对路径。
+ *
+ * 规则：'/' 开头直接用，否则拼在当前目录后面；"." 与 ".." 在这里就地折叠，
+ * 因为 fs_* 层只认绝对路径、不认识这两个特殊目录。
+ *
+ * 返回 FS_ERR_BAD_NAME 表示路径为空或太长。 */
+static int resolve_path(const char *input, char *out, size_t capacity)
+{
+    char work[FS_PATH_MAX];
+    size_t length;
+
+    if (input == NULL || input[0] == '\0') {
+        return FS_ERR_BAD_NAME;
+    }
+    if (input[0] == '/') {
+        length = strlen(input);
+        if (length >= sizeof(work)) {
+            return FS_ERR_BAD_NAME;
+        }
+        memcpy(work, input, length + 1);
+    } else {
+        size_t cwd_length = strlen(current_dir);
+        int separator = !(cwd_length == 1 && current_dir[0] == '/');
+
+        length = cwd_length + (size_t)separator + strlen(input);
+        if (length >= sizeof(work)) {
+            return FS_ERR_BAD_NAME;
+        }
+        memcpy(work, current_dir, cwd_length);
+        size_t at = cwd_length;
+        if (separator) {
+            work[at++] = '/';
+        }
+        memcpy(work + at, input, strlen(input) + 1);
+    }
+
+    int result = 0;
+    out[0] = '\0';
+    char *cursor = work;
+    while (*cursor != '\0') {
+        while (*cursor == '/') {
+            cursor++;
+        }
+        if (*cursor == '\0') {
+            break;
+        }
+        char *segment = cursor;
+        while (*cursor != '\0' && *cursor != '/') {
+            cursor++;
+        }
+        size_t segment_length = (size_t)(cursor - segment);
+
+        if (segment_length == 1 && segment[0] == '.') {
+            continue;
+        }
+        if (segment_length == 2 && segment[0] == '.' && segment[1] == '.') {
+            while (result > 0 && out[result - 1] != '/') {
+                result--;
+            }
+            if (result > 0) {
+                result--;                       /* 去掉分隔符 */
+            }
+            out[result] = '\0';
+            continue;
+        }
+        if ((size_t)result + segment_length + 2 > capacity) {
+            return FS_ERR_BAD_NAME;
+        }
+        out[result++] = '/';
+        memcpy(out + result, segment, segment_length);
+        result += (int)segment_length;
+        out[result] = '\0';
+    }
+
+    if (result == 0) {
+        if (capacity < 2) {
+            return FS_ERR_BAD_NAME;
+        }
+        out[0] = '/';
+        out[1] = '\0';
+    }
+    return FS_OK;
+}
+
+/* 解析参数里的路径；失败时由这里统一报错，命令只管返回 */
+static int path_argument(const char *command, const char *input, char *out)
+{
+    int status = resolve_path(input, out, FS_PATH_MAX);
+
+    if (status != FS_OK) {
+        kprintf("%s: %s: %s\n", command, input, fs_error_text(status));
+    }
+    return status;
+}
+
+/* ---------------------------------------------------------------- 分页 */
+
+/* 分页提示：空格/回车继续，q 退出。提示本身会被退格擦掉，不占一行。 */
+static int page_prompt(void)
+{
+    static const char prompt[] = "-- more --";
+    const int width = (int)sizeof(prompt) - 1;
+
+    console_write(prompt);
+    for (;;) {
+        char ch = keyboard_getc();
+        if (ch == ' ') {
+            break;
+        }
+        if (ch == '\n') {
+            console_putc('\n');                 /* 回车：换行后继续 */
+            return 1;
+        }
+        if (ch == 'q' || ch == 'Q') {
+            for (int i = 0; i < width; i++) {
+                console_putc('\b');
+            }
+            console_putc('\n');
+            return 0;
+        }
+    }
+    for (int i = 0; i < width; i++) {
+        console_putc('\b');
+    }
+    return 1;
+}
+
 /* ---------------------------------------------------------------- 命令 */
+
+static const command_t *find_command(const char *name)
+{
+    for (unsigned i = 0; i < COMMAND_COUNT; i++) {
+        if (strcmp(commands[i].name, name) == 0) {
+            return &commands[i];
+        }
+    }
+    return NULL;
+}
 
 static int cmd_help(int argc, char **argv)
 {
-    UNUSED(argc);
-    UNUSED(argv);
+    if (argc > 1) {
+        const command_t *command = find_command(argv[1]);
+
+        if (command == NULL) {
+            kprintf("help: %s: no such command\n", argv[1]);
+            return 1;
+        }
+        kprintf("usage: %s\n", command->usage);
+        kprintf("  %s\n", command->description);
+        if (command->detail != NULL) {
+            kprintf("  %s\n", command->detail);
+        }
+        return 0;
+    }
 
     kprintf("Available commands:\n");
     for (unsigned i = 0; i < COMMAND_COUNT; i++) {
@@ -110,6 +300,7 @@ static int cmd_help(int argc, char **argv)
         print_padded(commands[i].usage, 24);
         kprintf("%s\n", commands[i].description);
     }
+    kprintf("Type 'help <command>' for more.\n");
     return 0;
 }
 
@@ -121,65 +312,130 @@ static int cmd_clear(int argc, char **argv)
     return 0;
 }
 
+static void print_entry(const fs_entry_t *entry)
+{
+    /* 长名可能比列宽还长，至少要保证名字和后面的大小之间有一个空格 */
+    int width = (int)strlen(entry->name) + 1;
+    print_padded(entry->name, (width < 22) ? 22 : width);
+    if ((entry->attr & FS_ATTR_DIR) != 0) {
+        console_write("<DIR>");
+    } else {
+        kprintf("%u bytes", entry->size);
+    }
+    /* 只读项标出来，否则用户不明白为什么 rm 会失败 */
+    if ((entry->attr & FS_ATTR_READONLY) != 0) {
+        console_write("  [ro]");
+    }
+    console_putc('\n');
+}
+
 static int cmd_ls(int argc, char **argv)
 {
-    const char *path = (argc > 1) ? argv[1] : "/";
-    /* 32 项 × 264 字节 ≈ 8 KiB：名字上限提到 255 之后不能再放栈上 */
-    static fs_entry_t entries[SHELL_LIST_MAX];
+    /* 20 项 × 264 字节 ≈ 5 KiB：名字上限 255 之后不能再放栈上。
+     * 数组多留一格：多取一项只为了知道"后面还有没有"，它不打印。 */
+    static fs_entry_t entries[SHELL_LIST_MAX + 1];
+    char path[FS_PATH_MAX];
 
-    int count = fs_list(path, entries, SHELL_LIST_MAX);
-    if (count < 0) {
-        kprintf("ls: %s: %s\n", path, fs_error_text(count));
+    if (path_argument("ls", (argc > 1) ? argv[1] : ".", path) != FS_OK) {
         return 1;
     }
-    if (count == 0) {
-        kprintf("(empty directory)\n");
-        return 0;
+
+    int offset = 0;
+    int total = 0;
+    int first_page = 1;
+
+    for (;;) {
+        int count = fs_list(path, entries, SHELL_LIST_MAX + 1, offset);
+        if (count < 0) {
+            kprintf("ls: %s: %s\n", (argc > 1) ? argv[1] : path, fs_error_text(count));
+            return 1;
+        }
+        if (count == 0 && first_page) {
+            kprintf("(empty directory)\n");
+            return 0;
+        }
+
+        /* 多出来的那一项说明还有下一页；正好一页就不该再问一次 */
+        int more = (count > SHELL_LIST_MAX);
+        if (more) {
+            count = SHELL_LIST_MAX;
+        }
+        for (int i = 0; i < count; i++) {
+            print_entry(&entries[i]);
+        }
+        offset += count;
+        total += count;
+        first_page = 0;
+        if (!more) {
+            break;
+        }
+        if (!page_prompt()) {
+            break;
+        }
     }
 
-    for (int i = 0; i < count; i++) {
-        /* 长名可能比列宽还长，至少要保证名字和后面的大小之间有一个空格 */
-        int width = (int)strlen(entries[i].name) + 1;
-        print_padded(entries[i].name, (width < 22) ? 22 : width);
-        if ((entries[i].attr & FS_ATTR_DIR) != 0) {
-            console_write("<DIR>");
-        } else {
-            kprintf("%u bytes", entries[i].size);
-        }
-        /* 只读项标出来，否则用户不明白为什么 rm 会失败 */
-        if ((entries[i].attr & FS_ATTR_READONLY) != 0) {
-            console_write("  [ro]");
-        }
-        console_putc('\n');
-    }
-    kprintf("%d entries\n", count);
+    kprintf("%d entr%s\n", total, (total == 1) ? "y" : "ies");
     return 0;
 }
 
 static int cmd_cat(int argc, char **argv)
 {
-    static uint8_t buffer[SHELL_READ_MAX] = { 0 };
+    static char buffer[SHELL_READ_MAX];
+    char path[FS_PATH_MAX];
+    fs_entry_t entry;
+    uint32_t offset = 0;
+    uint32_t total = 0xFFFFFFFFu;       /* 拿不到大小就当成"后面还有" */
+    int lines = 0;
+    int last_char = '\n';
+    int stop = 0;
 
     if (argc < 2) {
         kprintf("usage: cat <file>\n");
         return 1;
     }
-
-    int length = fs_read(argv[1], buffer, SHELL_READ_MAX - 1);
-    if (length < 0) {
-        kprintf("cat: %s: %s\n", argv[1], fs_error_text(length));
+    if (path_argument("cat", argv[1], path) != FS_OK) {
         return 1;
     }
-    buffer[length] = '\0';
-
-    for (int i = 0; i < length; i++) {
-        char ch = (char)buffer[i];
-        if (ch == '\r') {
-            continue;                     /* 文件里是 CRLF，控制台只认 LF */
-        }
-        console_putc(ch);
+    if (fs_stat(path, &entry) == FS_OK) {
+        total = entry.size;
     }
-    if (length > 0 && buffer[length - 1] != '\n') {
+
+    while (!stop) {
+        int length = fs_read_at(path, offset, buffer, sizeof(buffer));
+        if (length < 0) {
+            kprintf("cat: %s: %s\n", argv[1], fs_error_text(length));
+            return 1;
+        }
+        if (length == 0) {
+            break;
+        }
+        for (int i = 0; i < length; i++) {
+            char ch = buffer[i];
+            if (ch == '\r') {
+                continue;                       /* 文件里是 CRLF，控制台只认 LF */
+            }
+            console_putc(ch);
+            last_char = ch;
+            if (ch == '\n' && ++lines >= SHELL_PAGE_LINES) {
+                lines = 0;
+                /* 文件在这一行结束就不再问：多按一次键很恼人，而且那个
+                 * 多余的按键会吞掉下一条命令的头几个字符。 */
+                if (offset + (uint32_t)i + 1u >= total) {
+                    continue;
+                }
+                if (!page_prompt()) {
+                    stop = 1;
+                    break;
+                }
+            }
+        }
+        offset += (uint32_t)length;
+        if (length < (int)sizeof(buffer)) {
+            break;
+        }
+    }
+
+    if (last_char != '\n') {
         console_putc('\n');
     }
     return 0;
@@ -187,10 +443,14 @@ static int cmd_cat(int argc, char **argv)
 
 static int cmd_write(int argc, char **argv)
 {
-    static char text[SHELL_TEXT_MAX] = { 0 };
+    static char text[SHELL_TEXT_MAX];
+    char path[FS_PATH_MAX];
 
     if (argc < 2) {
         kprintf("usage: write <file> [text...]\n");
+        return 1;
+    }
+    if (path_argument("write", argv[1], path) != FS_OK) {
         return 1;
     }
 
@@ -209,7 +469,7 @@ static int cmd_write(int argc, char **argv)
     }
     text[length] = '\0';
 
-    int status = fs_write(argv[1], text, (uint32_t)length);
+    int status = fs_write(path, text, (uint32_t)length);
     if (status != FS_OK) {
         kprintf("write: %s: %s\n", argv[1], fs_error_text(status));
         return 1;
@@ -220,6 +480,8 @@ static int cmd_write(int argc, char **argv)
 
 static int cmd_rm(int argc, char **argv)
 {
+    char path[FS_PATH_MAX];
+
     if (argc < 2) {
         kprintf("usage: rm <file>...\n");
         return 1;
@@ -227,7 +489,11 @@ static int cmd_rm(int argc, char **argv)
 
     int failed = 0;
     for (int i = 1; i < argc; i++) {
-        int status = fs_delete(argv[i]);
+        if (path_argument("rm", argv[i], path) != FS_OK) {
+            failed = 1;
+            continue;
+        }
+        int status = fs_delete(path);
         if (status == FS_OK) {
             kprintf("removed %s\n", argv[i]);
         } else {
@@ -240,11 +506,16 @@ static int cmd_rm(int argc, char **argv)
 
 static int cmd_mkdir(int argc, char **argv)
 {
+    char path[FS_PATH_MAX];
+
     if (argc < 2) {
         kprintf("usage: mkdir <dir>\n");
         return 1;
     }
-    int status = fs_mkdir(argv[1]);
+    if (path_argument("mkdir", argv[1], path) != FS_OK) {
+        return 1;
+    }
+    int status = fs_mkdir(path);
     if (status != FS_OK) {
         kprintf("mkdir: %s: %s\n", argv[1], fs_error_text(status));
         return 1;
@@ -255,11 +526,16 @@ static int cmd_mkdir(int argc, char **argv)
 
 static int cmd_rmdir(int argc, char **argv)
 {
+    char path[FS_PATH_MAX];
+
     if (argc < 2) {
         kprintf("usage: rmdir <dir>\n");
         return 1;
     }
-    int status = fs_rmdir(argv[1]);
+    if (path_argument("rmdir", argv[1], path) != FS_OK) {
+        return 1;
+    }
+    int status = fs_rmdir(path);
     if (status != FS_OK) {
         kprintf("rmdir: %s: %s\n", argv[1], fs_error_text(status));
         return 1;
@@ -268,15 +544,122 @@ static int cmd_rmdir(int argc, char **argv)
     return 0;
 }
 
+static int cmd_cd(int argc, char **argv)
+{
+    char path[FS_PATH_MAX];
+    fs_entry_t entry;
+
+    if (argc < 2) {
+        path[0] = '/';
+        path[1] = '\0';
+    } else if (path_argument("cd", argv[1], path) != FS_OK) {
+        return 1;
+    }
+
+    /* 根目录不是目录项，fs_stat 查不到它，所以单独放行 */
+    if (strcmp(path, "/") != 0) {
+        int status = fs_stat(path, &entry);
+        if (status != FS_OK) {
+            kprintf("cd: %s: %s\n", argv[1], fs_error_text(status));
+            return 1;
+        }
+        if ((entry.attr & FS_ATTR_DIR) == 0) {
+            kprintf("cd: %s: not a directory\n", argv[1]);
+            return 1;
+        }
+    }
+    memcpy(current_dir, path, strlen(path) + 1);
+    return 0;
+}
+
+static int cmd_pwd(int argc, char **argv)
+{
+    UNUSED(argc);
+    UNUSED(argv);
+    kprintf("%s\n", current_dir);
+    return 0;
+}
+
+static int cmd_df(int argc, char **argv)
+{
+    UNUSED(argc);
+    UNUSED(argv);
+
+    const fs_info_t *info = fs_get_info();
+    uint32_t free_clusters = 0;
+
+    if (!info->mounted) {
+        kprintf("df: filesystem not mounted\n");
+        return 1;
+    }
+    if (fs_free_clusters(&free_clusters) != FS_OK) {
+        kprintf("df: cannot read the free cluster count\n");
+        return 1;
+    }
+
+    uint32_t total = info->cluster_count;
+    uint32_t used = (free_clusters <= total) ? (total - free_clusters) : total;
+    uint32_t cluster_bytes = info->cluster_bytes;
+
+    kprintf("filesystem: %s, %u byte clusters\n", info->is_fat32 ? "FAT32" : "FAT16",
+            cluster_bytes);
+    kprintf("  clusters: %u total, %u used, %u free\n", total, used, free_clusters);
+    kprintf("  size: %u KiB, used %u KiB, free %u KiB\n",
+            (total * cluster_bytes) / 1024,
+            (used * cluster_bytes) / 1024,
+            (free_clusters * cluster_bytes) / 1024);
+    return 0;
+}
+
+static int cmd_echo(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (i > 1) {
+            console_putc(' ');
+        }
+        console_write(argv[i]);
+    }
+    console_putc('\n');
+    return 0;
+}
+
+/* 字体开关：切换之后整屏（包括已经画好的文字）立刻按新字形重画，
+ * 所以这也是"字体上传失败"时的退路——`font rom` 一句话就回到原样。 */
+static int cmd_font(int argc, char **argv)
+{
+    if (argc > 1) {
+        if (strcmp(argv[1], "rom") == 0) {
+            font_select(0);
+        } else if (strcmp(argv[1], "custom") == 0) {
+            font_select(1);
+        } else {
+            kprintf("usage: font [rom|custom]\n");
+            return 1;
+        }
+    }
+
+    if (font_is_custom()) {
+        kprintf("font: custom 8x16, %s\n", font_source());
+    } else {
+        kprintf("font: VGA ROM 8x16\n");
+    }
+    return 0;
+}
+
 static int cmd_run(int argc, char **argv)
 {
+    char path[FS_PATH_MAX];
+
     if (argc < 2) {
         kprintf("usage: run <file.bin>\n");
         return 1;
     }
+    if (path_argument("run", argv[1], path) != FS_OK) {
+        return 1;
+    }
 
     int status = 0;
-    int result = program_run(argv[1], &status);
+    int result = program_run(path, &status);
     if (result != FS_OK) {
         kprintf("run: %s: %s\n", argv[1], fs_error_text(result));
         return 1;
@@ -311,6 +694,17 @@ static int cmd_mem(int argc, char **argv)
                 (entries[i].type == 1) ? " (usable)" : "");
     }
     return 0;
+}
+
+/* 页表实况 + 自检。之所以值得一条独立命令：分页正确与否在屏幕上看不出来，
+ * 只能逐条问页表（见 kernel/mm/paging_test.c）。 */
+static int cmd_paging(int argc, char **argv)
+{
+    UNUSED(argc);
+    UNUSED(argv);
+
+    paging_report();
+    return (paging_selftest() == 0) ? 0 : 1;
 }
 
 static int cmd_info(int argc, char **argv)
@@ -460,15 +854,10 @@ void shell_run(void)
             continue;
         }
 
-        int handled = 0;
-        for (unsigned i = 0; i < COMMAND_COUNT; i++) {
-            if (strcmp(commands[i].name, argument_vector[0]) == 0) {
-                commands[i].handler(argc, argument_vector);
-                handled = 1;
-                break;
-            }
-        }
-        if (!handled) {
+        const command_t *command = find_command(argument_vector[0]);
+        if (command != NULL) {
+            command->handler(argc, argument_vector);
+        } else {
             kprintf("unknown command: %s (type 'help')\n", argument_vector[0]);
         }
     }

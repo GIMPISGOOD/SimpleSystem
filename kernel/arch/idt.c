@@ -104,7 +104,7 @@ void idt_init(void)
     __asm__ __volatile__("lidt %0" : : "m"(idt_descriptor));
 }
 
-static void exception_panic(const registers_t *regs)
+void exception_panic(const registers_t *regs)
 {
     console_set_color(VGA_WHITE, VGA_RED);
     kprintf("\n\n *** SYSTEM HALTED ***\n");
@@ -139,6 +139,12 @@ static void user_exception(registers_t *regs)
 void isr_dispatch(registers_t *regs)
 {
     if (regs->int_no < IDT_VECTOR_IRQ_BASE) {
+        /* 装了专门处理函数的异常先交给它：页错误要打印 CR2 与错误码，
+         * 比通用的 panic 有用得多。它诊断完会 return，由下面这段收场
+         * （用户态杀程序、内核态停机），除非它自己就不返回了。 */
+        if (handlers[regs->int_no] != NULL) {
+            handlers[regs->int_no](regs);
+        }
         if ((regs->cs & 3u) == 3u) {
             user_exception(regs);
         }

@@ -2,10 +2,23 @@ Design notes
 ------------
 
 Kernel
-  * freestanding C: no libc, no runtime, no heap, no paging
+  * freestanding C: no libc, no runtime, no heap
   * linked flat at 0x9000, entry stub keeps _start on the first byte
   * interrupts: IDT (48 vectors) + 8259A remapped to 0x20..0x2F
   * only IRQ1 (PS/2 keyboard) is unmasked
+
+Memory
+  * identity mapped: virtual == physical, one page directory in .bss
+  * kernel owns 0x00000000..0x00100000 (supervisor, rw)
+  * program image 0x400000..0x480000, user stack 0x7F0000..0x800000
+  * one guard page below each stack; everything else is unmapped
+  * a #PF prints CR2, kills the program if CPL=3, halts if CPL=0
+
+Console
+  * VGA text 80x25; the ROM glyphs are replaced at boot
+  * the 8x16 font is generated at build time by tools/mkfont.py
+  * 'font rom' switches back to the ROM glyphs, so it is reversible
+  * only 0x20..0x7E is replaced; CP437 box glyphs keep their ROM bits
 
 Storage
   * ATA PIO, 28-bit LBA, primary master
@@ -19,11 +32,12 @@ Storage
 Processes
   * user programs run in ring 3, entered through an iret frame
   * system calls: int 0x80 with exit and write
+  * syscall buffers are validated against the page tables, not a range
   * one program at a time, no timer, no preemption
 
 Deliberate non-goals for now
-  * paging / memory isolation         (M2)
   * timer and preemptive scheduling  (M3)
+  * on-demand paging, swap, heap     (M4)
   * rename, truncate, fsck, crash consistency
   * FAT12, exFAT, more than one volume
 

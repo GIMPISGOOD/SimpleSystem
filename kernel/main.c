@@ -5,20 +5,24 @@
  *   gdt      -> 装用户段和 TSS；IDT 里的门选择子也依赖它
  *   idt      -> 异常处理先就位，后面出错才能看见原因
  *   syscall  -> 在 idt 之后安装 0x80 的 DPL3 门，覆盖默认的 spurious 项
+ *   paging   -> 在 idt 之后挂 #PF、再打开 CR0.PG；之后每一步都跑在页表上，
+ *               所以后面这些初始化顺带就是"恒等映射没漏"的一次实测
  *   pic      -> 重映射后中断才不会和异常向量冲突
  *   keyboard -> 注册 IRQ1 处理函数并放开屏蔽
  *   ata/fs   -> 驱动文件系统
- *   program  -> 用 E820 确认用户程序窗口与用户栈确实可用
+ *   program  -> 用 E820 确认程序窗口与用户栈确实可用，并确认它们在页表里
  *   sti      -> 最后才开中断，此时所有处理函数都已就绪
  */
 #include "ata.h"
 #include "console.h"
 #include "fat16.h"
+#include "font.h"
 #include "gdt.h"
 #include "idt.h"
 #include "io.h"
 #include "keyboard.h"
 #include "loader.h"
+#include "paging.h"
 #include "pic.h"
 #include "shell.h"
 #include "syscall.h"
@@ -45,10 +49,27 @@ static void report(const char *name, int status)
     console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 }
 
+/* 字形来源是编译期生成的字符串，所以这一行单独拼，不走 report() */
+static void report_font(void)
+{
+    console_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
+    if (font_is_custom()) {
+        kprintf("[ ok ] VGA font (%s)\n", font_source());
+    } else {
+        kprintf("[ ok ] VGA font (ROM)\n");
+    }
+    console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+}
+
 void kernel_main(void)
 {
     console_init();
     console_clear();
+
+    /* 字形要在打印横幅之前换好，否则屏幕上会同时出现两套字体 */
+    font_init();
+    report_font();
+
     print_banner();
 
     gdt_init();
@@ -59,6 +80,13 @@ void kernel_main(void)
 
     syscall_init();
     report("int 0x80 (DPL 3)", 0);
+
+    int paging_status = paging_init();
+    report("paging + guard pages", paging_status);
+    if (paging_status != 0) {
+        kprintf("       hint: the page tables failed their self-check, so paging was\n");
+        kprintf("             left off. Run 'paging' to see what is in the tables.\n");
+    }
 
     pic_init();
     report("8259A remap", 0);

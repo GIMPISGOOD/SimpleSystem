@@ -39,4 +39,8 @@ void interrupt_register(uint8_t vector, isr_handler_t handler);
  * 目前只有系统调用需要它：其它向量都保持 DPL=0，用户态踩不到。 */
 void idt_set_user_gate(uint8_t vector, void (*handler)(void));
 
+/* 打印完整现场并停机。内核态的异常不该被"恢复"，只能停下来把话说清楚；
+ * 页错误处理函数诊断完之后也走这一条，所以它对其它模块可见。 */
+void exception_panic(const registers_t *regs) __attribute__((noreturn));
+
 #endif /* KERNEL_IDT_H */

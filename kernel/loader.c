@@ -6,6 +6,7 @@
 #include "loader.h"
 #include "boot_info.h"
 #include "fat16.h"
+#include "paging.h"
 #include "program.h"
 #include "types.h"
 #include "usermode.h"
@@ -34,10 +35,21 @@ int program_init(void)
     if (boot_info()->magic != BOOT_INFO_MAGIC) {
         return -1;
     }
+
+    /* 两道检查要一起过，它们回答的不是同一个问题：
+     *   E820     ——那块物理内存是真的可用 RAM 吗（不是空洞、不是保留区）；
+     *   页表     ——它是不是以"ring 3 可写"的身份映射着的。
+     * 少了后者，程序会在一堆不存在的页上跑；少了前者，映射着一块不存在的内存。 */
     if (!range_is_usable(PROGRAM_BASE, PROGRAM_MAX_BYTES)) {
         return -1;
     }
     if (!range_is_usable(PROGRAM_STACK_BASE, PROGRAM_STACK_BYTES)) {
+        return -1;
+    }
+    if (!paging_user_range_ok(PROGRAM_BASE, PROGRAM_MAX_BYTES, 1)) {
+        return -1;
+    }
+    if (!paging_user_range_ok(PROGRAM_STACK_BASE, PROGRAM_STACK_BYTES, 1)) {
         return -1;
     }
     return 0;

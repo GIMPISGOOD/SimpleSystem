@@ -7,30 +7,19 @@
 #include "syscall.h"
 #include "console.h"
 #include "idt.h"
-#include "program.h"
+#include "paging.h"
 #include "types.h"
 #include "usermode.h"
 
-/* 用户缓冲区必须整个落在程序自己的地址范围里：
- * 镜像窗口 [PROGRAM_BASE, +PROGRAM_MAX_BYTES) 或用户栈。 */
+/* 用户缓冲区必须整段落在 ring 3 可访问的页里（页表项的 U 位）。
+ *
+ * M1 这里做的是"地址是否落在程序窗口或用户栈的范围内"——那只是约定，
+ * 内核仍然会照着用户给的指针读；现在问的是页表本身，M2 之前的那种
+ * "ring 3 写 0x9000"在两层上同时被挡住：#PF 与 SYS_ERR_FAULT。
+ * SYS_WRITE 只读用户内存，所以不要求可写（need_write = 0）。 */
 static int user_buffer_ok(uint32_t address, uint32_t length)
 {
-    uint32_t end;
-
-    if (length == 0) {
-        return 1;
-    }
-    end = address + length;
-    if (end < address) {                       /* 32 位地址回绕 */
-        return 0;
-    }
-    if (address >= PROGRAM_BASE && end <= PROGRAM_BASE + PROGRAM_MAX_BYTES) {
-        return 1;
-    }
-    if (address >= PROGRAM_STACK_BASE && end <= PROGRAM_STACK_TOP) {
-        return 1;
-    }
-    return 0;
+    return paging_user_range_ok(address, length, 0);
 }
 
 static int handle_write(uint32_t buffer, uint32_t length)
