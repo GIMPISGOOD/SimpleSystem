@@ -581,7 +581,7 @@ paging checks: 24 passed, 0 failed
 
 M3 只解决一件事：**死循环的用户程序不再挂死整机**。
 
-![时间片用完，程序被终止](build/stage7_timeout.png)
+![时间片用完，程序被终止](docs/screenshots/06-cpu-budget.png)
 
 ```
 system> run spin.exe
@@ -698,7 +698,7 @@ M4 的进程表有一个明显的窟窿：所有进程共用 `0x400000` 那 512 
 程序不能同时活着——第二个 `spawn` 会被拒绝。M4b 把它补上：页表变成每进程一份，
 程序窗口和用户栈都从**物理页框池**里现分配。
 
-![两个不同程序同时活着，各自的页框数](build/m4b_two.png)
+![两个不同程序同时活着，各自的页框数](docs/screenshots/08-two-programs.png)
 
 ```
 system> ps
@@ -1182,6 +1182,27 @@ Cluster Size = 2048     Label = SYSTEM
 两份 FAT 内容相同、FAT[0] 的介质字节与 BPB 一致、FSInfo 的三个签名与
 `free_count`/`next_free` 合法、备份引导扇区与主引导扇区逐字节相同。分区偏移算错
 是"所有 LBA 一起错"的故障，在构建期抓住比在 QEMU 里猜便宜得多。
+
+## 截图
+
+所有"看得见"的验证都在 [docs/screenshots/](docs/screenshots/) 里，一张一个主题：
+
+| 文件 | 内容 |
+|------|------|
+| `01-font-custom.png` | 启动时上传的 Cascadia Mono 8×16 字形 |
+| `02-font-rom.png` | `font rom` 退回 VGA ROM 字形（可回退） |
+| `03-paging-report.png` | `paging`：内核区 0–4 MiB、guard 页、pid 0 没有用户窗口、26 条自检 |
+| `04-user-page-fault.png` | ring 3 写内核地址 → `#PF`，CR2/错误码/退出码 -15 |
+| `05-kernel-page-fault.png` | 内核态 `#PF` → 打印现场并停机（一次性补丁验的） |
+| `06-cpu-budget.png` | `run spin.exe` 1 秒 CPU 预算用完被终止（-100） |
+| `07-scheduler-ps.png` | 两个后台进程 + shell 的轮转（`ps` 的 ticks） |
+| `08-two-programs.png` | 每进程地址空间：两个**不同**程序同时活着，页框各 22 |
+| `09-argv-malloc.png` | `run hello.exe alpha beta`：argc/argv、malloc 96 KiB 校验、页框归零 |
+| `10-scrollback.png` | PageUp 回看 128 行（状态条 + 隐藏光标） |
+| `11-mv-cp.png` | `mv` 改名 + `run cp.exe` 复制（程序侧写文件） |
+
+复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
+`screendump` 出图，再转成 PNG。
 
 ---
 

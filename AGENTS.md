@@ -15,6 +15,9 @@ M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行�
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
 - **功能与设计决定的说明**：`README.md`
 - **盘上的用户文档**：`fsroot/DOCS/{README,NOTES,HELLO}.TXT`（ASCII，会打进镜像）
+- **截图**：`docs/screenshots/`（一张一个主题，README 里有索引）。临时截图工具是
+  `build/shot.ps1`（gitignored，`-Command "cmd1;cmd2" -Raw "up,pgup" -Out x.png`），
+  出的是 PPM，要用 Pillow 转 PNG；整理好的图再拷进 `docs/screenshots/`。
 
 ## 2. 命令（照抄，别猜）
 
