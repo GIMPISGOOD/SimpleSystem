@@ -44,3 +44,16 @@ void free(void *pointer)
 {
     (void)pointer;                          /* bump 分配器：不回收 */
 }
+
+/* strdup 要堆，所以放在这里而不是 string.c —— 这样 string.c 保持"纯函数"，
+ * 能在主机侧单元测试里直接链接。 */
+char *strdup(const char *text)
+{
+    size_t length = strlen(text) + 1;
+    char *copy = (char *)malloc(length);
+
+    if (copy != NULL) {
+        memcpy(copy, text, length);
+    }
+    return copy;
+}

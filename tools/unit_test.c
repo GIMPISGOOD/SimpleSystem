@@ -16,6 +16,7 @@
 extern int printf(const char *format, ...);
 
 #include "fs_internal.h"
+#include "userlib.h"
 #include "loader.h"
 #include "path.h"
 
@@ -262,11 +263,106 @@ int is_dot_entry(const dir_entry_t *entry)
     return 0;
 }
 
+
+/* ---------------------------------------------------------------- userlib */
+
+static void test_string_lib(void)
+{
+    char buffer[16];
+
+    strcpy(buffer, "abc");
+    strcat(buffer, "def");
+    check(strcmp(buffer, "abcdef") == 0, "strcat appends");
+    strncat(buffer, "XYZW", 2);
+    check(strcmp(buffer, "abcdefXY") == 0, "strncat honours the limit");
+
+    memset(buffer, 'x', sizeof(buffer));
+    strncpy(buffer, "ab", 4);
+    check(buffer[0] == 'a' && buffer[1] == 'b' && buffer[2] == 0 && buffer[3] == 0,
+          "strncpy zero-pads");
+    check(strnlen("abcdef", 3) == 3 && strnlen("ab", 8) == 2, "strnlen clamps");
+
+    check(strchr("hello", 'l') != NULL && *strchr("hello", 'l') == 'l', "strchr finds");
+    check(strchr("hello", 'z') == NULL, "strchr returns NULL");
+    check(strrchr("hello", 'l') != NULL && *strrchr("hello", 'l') == 'l', "strrchr finds");
+    check(strrchr("hello", 'l') - "hello" == 3, "strrchr returns the last one");
+
+    check(strstr("hello world", "world") != NULL, "strstr finds");
+    check(strstr("hello world", "zzz") == NULL, "strstr returns NULL");
+    check(strstr("hello", "") == strstr("hello", ""), "strstr with empty needle");
+
+    char text[] = "a,b,,c";
+    check(strcmp(strtok(text, ","), "a") == 0, "strtok first");
+    check(strcmp(strtok(NULL, ","), "b") == 0, "strtok second");
+    check(strcmp(strtok(NULL, ","), "c") == 0, "strtok skips empty fields");
+    check(strtok(NULL, ",") == NULL, "strtok ends");
+
+    check(strcasecmp("AbC", "aBc") == 0, "strcasecmp ignores case");
+    check(strcasecmp("abc", "abd") < 0, "strcasecmp orders");
+    check(strncasecmp("ABCx", "abcY", 3) == 0, "strncasecmp honours the limit");
+}
+
+static void test_ctype_lib(void)
+{
+    check(isdigit('7') && !isdigit('a'), "isdigit");
+    check(isspace(' ') && isspace('\t') && isspace('\n') && !isspace('x'), "isspace");
+    check(isalpha('z') && isalpha('Q') && !isalpha('1'), "isalpha");
+    check(isalnum('7') && isalnum('q') && !isalnum('-'), "isalnum");
+    check(isxdigit('f') && isxdigit('A') && !isxdigit('g'), "isxdigit");
+    check(toupper('q') == 'Q' && toupper('Q') == 'Q', "toupper");
+    check(tolower('Q') == 'q' && tolower('q') == 'q', "tolower");
+    check(isprint(' ') && !isprint('\n'), "isprint");
+}
+
+static int compare_ints(const void *a, const void *b)
+{
+    int left = *(const int *)a;
+    int right = *(const int *)b;
+
+    return (left > right) - (left < right);
+}
+
+static void test_stdlib_lib(void)
+{
+    char *end = NULL;
+
+    check(atoi("42") == 42, "atoi");
+    check(atoi(" -7") == -7, "atoi skips space and sign");
+    check(atoi("abc") == 0, "atoi on garbage is 0");
+
+    check(strtol("0x1F", NULL, 0) == 31, "strtol auto-detects hex");
+    check(strtol("010", NULL, 0) == 8, "strtol auto-detects octal");
+    check(strtol("101", NULL, 2) == 5, "strtol with an explicit base");
+    check(strtol("12abc", &end, 10) == 12 && *end == 'a', "strtol stops at the first junk");
+    check(strtoul("ff", NULL, 16) == 255, "strtoul");
+
+    check(abs(-5) == 5 && abs(5) == 5, "abs");
+
+    int values[7] = { 5, 3, 9, 1, 7, 2, 8 };
+    qsort(values, 7, sizeof(int), compare_ints);
+    int sorted = 1;
+    for (int i = 1; i < 7; i++) {
+        if (values[i - 1] > values[i]) {
+            sorted = 0;
+        }
+    }
+    check(sorted, "qsort sorts");
+    check(values[0] == 1 && values[6] == 9, "qsort endpoints");
+
+    int key = 7;
+    check(bsearch(&key, values, 7, sizeof(int), compare_ints) != NULL, "bsearch finds");
+    key = 4;
+    check(bsearch(&key, values, 7, sizeof(int), compare_ints) == NULL, "bsearch misses");
+}
+
 int main(void)
 {
     test_path();
     test_pe();
     test_names();
+    test_string_lib();
+    test_ctype_lib();
+    test_stdlib_lib();
 
     if (failures != 0) {
         printf("unit: %d of %d checks FAILED\n", failures, checks);

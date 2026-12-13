@@ -1,0 +1,229 @@
+/* stdlib.c — 数字解析、绝对值、排序
+ *
+ * 全是纯函数（不碰系统调用），主机侧有单元测试。malloc/strdup 不在这里：
+ * 那两个要 SYS_BRK，放 malloc.c（主机上没法链接）。
+ *
+ * 与标准库一致的细节：
+ *   - strtol 跳过前导空白，认 '+'/'-'，base 0 时按 0x/0 前缀猜进制；
+ *   - endptr 在没有解析到任何数字时指回原始字符串；
+ *   - qsort 用比较函数，元素按字节交换，对任意 size 都成立。
+ */
+#include "userlib.h"
+
+int abs(int value)
+{
+    return (value < 0) ? -value : value;
+}
+
+long labs(long value)
+{
+    return (value < 0) ? -value : value;
+}
+
+/* 一个字符对应的数字值，非法字符返回 -1 */
+static int digit_value(int ch)
+{
+    if (ch >= '0' && ch <= '9') {
+        return ch - '0';
+    }
+    if (ch >= 'a' && ch <= 'z') {
+        return ch - 'a' + 10;
+    }
+    if (ch >= 'A' && ch <= 'Z') {
+        return ch - 'A' + 10;
+    }
+    return -1;
+}
+
+long strtol(const char *text, char **end, int base)
+{
+    const char *cursor = text;
+    int negative = 0;
+    unsigned long value = 0;
+    int digits = 0;
+
+    while (isspace((uint8_t)*cursor)) {
+        cursor++;
+    }
+    if (*cursor == '+' || *cursor == '-') {
+        negative = (*cursor == '-');
+        cursor++;
+    }
+
+    if (base == 0) {
+        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+            base = 16;
+            cursor += 2;
+        } else if (cursor[0] == '0') {
+            base = 8;
+        } else {
+            base = 10;
+        }
+    } else if (base == 16 && cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+        cursor += 2;
+    }
+    if (base < 2 || base > 36) {
+        base = 10;
+    }
+
+    for (;;) {
+        int digit = digit_value((uint8_t)*cursor);
+        if (digit < 0 || digit >= base) {
+            break;
+        }
+        value = value * (unsigned long)base + (unsigned long)digit;
+        cursor++;
+        digits++;
+    }
+
+    if (end != NULL) {
+        *end = (char *)((digits > 0) ? cursor : text);
+    }
+    return negative ? -(long)value : (long)value;
+}
+
+unsigned long strtoul(const char *text, char **end, int base)
+{
+    const char *cursor = text;
+    unsigned long value = 0;
+    int digits = 0;
+
+    while (isspace((uint8_t)*cursor)) {
+        cursor++;
+    }
+    if (*cursor == '+') {
+        cursor++;
+    }
+    if (base == 0) {
+        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+            base = 16;
+            cursor += 2;
+        } else if (cursor[0] == '0') {
+            base = 8;
+        } else {
+            base = 10;
+        }
+    } else if (base == 16 && cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+        cursor += 2;
+    }
+    if (base < 2 || base > 36) {
+        base = 10;
+    }
+
+    for (;;) {
+        int digit = digit_value((uint8_t)*cursor);
+        if (digit < 0 || digit >= base) {
+            break;
+        }
+        value = value * (unsigned long)base + (unsigned long)digit;
+        cursor++;
+        digits++;
+    }
+
+    if (end != NULL) {
+        *end = (char *)((digits > 0) ? cursor : text);
+    }
+    return value;
+}
+
+int atoi(const char *text)
+{
+    return (int)strtol(text, NULL, 10);
+}
+
+long atol(const char *text)
+{
+    return strtol(text, NULL, 10);
+}
+
+static void swap_elements(uint8_t *a, uint8_t *b, size_t size)
+{
+    for (size_t i = 0; i < size; i++) {
+        uint8_t tmp = a[i];
+        a[i] = b[i];
+        b[i] = tmp;
+    }
+}
+
+/* 小数组用插入排序：没有递归、没有枢轴选择，反而更快更稳 */
+static void insertion_sort(uint8_t *base, size_t count, size_t size,
+                           int (*compare)(const void *, const void *))
+{
+    for (size_t i = 1; i < count; i++) {
+        for (size_t j = i; j > 0; j--) {
+            uint8_t *current = base + j * size;
+            uint8_t *previous = base + (j - 1) * size;
+            if (compare(previous, current) <= 0) {
+                break;
+            }
+            swap_elements(previous, current, size);
+        }
+    }
+}
+
+/* Lomuto 分区（枢轴固定取最后一个元素），小的那一半递归、大的那一半循环，
+ * 这样栈深是 O(log n)。已经完全有序的输入会退化成 O(n^2)——玩具程序够用。 */
+static void quick_sort(uint8_t *base, size_t count, size_t size,
+                       int (*compare)(const void *, const void *))
+{
+    while (count > 1) {
+        if (count < 8) {
+            insertion_sort(base, count, size, compare);
+            return;
+        }
+
+        uint8_t *pivot = base + (count - 1) * size;
+        size_t store = 0;
+        for (size_t i = 0; i + 1 < count; i++) {
+            if (compare(base + i * size, pivot) < 0) {
+                if (store != i) {
+                    swap_elements(base + store * size, base + i * size, size);
+                }
+                store++;
+            }
+        }
+        swap_elements(base + store * size, base + (count - 1) * size, size);
+
+        size_t left = store;
+        size_t right = count - store - 1;
+        if (left < right) {
+            quick_sort(base, left, size, compare);
+            base += (store + 1) * size;
+            count = right;
+        } else {
+            quick_sort(base + (store + 1) * size, right, size, compare);
+            count = left;
+        }
+    }
+}
+
+void qsort(void *base, size_t count, size_t size, int (*compare)(const void *, const void *))
+{
+    if (base == NULL || compare == NULL || size == 0 || count < 2) {
+        return;
+    }
+    quick_sort((uint8_t *)base, count, size, compare);
+}
+
+void *bsearch(const void *key, const void *base, size_t count, size_t size,
+              int (*compare)(const void *, const void *))
+{
+    const uint8_t *low = (const uint8_t *)base;
+
+    while (count > 0) {
+        size_t middle = count / 2;
+        const uint8_t *element = low + middle * size;
+        int order = compare(key, element);
+
+        if (order == 0) {
+            return (void *)element;
+        }
+        if (order > 0) {
+            low = element + size;
+            count -= middle + 1;
+        } else {
+            count = middle;
+        }
+    }
+    return NULL;
+}

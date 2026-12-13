@@ -3,6 +3,10 @@
  * 这里只有三样东西：字符串函数、printf、malloc。它们全部建立在内核的
  * `int 0x80` 之上（见 kernel/include/syscall.h），没有别的魔法。
  *
+ * 分层：string.c / ctype.c / stdlib.c 是**纯函数**（不碰系统调用），所以能在主机
+ * 上跑单元测试（tools/unit_test.c 会把它们链接进去）；printf.c 与 malloc.c
+ * 建立在 int 0x80 之上，只能在 QEMU 里验。
+ *
  * 约定与 C 标准库一致的部分：名字与签名。不一致的部分：
  *   - malloc 是 bump 分配器，free() 是空操作（堆只增不减）；
  *   - printf 只支持 %d %u %x %c %s %p %% 以及 0 填充的宽度（%04x）；
@@ -13,22 +17,58 @@
 
 #include "types.h"
 
-/* ---- string.c ---- */
+/* ---- string.c（纯函数，主机侧有单元测试）---- */
 void  *memset(void *dst, int value, size_t count);
 void  *memcpy(void *dst, const void *src, size_t count);
 int    memcmp(const void *a, const void *b, size_t count);
 size_t strlen(const char *text);
+size_t strnlen(const char *text, size_t limit);
 int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t count);
+int    strcasecmp(const char *a, const char *b);
+int    strncasecmp(const char *a, const char *b, size_t count);
 char  *strcpy(char *dst, const char *src);
+char  *strncpy(char *dst, const char *src, size_t count);
+char  *strcat(char *dst, const char *src);
+char  *strncat(char *dst, const char *src, size_t count);
+char  *strchr(const char *text, int ch);
+char  *strrchr(const char *text, int ch);
+char  *strstr(const char *text, const char *needle);
+char  *strtok(char *text, const char *delimiters);
+
+/* ---- ctype.c（纯函数）---- */
+int isdigit(int ch);
+int isxdigit(int ch);
+int isspace(int ch);
+int isalpha(int ch);
+int isalnum(int ch);
+int isupper(int ch);
+int islower(int ch);
+int isprint(int ch);
+int ispunct(int ch);
+int toupper(int ch);
+int tolower(int ch);
+
+/* ---- stdlib.c（纯函数）---- */
+int   abs(int value);
+long  labs(long value);
+int   atoi(const char *text);
+long  atol(const char *text);
+long  strtol(const char *text, char **end, int base);
+unsigned long strtoul(const char *text, char **end, int base);
+void  qsort(void *base, size_t count, size_t size,
+            int (*compare)(const void *, const void *));
+void *bsearch(const void *key, const void *base, size_t count, size_t size,
+              int (*compare)(const void *, const void *));
 
 /* ---- printf.c ---- */
 int printf(const char *format, ...);
 int puts(const char *text);
 void putchar(int ch);
 
-/* ---- malloc.c ---- */
+/* ---- malloc.c（要 SYS_BRK，主机侧不测）---- */
 void *malloc(size_t size);
 void  free(void *pointer);
+char *strdup(const char *text);
 
 #endif /* USERLIB_H */

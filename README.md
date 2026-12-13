@@ -208,6 +208,8 @@ kernel/
     string.c         memset/memcpy/strlen 等最小实现
 userlib/             用户侧运行时：每个程序都会链上
   crt0.asm           入口桩：argc/argv -> main -> sys_exit
+  ctype.c            字符分类与大小写（纯函数，主机侧有单测）
+  stdlib.c           数字解析、abs、qsort、bsearch（纯函数）
   printf.c           printf/puts/putchar，底层是 sys_write
   string.c           memset/memcpy/strcmp/strlen/strcpy
   malloc.c           基于 SYS_BRK 的 bump 分配器
@@ -220,7 +222,8 @@ programs/
   spin.c             死循环，验证时间片会把程序掐掉而不是挂死整机
   cat.c              读文件：open/read/close 打印 docs/readme.txt
   cp.c               流式复制：4 KiB 一块 read → pwrite（与文件大小无关）
-  grep.c             按行过滤：读文件、手写子串匹配、打印命中的行
+  grep.c             按行过滤：读文件、strstr 匹配、打印命中的行
+  sort.c             把 argv 里的数字排序（atoi + qsort 的端到端例子）
 tools/
   mkdisk.py         把 fsroot/ 打包成 FAT16 / FAT32 镜像（--fat 16|32）
   mkfont.py         把 TTF 或 PSF2 光栅化成 8x16 字形表（生成 kernel/drivers/font_8x16.c）
@@ -898,6 +901,32 @@ program exited with status 0
 
 ---
 
+## 用户侧 libc（M6c 第一批）
+
+`userlib/` 不是"随便几个字符串函数"，而是按**能不能在主机上测**分层的：
+
+| 文件 | 内容 | 主机侧单测 |
+|------|------|------------|
+| `string.c` | `memset/memcpy/memcmp`、`strlen/strnlen`、`strcmp/strncmp/strcasecmp/strncasecmp`、`strcpy/strncpy/strcat/strncat`、`strchr/strrchr/strstr`、`strtok` | ✅ |
+| `ctype.c` | `isdigit/isspace/isalpha/isalnum/isupper/islower/isprint/isxdigit/ispunct`、`toupper/tolower` | ✅ |
+| `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch` | ✅ |
+| `printf.c` | `printf/puts/putchar`，建在 `SYS_WRITE` 上 | ❌ 要 QEMU |
+| `malloc.c` | bump 分配器、`free`（空操作）、`strdup` | ❌ 要 `SYS_BRK` |
+
+前三个文件刻意不 include `syscall.h`——它们是纯函数，`tools/unit_test.c` 直接链接
+进去测（现在一共 80 条断言）。这条界线也是写新函数的规矩：**能用纯函数写的就别碰
+系统调用**，否则只能靠几分钟一轮的端到端回归。
+
+### 程序体积
+
+libc 是整份静态链接进每个 PE 的。开 `-ffunction-sections` + `--gc-sections` 之后
+只保留真正用到的函数：`cat.exe` 8.7 KiB、`hello.exe` 11.7 KiB、`grep.exe` 9.8 KiB
+——比不开裁剪时小 5 KiB 左右。
+
+---
+
+---
+
 ## 流式文件写入（M6b）
 
 ### 增量写：`fs_write_at()`
@@ -1127,21 +1156,22 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 127 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 128 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
 
 还有一层**主机侧单元测试**（`make unit`，不到一秒，每次构建都跑）：路径折叠、
-PE 头解析与各类畸形输入、LFN 校验和与编码往返，共 41 条断言。它们覆盖的是"算错了
+PE 头解析与各类畸形输入、LFN 校验和与编码往返、用户侧 libc 的字符串/字符分类/
+数字解析/排序，共 80 条断言。它们覆盖的是"算错了
 不会崩、只会悄悄错"的纯函数——端到端回归几分钟一轮，不适合拿来试边界。
 
 脚本会**先自己解析镜像的分区表与 BPB**，判断这是 FAT32 还是 FAT16 盘，再据此
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，127 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，127 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，128 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，128 项
 ```
 
 ```

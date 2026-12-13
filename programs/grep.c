@@ -3,7 +3,7 @@
  * 用法：run grep.exe <pattern> <file>
  *
  * 做的是"读一个文件、按行筛、打到屏幕上"：open/read/close 三条系统调用，
- * 加一个手写的子串查找（userlib 里没有 strstr，也不需要为它加一个）。
+ * 加 libc 的 strstr（M-bookkeeping 之后 userlib 里有了 strstr，手写的那份删掉了）。
  * 退出码沿用 grep 的习惯：0 = 至少匹配到一行，1 = 没匹配到。
  *
  * 行缓冲只有 256 字节：超长行会被截断成几段，每段单独匹配——对这个玩具够用，
@@ -14,23 +14,6 @@
 
 #define GREP_LINE_MAX 256
 #define GREP_CHUNK    512
-
-static int contains(const char *haystack, const char *needle)
-{
-    if (needle[0] == '\0') {
-        return 1;
-    }
-    for (int i = 0; haystack[i] != '\0'; i++) {
-        int j = 0;
-        while (needle[j] != '\0' && haystack[i + j] == needle[j]) {
-            j++;
-        }
-        if (needle[j] == '\0') {
-            return 1;
-        }
-    }
-    return 0;
-}
 
 int main(int argc, char **argv)
 {
@@ -76,7 +59,7 @@ int main(int argc, char **argv)
             }
 
             line[length] = '\0';
-            if (contains(line, argv[1])) {
+            if (strstr(line, argv[1]) != NULL) {
                 printf("%s\n", line);
                 matches++;
             }
@@ -86,7 +69,7 @@ int main(int argc, char **argv)
 
     if (length > 0) {
         line[length] = '\0';
-        if (contains(line, argv[1])) {
+        if (strstr(line, argv[1]) != NULL) {
             printf("%s\n", line);
             matches++;
         }

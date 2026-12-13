@@ -47,7 +47,9 @@ CFLAGS := -m32 -ffreestanding -fno-pic -fno-stack-protector -nostdlib \
           -O2 -Wall -Wextra -Ikernel/include -MMD -MP
 
 # 程序额外需要 -Iuserlib（crt0 + 最小 libc 的头文件）
-PROG_CFLAGS := -Iuserlib
+# -ffunction-sections + 链接时 --gc-sections：libc 是整份链接进去的，不做裁剪的话
+# 每个程序都会白白带上用不到的 strtok/qsort（PE 从 9.7 KiB 涨到 14.8 KiB）。
+PROG_CFLAGS := -Iuserlib -ffunction-sections -fdata-sections
 
 # ---- 源文件 -> 目标文件 ----
 # $(sort ...) 不只是去重：它让链接顺序与之前的构建脚本完全一致，
@@ -101,11 +103,14 @@ unit: $(UNIT_BIN)
 	@$(UNIT_BIN)
 
 $(UNIT_BIN): tools/unit_test.c kernel/lib/path.c kernel/fs/name.c \
-             kernel/include/loader.h kernel/include/path.h kernel/fs/fs_internal.h | $(BUILD)
+             userlib/string.c userlib/ctype.c userlib/stdlib.c \
+             kernel/include/loader.h kernel/include/path.h kernel/fs/fs_internal.h \
+             userlib/userlib.h | $(BUILD)
 	@echo   UNIT    tools/unit_test.c
 	@$(CC) -O2 -Wall -Wextra -fno-builtin -ffunction-sections -fdata-sections \
-	       -Ikernel/include -Ikernel/fs tools/unit_test.c kernel/lib/path.c \
-	       kernel/fs/name.c kernel/lib/string.c kernel/lib/pe.c \
+	       -Ikernel/include -Ikernel/fs -Iuserlib tools/unit_test.c kernel/lib/path.c \
+	       kernel/fs/name.c kernel/lib/pe.c \
+	       userlib/string.c userlib/ctype.c userlib/stdlib.c \
 	       -Wl,--gc-sections -o $@
 
 # ---- 目录 ----
@@ -165,7 +170,7 @@ $(CRT0_OBJ): userlib/crt0.asm | $(OBJDIR)
 $(PROGDIR)/%.exe: $(OBJDIR)/programs/%.o $(USERLIB_ALL) | $(PROGDIR)
 	@echo   LD      $*.exe
 	@$(LD) -m i386pe --image-base=$(PROGRAM_BASE) -e _program_entry -o $@ \
-	        $(USERLIB_ALL) $(OBJDIR)/programs/$*.o
+	        --gc-sections $(USERLIB_ALL) $(OBJDIR)/programs/$*.o
 	@$(PYTHON) tools/check_layout.py program $@ $(PROGRAM_BASE)
 
 # ---- 引导器（incbin kernel.bin，必须在 build/ 目录下汇编）----

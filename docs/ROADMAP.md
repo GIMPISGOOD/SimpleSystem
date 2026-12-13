@@ -884,6 +884,23 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
   被当成键名 `D` 发给 QEMU（QEMU 只认小写）——**大写字母从来没被真正敲进去过**。
   改成 `-cmatch` 并映射成 `shift-d`。
 
+### 阶段 13 — 用户侧 libc 第一批（纯函数） ✅ 已完成
+
+- `string.c` 补齐 `strncpy/strncat/strnlen/strchr/strrchr/strstr/strtok/strcasecmp/strncasecmp`；
+  新增 `ctype.c`（11 个分类/转换）与 `stdlib.c`（`atoi/atol/strtol/strtoul/abs/labs/qsort/bsearch`）。
+- 分层原则写进了头文件：**纯函数（string/ctype/stdlib）不 include syscall.h**，
+  于是能被主机侧单测直接链接；`printf.c`/`malloc.c` 依赖 `int 0x80`，只能在 QEMU 里验。
+- 单测从 41 条涨到 80 条（字符串、字符分类、数字解析、排序与二分查找）。
+- `strdup` 放 `malloc.c`（它要堆），这样 `string.c` 保持纯净。
+- 程序链接加 `-ffunction-sections` + `--gc-sections`：libc 整份链接时只保留用到的
+  函数，程序体积反而比补 libc 之前小（`cat.exe` 8.7 KiB）。
+- 新增 `sort.exe`：`run sort.exe 5 3 9 1 -2` → `-2 1 3 5 9`，端到端证明
+  atoi + qsort + printf 在 ring 3 里都能用；`grep.c` 的手写匹配换成 `strstr`。
+- 回归 127 → 128 项。
+
+剩下的 libc 批次（未做）：格式化输出（`snprintf/sprintf/vsnprintf`）、
+`fopen/fread/fwrite/fgets` 文件流、`stdin/stdout/stderr` 与 `getchar`、`errno`。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

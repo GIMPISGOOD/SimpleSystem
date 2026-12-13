@@ -284,7 +284,7 @@ $cases = @(
     @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "9 entries" },
+    @{ tag = "ls_count";  input = "ls";               expect = "10 entries" },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -380,6 +380,8 @@ $cases = @(
        expect = "cp: small.txt -> t.txt (3 bytes)" },
     @{ tag = "trunc_size";   input = "ls"; expect = "3 bytes" },
     @{ tag = "trunc_clean";  input = "rm t.txt small.txt"; expect = "removed" },
+    # ---- 用户侧 libc：argv 解析 + qsort + printf 的端到端例子 ----
+    @{ tag = "libc_sort";  input = "run sort.exe 5 3 9 1 -2"; expect = "-2 1 3 5 9" },
     # ---- 终端体验：命令历史（上下键）----
     @{ tag = "hist_mkdir"; input = "mkdir hist";          expect = "created directory hist" },
     @{ tag = "hist_marker"; input = "echo marker7";       expect = "marker7" },
