@@ -32,13 +32,14 @@ filesystem: FAT32, label 'SYSTEM'
   free: 126915 clusters (63457 KiB)
   capacity: 63488 KiB
 system> ls
-crash.bin             12300 bytes  [ro]
+cat.exe                5234 bytes  [ro]
+crash.exe              5234 bytes  [ro]
 DOCS                  <DIR>  [ro]
-fault.bin             12300 bytes  [ro]
-guard.bin             12300 bytes  [ro]
-hello.bin             12344 bytes  [ro]
-spin.bin              12300 bytes  [ro]
-6 entries
+fault.exe              5234 bytes  [ro]
+guard.exe              5234 bytes  [ro]
+hello.exe              5934 bytes  [ro]
+spin.exe               5234 bytes  [ro]
+7 entries
 system> ls docs
 HELLO.TXT             450 bytes  [ro]
 NOTES.TXT             1164 bytes  [ro]
@@ -60,12 +61,12 @@ system> font
 font: custom 8x16, CascadiaMono 14px
 system> fstest big
 big: 131072 bytes across 256 clusters, read back byte for byte
-system> run hello.bin
+system> run hello.exe
 Hello from ring 3!
 my cs = 0x001b, cpl = 3
 ...
 program exited with status 0
-system> run fault.bin
+system> run fault.exe
 about to write to 0x9000 from ring 3...
 [user] page fault: CR2=0x00009000 (protection violation, write, user)
 [user] program terminated: Page Fault (#14) at eip=0x00400021
@@ -163,7 +164,7 @@ kernel/
   main.c            初始化顺序与启动自检
   shell.c           命令行：命令表 + 分发 + 行编辑
   selftest.c        fstest：大文件、255 字符名字、满盘三组文件系统自检
-  loader.c          把平铺二进制读进 0x400000，然后切到 ring 3
+  loader.c          PE32 加载器：校验头、按节区读进 0x400000
   syscall.c         int 0x80 分发与实现（exit / write）
   include/          各模块头文件（内核对外契约都在这里）
   arch/
@@ -230,8 +231,8 @@ docs/
 | `rmdir <目录>` | 删除空目录（非空会被拒） |
 | `df` | 容量与占用：总簇数 / 已用 / 空闲 |
 | `echo [文本...]` | 打印参数，便于一眼看出分词结果 |
-| `run <文件.bin>` | 前台运行一个平铺二进制程序（1 秒 CPU 预算），等它结束并打印退出码 |
-| `spawn <文件.bin>` | 后台运行，没有 CPU 预算，和 shell 一起被轮转 |
+| `run <文件.exe>` | 前台运行一个 PE32 程序（1 秒 CPU 预算），等它结束并打印退出码 |
+| `spawn <文件.exe>` | 后台运行，没有 CPU 预算，和 shell 一起被轮转 |
 | `ps` | 列出进程：pid、状态、CPU 节拍、退出码、页框数、名字 |
 | `kill <pid>` | 终止一个进程，退出码 `-101` |
 | `reap` | 回收已退出的进程（不阻塞；阻塞式等待只在 `run` 内部） |
@@ -361,11 +362,11 @@ python tools/mkfont.py --psf2 assets/fonts/terminus-8x16.psf2   # 换位图字�
 
 ## 用户态与系统调用（M1）
 
-`run hello.bin` 现在真的把程序扔进 ring 3：内核装好带 DPL=3 段的 GDT 和 TSS，
+`run hello.exe` 现在真的把程序扔进 ring 3：内核装好带 DPL=3 段的 GDT 和 TSS，
 用 `iret` 切特权级，程序的所有输出都必须经过 `int 0x80`。
 
 ```
-system> run hello.bin
+system> run hello.exe
 Hello from ring 3!
 my cs = 0x001b, cpl = 3
 
@@ -408,19 +409,19 @@ sys_exit(0);
 
 ### 程序侧的约束
 
-1. 平铺二进制，入口符号固定为 `program_entry`，且必须是源文件里第一个定义的
-   函数（编译加 `-fno-toplevel-reorder`，构建脚本断言它落在 `0x400000`）；
-2. 签名是 `void program_entry(void)`，并且**不能 return**：用户栈上没有返回地址，
-   `ret` 只会跳到垃圾地址。结束程序只能调用 `sys_exit()`；
-3. 只有 `sys_exit` / `sys_write` 两个调用，没有 libc、没有文件系统、没有堆；
-4. `.bss` 同样用 `objcopy` 物化进镜像。
+1. PE32 可执行文件，`ImageBase` 必须是 `0x400000`（构建脚本会断言）；入口由 PE 的
+   `AddressOfEntryPoint` 决定，内核不再信"文件第一个字节"；
+2. 入口签名是 `void program_entry(void)`，并且**不能 return**：用户栈上没有返回
+   地址，`ret` 只会跳到垃圾地址。结束程序只能调用 `sys_exit()`；
+3. 系统调用有 `exit` / `write` / `open` / `read` / `close`；没有 libc、没有堆；
+4. `.bss` 由 PE 的 `VirtualSize > SizeOfRawData` 表达，内核加载时补零。
 
 ### 用户态出错会怎样
 
-`run crash.bin` 在 ring 3 执行 `cli`（特权指令，IOPL=0 时不允许），CPU 抛 `#GP`：
+`run crash.exe` 在 ring 3 执行 `cli`（特权指令，IOPL=0 时不允许），CPU 抛 `#GP`：
 
 ```
-system> run crash.bin
+system> run crash.exe
 about to execute 'cli' in ring 3...
 [user] program terminated: General Protection (#13) at eip=0x00400012
 program exited with status -14
@@ -466,10 +467,10 @@ pid 0（内核线程）的地址空间里**没有**用户窗口——`0x400000` 
 
 ### ring 3 写内核地址会怎样
 
-`run fault.bin` 往 `0x9000` 写一个字节：
+`run fault.exe` 往 `0x9000` 写一个字节：
 
 ```
-system> run fault.bin
+system> run fault.exe
 about to write to 0x9000 from ring 3...
 [user] page fault: CR2=0x00009000 (protection violation, write, user)
 [user] program terminated: Page Fault (#14) at eip=0x00400021
@@ -482,14 +483,14 @@ system> ls
 （`page not present`）、读还是写、内核态还是用户态。同样是"程序死了"，原因完全不同：
 
 ```
-system> run guard.bin
+system> run guard.exe
 about to set esp below the user stack...
 [user] page fault: CR2=0x007ef000 (page not present, write, user)
 [user] program terminated: Page Fault (#14) at eip=0x0040001a
 program exited with status -15
 ```
 
-`guard.bin` 把 `esp` 挪到 `0x7EF000`（用户栈下面那一页，故意不映射）再写。这就是
+`guard.exe` 把 `esp` 挪到 `0x7EF000`（用户栈下面那一页，故意不映射）再写。这就是
 "栈溢出"的终点：真实的溢出一帧一帧压下去，第一页越界就撞在这里，而不是静默改写
 别的内存。
 
@@ -516,7 +517,7 @@ if (address >= PROGRAM_BASE && end <= PROGRAM_BASE + PROGRAM_MAX_BYTES) ...
 return paging_user_range_ok(address, length, /* need_write = */ 0);
 ```
 
-所以 `hello.bin` 里那句 `write to kernel memory rejected: yes` 现在是同一个地址的
+所以 `hello.exe` 里那句 `write to kernel memory rejected: yes` 现在是同一个地址的
 两层保护：程序根本写不进去（`#PF`），系统调用也不肯替它读。
 
 ### `paging` 命令：证明它真的按以为的那样映射
@@ -549,7 +550,7 @@ paging checks: 24 passed, 0 failed
 **1. 页地址不能和字节地址比大小。** `paging_user_range_ok()` 的循环原本是
 `if (page >= address + length - 1) return 1;`——左边是页起始地址，右边是字节地址。
 区间正好终止在映射区最后一行时，循环会多走一页：`0x400000 + 512 KiB` 的最后一步去查
-`0x480000`，那页不存在，于是"整个程序窗口可写"被拒。症状极其隐蔽：`hello.bin` 的
+`0x480000`，那页不存在，于是"整个程序窗口可写"被拒。症状极其隐蔽：`hello.exe` 的
 静态字符串照常打印（下一页恰好也在映射里），但 `write_uint()` 用栈上的
 `char buffer[12]` 就静默丢字符——屏幕上出现 `my cs = , cpl =`。
 修法是把两端都换算成页起始地址；而**这个 bug 是 `paging` 的自检抓到的**，"整段窗口
@@ -575,7 +576,7 @@ M3 只解决一件事：**死循环的用户程序不再挂死整机**。
 ![时间片用完，程序被终止](build/stage7_timeout.png)
 
 ```
-system> run spin.bin
+system> run spin.exe
 spinning forever in ring 3 (no syscalls)...
 [user] cpu budget exceeded (100 ticks), terminating pid 1
 program exited with status -100 (cpu budget exhausted)
@@ -607,7 +608,7 @@ PIT 通道 0 的输入是 1.193182 MHz，除以 11932 得到 100 Hz；它的输�
 "寄存器还原对了才算成功"是同一个思路。
 
 另外，启动自检的顺序里 timer 排在 `sti` 之前：中断此刻还是关的，所以"挂上 IRQ0"
-与"时间开始走"是两件事，前者在初始化里验证，后者由 `run spin.bin` 端到端验证。
+与"时间开始走"是两件事，前者在初始化里验证，后者由 `run spin.exe` 端到端验证。
 
 ---
 
@@ -638,17 +639,17 @@ esp/ss` 压在**它自己的**内核栈上（`TSS.esp0` 指过去），`isr_comm
 再 `iretd`——见 `kernel/arch/switch.asm` 顶部的栈布局图。
 
 ```
-system> spawn spin.bin
+system> spawn spin.exe
 spawned pid 1 in the background
 system> spinning forever in ring 3 (no syscalls)...
-spawn spin.bin
+spawn spin.exe
 spawned pid 2 in the background
 system> spinning forever in ring 3 (no syscalls)...
 ps
   pid state    ticks status  name
     0 running      0      -  shell
-    1 ready      190      -  spin.bin
-    2 ready       30      -  spin.bin
+    1 ready      190      -  spin.exe
+    2 ready       30      -  spin.exe
 processes: 3 alive, 0 exited
 system> _
 ```
@@ -695,8 +696,8 @@ M4 的进程表有一个明显的窟窿：所有进程共用 `0x400000` 那 512 
 system> ps
   pid state    ticks status frames name
     0 running      0      -      0 shell
-    1 ready      210      -     22 spin.bin
-    2 exited       5      0     22 cat.bin
+    1 ready      210      -     22 spin.exe
+    2 exited       5      0     22 cat.exe
 processes: 2 alive, 1 exited
 system> kill 1
 killed pid 1
@@ -707,7 +708,7 @@ system> info
 memory: 0 of 768 frames used (0 KiB of 3072 KiB pool)
 ```
 
-`spin.bin` 在跑、`cat.bin` 已经退出（status 0），两个**不同**的程序同时在进程表里；
+`spin.exe` 在跑、`cat.exe` 已经退出（status 0），两个**不同**的程序同时在进程表里；
 每个占 22 个页框（4 页镜像 + 16 页栈 + 页目录 + 用户页表）；`reap` 之后页框回到 0
 ——回收路径没有漏。
 
@@ -765,6 +766,41 @@ M4b 之后有两种地址空间要验：pid 0 的内核地图（0–4 MiB + guar
 
 ---
 
+## 程序格式：PE32（M5a-1）
+
+用户程序现在直接是 **PE32 可执行文件**（MinGW 的 `ld` 本来就在产这个），不再用
+`objcopy -O binary` 压成平铺二进制。换掉的理由不是"标准更好看"，而是压扁会丢掉
+加载器真正需要的信息：入口在哪、哪些字节是 bss、各节区该落在哪个地址。
+
+加载器（`kernel/loader.c`）只认这一种格式，并且逐项校验：
+
+| 检查 | 不通过时 |
+|------|----------|
+| `MZ` / `PE\0\0` / machine `0x14c` / 可选头魔数 `0x10B` | `not a PE image` |
+| `ImageBase == 0x400000` | 同上（不做重定位，装到别处所有绝对地址都错） |
+| `SizeOfImage <= 512 KiB` | 同上 |
+| 每个节区的 `RawPtr+RawSize` 在文件内、`VA+VirtualSize` 在镜像内 | 同上 |
+| `AddressOfEntryPoint` 落在一个 CODE 节区里 | 构建期就断（`check_layout.py`） |
+
+加载方式：整个 `SizeOfImage` 先清零 → 逐节区 `fs_read_at(RawPtr, ImageBase+VA,
+min(RawSize, VirtualSize))`，剩下的（`VirtualSize - RawSize`）保持零——这就是 bss，
+不再需要 `objcopy` 去物化。
+
+三件顺带的事：
+
+1. **`run` 有格式校验了。** 以前只看文件大小，ROADMAP §1.3 里实测过：把
+   `hello.bin` 覆盖成 3 字节 `hi\n` 再 `run`，CPU 在残留内存里跑飞、整机卡死。
+   现在 `write bad.exe hi` 之后 `run bad.exe` 只会得到 `not a PE image`。
+2. **入口显式化**：`program_entry` 不再必须是源文件里第一个函数——入口由
+   `AddressOfEntryPoint` 给出（`proc_spawn` 把它填进 iret 帧的 eip）。
+3. **体积减半**：`hello.exe` 5934 字节（原 `hello.bin` 12344），其余 5234 字节。
+   省掉的是压扁时为了 4 KiB 对齐而补的零。
+
+还没做（M5a-2）：`crt0`（让程序写 `main` 并返回值）、`argc/argv`、`printf`/`string`
+用户库、`SYS_BRK` + `malloc`。
+
+---
+
 ## 运行时布局
 
 ```
@@ -780,7 +816,7 @@ M4b 之后有两种地址空间要验：pid 0 的内核地图（0–4 MiB + guar
 0x84000   内核栈 guard  —— 不映射
 0x90000   内核栈顶      ESP 初始值，向下生长（可用 44 KiB）
 0xB8000   VGA 文本缓冲
-0x400000  程序镜像      run 加载的平铺二进制，最大 512 KiB
+0x400000  程序镜像      run 加载的 PE32 镜像，最大 512 KiB
 0x7EF000  用户栈 guard  —— 不映射
 0x7F0000  用户栈        64 KiB，栈顶 0x800000，向下生长
 ```
@@ -991,7 +1027,7 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 时间片）之后接着执行 `ls`——这几条一起证明了"确实进了用户态"、"用户态出错没有
 带走内核"、"死循环也不会挂死整机"。
 
-`run_spin_kill` 是**唯一一条能证明 PIT 真在走的端到端断言**：`spin.bin` 从头到尾
+`run_spin_kill` 是**唯一一条能证明 PIT 真在走的端到端断言**：`spin.exe` 从头到尾
 不做系统调用，唯一的出路是 IRQ0 把它掐掉；如果定时器没工作，这一条会一直等到
 5 秒超时才失败。
 
@@ -1039,7 +1075,7 @@ FAT32 阶段最需要证明的路径，所以做成了内核里的诊断命令�
 
 这 24 条不是装饰：`paging_user_range_ok()` 里"页地址与字节地址比大小"那个 bug
 就是被"整个窗口可写"这条抓出来的（见"分页与内存隔离"一节），症状表现为
-`hello.bin` 打印 `my cs = , cpl =`——少了个数字。
+`hello.exe` 打印 `my cs = , cpl =`——少了个数字。
 
 ### 用 7-Zip 独立校验
 

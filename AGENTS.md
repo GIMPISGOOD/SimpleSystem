@@ -34,7 +34,16 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 7z   在 C:\Program Files\7-Zip\7z.exe
 ```
 
-一次完整验证 = 构建绿 + 两套盘各跑一遍回归（每套约 1 分钟，含满盘约 2 分钟）。
+一次完整验证 = 构建绿 + 两套盘各跑一遍回归。**但不要每改一处就跑全量**：一轮
+五分钟左右，用户明确说过太贵。日常用 `-Only` 只跑受影响的那几条（十几秒）：
+
+```powershell
+powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" -SkipFill
+```
+
+`-Only` 按 tag 过滤，tag 见脚本里的 `$cases`。有状态依赖的用例（`cd`/`pwd`、目录
+操作、进程回收）要连着一块跑。完整矩阵（两套盘、含 fill）只在阶段收尾跑一次。
+
 `smoke_test.ps1` 自己解析镜像的分区表与 BPB 判断变体，同一份用例跑两套盘。
 
 ## 3. 完成的定义（每个改动都要过）
@@ -74,8 +83,9 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 - 内核区是**恒等映射**；没有堆、没有按需分页——页框在创建进程时一次性分配完。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
-- 用户程序 ABI：平铺二进制、链接在 `0x400000`、`program_entry` 必须是**第一个函数**、
-  **不能 return**、结束只能 `sys_exit()`。约束细节在 `kernel/include/program.h`。
+- 用户程序 ABI：**PE32**，`ImageBase` 必须是 0x400000（加载器拒绝别的），入口取
+  PE 头的 `AddressOfEntryPoint`；`program_entry` 不能 return，结束只能 `sys_exit()`。
+  加载器在 `kernel/loader.c`（不实现重定位，`.reloc` 忽略）。
 - 系统调用：`int 0x80`，`eax`= 号（1 exit / 2 write），返回值放 `eax`；
   负数错误码见 `kernel/include/syscall.h`。用户指针一律过
   `paging_user_range_ok()`（逐页查 PTE），不要写"范围检查"。

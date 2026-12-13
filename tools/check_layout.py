@@ -8,7 +8,8 @@ PowerShell 构建，走的都是**同一份**检查，不会出现"某个入口�
   1. .text 的 VMA == 入口符号地址 == boot.asm 里的 KERNEL_BASE
   2. kernel.bin 必须覆盖到最高节区末端（.bss 已按实际长度补零写进镜像）
   3. 内核镜像末端必须留在 0x90000 的引导栈顶之下，否则栈会长进内核数据
-程序还有一条：.text 与入口都必须是 0x400000（program_entry 是第一个函数）。
+程序还有一条（M5 改成 PE 之后）：ImageBase 必须是 0x400000、SizeOfImage 不超过
+512 KiB、入口必须落在某个 CODE 节区里、每个节区的数据都在文件范围内。
 
 分页之后（阶段 6）多了三条更硬的：镜像末端不能越过内核栈的 guard 页，页目录
 与两张页表必须 4 KiB 对齐并且互不重叠。前一条是"镜像长大到压住 guard 页"，
@@ -23,7 +24,7 @@ volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相�
 
 子命令:
     kernel  <boot.asm> <kernel.elf> <kernel.bin> [<paging.h>]
-    program <program.elf> <expected-base> [<program.bin>]
+    program <program.exe> <expected-image-base>
     boot    <boot.bin> <kernel.bin> <kernel-base>
     disk    <disk.img>
 
@@ -208,12 +209,96 @@ def cmd_kernel(boot_asm, elf, binary, paging_header=None):
                           % (sections_end, KERNEL_STACK_TOP))
 
 
-def cmd_program(elf, expected_base, binary=None):
+def parse_pe(path):
+    """解析 PE32 里我们用到的字段。加载器只看这些，构建期断言也只看这些。"""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as error:
+        raise LayoutError("cannot read %s: %s" % (path, error))
+
+    if len(data) < 0x40 or data[0:2] != b"MZ":
+        raise LayoutError("%s: no MZ header (not a PE image?)" % path)
+    lfanew, = struct.unpack_from("<I", data, 0x3C)
+    if lfanew + 24 > len(data) or data[lfanew:lfanew + 4] != b"PE\0\0":
+        raise LayoutError("%s: no PE signature at 0x%X" % (path, lfanew))
+
+    machine, nsec, _, _, _, optsz, chars = struct.unpack_from("<HHIIIHH", data, lfanew + 4)
+    if machine != 0x014C:
+        raise LayoutError("%s: machine 0x%04X is not i386" % (path, machine))
+    if not chars & 0x0002:
+        raise LayoutError("%s: IMAGE_FILE_EXECUTABLE_IMAGE is not set" % path)
+
+    opt = lfanew + 24
+    magic, = struct.unpack_from("<H", data, opt)
+    if magic != 0x10B:
+        raise LayoutError("%s: optional header magic 0x%03X is not PE32" % (path, magic))
+    entry_rva, = struct.unpack_from("<I", data, opt + 16)
+    image_base, = struct.unpack_from("<I", data, opt + 28)
+    size_image, = struct.unpack_from("<I", data, opt + 56)
+
+    sections = []
+    table = opt + optsz
+    for index in range(nsec):
+        off = table + index * 40
+        if off + 40 > len(data):
+            raise LayoutError("%s: section table runs past the end of the file" % path)
+        name, vsize, va, rsize, rptr = struct.unpack_from("<8sIIII", data, off)
+        flags, = struct.unpack_from("<I", data, off + 36)
+        sections.append({
+            "name": name.rstrip(b"\0").decode("ascii", "replace"),
+            "vsize": vsize,
+            "va": va,
+            "rsize": rsize,
+            "rptr": rptr,
+            "code": bool(flags & 0x20),
+        })
+
+    return {
+        "size": len(data),
+        "image_base": image_base,
+        "entry_rva": entry_rva,
+        "size_image": size_image,
+        "sections": sections,
+    }
+
+
+PROGRAM_MAX_BYTES = 512 * 1024
+
+
+def cmd_program(pe, expected_base):
+    """PE 程序的构建期断言：ImageBase、尺寸、入口落点、节区是否越界。
+
+    这几条都是"加载器一定会假设"的东西。放进构建期比等到 QEMU 里 #PF 便宜得多。
+    """
     expected = int(expected_base, 16)
-    check_text_is_entry(elf, expected, "program")
-    if binary:
-        print("      %s %d bytes @ 0x%04X"
-              % (os.path.basename(binary), os.path.getsize(binary), expected))
+    info = parse_pe(pe)
+
+    if info["image_base"] != expected:
+        raise LayoutError("%s: ImageBase is 0x%08X, expected 0x%08X"
+                          % (pe, info["image_base"], expected))
+    if info["size_image"] == 0 or info["size_image"] > PROGRAM_MAX_BYTES:
+        raise LayoutError("%s: SizeOfImage 0x%X does not fit %d bytes"
+                          % (pe, info["size_image"], PROGRAM_MAX_BYTES))
+
+    entry = info["image_base"] + info["entry_rva"]
+    if info["entry_rva"] >= info["size_image"]:
+        raise LayoutError("%s: entry RVA 0x%X is outside the image" % (pe, info["entry_rva"]))
+    if not any(s["code"] and s["va"] <= info["entry_rva"] < s["va"] + max(s["vsize"], 1)
+               for s in info["sections"]):
+        raise LayoutError("%s: entry 0x%08X is not inside a code section" % (pe, entry))
+
+    for section in info["sections"]:
+        if section["va"] + section["vsize"] > info["size_image"]:
+            raise LayoutError("%s: section %s ends past SizeOfImage"
+                              % (pe, section["name"]))
+        if section["rptr"] + section["rsize"] > info["size"]:
+            raise LayoutError("%s: section %s data runs past the file"
+                              % (pe, section["name"]))
+
+    print("      %s: PE32, %d bytes, ImageBase 0x%04X, entry 0x%08X, image 0x%X, %d sections"
+          % (os.path.basename(pe), info["size"], info["image_base"], entry,
+             info["size_image"], len(info["sections"])))
 
 
 def cmd_boot(boot_bin, kernel_bin, base):
@@ -401,7 +486,7 @@ def cmd_disk(image):
 
 COMMANDS = {
     "kernel": (cmd_kernel, (3, 4)),
-    "program": (cmd_program, (2, 3)),
+    "program": (cmd_program, (2,)),
     "boot": (cmd_boot, (3,)),
     "disk": (cmd_disk, (1,)),
 }

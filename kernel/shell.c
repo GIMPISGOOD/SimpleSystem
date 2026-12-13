@@ -86,9 +86,9 @@ static const command_t commands[] = {
     { "pwd",    "pwd",               "print the current directory", NULL, cmd_pwd },
     { "df",     "df",                "show filesystem usage", NULL, cmd_df },
     { "echo",   "echo [text...]",    "print the arguments", NULL, cmd_echo },
-    { "run",    "run <file.bin>",    "run a program in the foreground",
-      "flat binary at 0x400000, 1 s cpu budget; only sys_exit/sys_write", cmd_run },
-    { "spawn",  "spawn <file.bin>",  "run a program in the background",
+    { "run",    "run <file.exe>",    "run a program in the foreground",
+      "PE32 image, ImageBase 0x400000, 1 s cpu budget; exit/write/open/read", cmd_run },
+    { "spawn",  "spawn <file.exe>",  "run a program in the background",
       "no cpu budget: it runs until it exits or you kill it", cmd_spawn },
     { "ps",     "ps",                "list processes",
       "pid, state, cpu ticks, exit status, name", cmd_ps },
@@ -678,7 +678,11 @@ static void report_spawn_error(const char *command, const char *name,
                                int result, int load_error)
 {
     if (result == PROC_ERR_LOAD) {
-        kprintf("%s: %s: %s\n", command, name, fs_error_text(load_error));
+        if (load_error == PROG_ERR_FORMAT) {
+            kprintf("%s: %s: not a PE image\n", command, name);
+        } else {
+            kprintf("%s: %s: %s\n", command, name, fs_error_text(load_error));
+        }
     } else if (result == PROC_ERR_MEM) {
         kprintf("%s: %s: out of physical frames (%u of %u in use)\n",
                 command, name, frame_used(), frame_total());
@@ -694,7 +698,7 @@ static int cmd_run(int argc, char **argv)
     int load_error = 0;
 
     if (argc < 2) {
-        kprintf("usage: run <file.bin>\n");
+        kprintf("usage: run <file.exe>\n");
         return 1;
     }
     if (path_argument("run", argv[1], path) != FS_OK) {
@@ -723,7 +727,7 @@ static int cmd_spawn(int argc, char **argv)
     int load_error = 0;
 
     if (argc < 2) {
-        kprintf("usage: spawn <file.bin>\n");
+        kprintf("usage: spawn <file.exe>\n");
         return 1;
     }
     if (path_argument("spawn", argv[1], path) != FS_OK) {

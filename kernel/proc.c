@@ -263,7 +263,7 @@ int proc_spawn(const char *path, uint32_t budget, int *load_error)
      * 它才落在这个进程自己的页框里（内核区在所有空间里都映射着，所以切换期间
      * 内核照常运行，中断也没问题）。 */
     uint32_t image_size = 0;
-    int result = program_file_size(path, &image_size);
+    int result = program_probe(path, &image_size);
     if (result != 0) {
         if (load_error != NULL) {
             *load_error = result;
@@ -286,7 +286,8 @@ int proc_spawn(const char *path, uint32_t budget, int *load_error)
         paging_destroy_user_space(directory);
         return PROC_ERR_MEM;
     }
-    result = program_load(path);
+    uint32_t entry = PROGRAM_BASE;
+    result = program_load(path, &entry);
     paging_activate(paging_kernel_directory());
 
     if (result != 0) {
@@ -308,7 +309,7 @@ int proc_spawn(const char *path, uint32_t budget, int *load_error)
     *--sp = PROGRAM_STACK_TOP;                      /* 用户 esp */
     *--sp = 0x202;                                  /* iretd 的 eflags：IF=1 */
     *--sp = 0x1B;                                   /* cs  = USER_CS */
-    *--sp = PROGRAM_BASE;                           /* eip */
+    *--sp = entry;                                  /* eip = PE 的入口 */
     *--sp = (uint32_t)(uintptr_t)proc_bootstrap;    /* switch_to 的 ret 目标 */
     *--sp = 0x002;                                  /* popfd 的 eflags */
     *--sp = 0;                                      /* ebp */

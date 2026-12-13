@@ -13,8 +13,8 @@ PIO driver and exposes it in the shell.
     rmdir <dir>           remove an empty directory
     rm <file>             delete a file
     df                    show filesystem usage
-    run hello.bin         run a program in ring 3 (1 s cpu budget)
-    spawn spin.bin        run a program in the background
+    run hello.exe         run a program in ring 3 (1 s cpu budget)
+    spawn spin.exe        run a program in the background
     ps / kill <pid>       list processes / terminate one
     reap                  collect exited processes
     info                  disk and filesystem details
@@ -34,7 +34,7 @@ quote them) and are case insensitive:
     cat docs/A_LONG~1.TXT
 
 The programs are flat binaries linked at 0x400000, built from
-programs/: hello.bin prints, cat.bin reads this README (open,
+programs/: hello.exe prints, cat.exe reads this README (open,
 read, close), and crash/fault/guard/spin deliberately misbehave.
 In every case only the program dies, the kernel keeps running.
 

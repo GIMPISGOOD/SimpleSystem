@@ -40,8 +40,7 @@ ISO        := $(BUILD)/system.iso
 # check_layout.py 会拿 boot.asm 的值和链接结果比对，boot.bin 的大小断言也会失败。
 KERNEL_BASE    := 0x9000
 KERNEL_IMGBASE := 0x8000     # PE 首个节区落在 base+0x1000，.text 恰好是 0x9000
-PROGRAM_BASE   := 0x400000
-PROGRAM_IMGBASE := 0x3FF000  # 同理，程序的 .text 落在 0x400000
+PROGRAM_BASE   := 0x400000   # PE 的 ImageBase：加载器要求它就等于窗口起点
 
 CFLAGS := -m32 -ffreestanding -fno-pic -fno-stack-protector -nostdlib \
           -fno-common -fno-tree-loop-distribute-patterns -mno-sse -mno-mmx \
@@ -63,7 +62,7 @@ ARCH_OBJ := $(patsubst %.asm,$(OBJDIR)/asm/%.o,$(ARCH_SRC))
 ENTRY_OBJ := $(OBJDIR)/asm/entry.o
 PROG_SRC  := $(sort $(wildcard programs/*.c))
 PROG_OBJ  := $(patsubst %.c,$(OBJDIR)/%.o,$(PROG_SRC))
-PROG_BIN  := $(patsubst programs/%.c,$(PROGDIR)/%.bin,$(PROG_SRC))
+PROG_EXE  := $(patsubst programs/%.c,$(PROGDIR)/%.exe,$(PROG_SRC))
 
 # entry.o 必须排在所有目标文件之前，_start 才会落在镜像首字节
 LINK_OBJ := $(ENTRY_OBJ) $(ARCH_OBJ) $(KERNEL_OBJ)
@@ -129,15 +128,13 @@ $(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm kernel/include/paging.h
 	@$(OBJCOPY) -O binary $(BUILD)/kernel.stage.elf $@
 	@$(PYTHON) tools/check_layout.py kernel boot/boot.asm $< $@ kernel/include/paging.h
 
-# ---- 示例程序（平铺二进制，链接在 0x400000）----
-$(OBJDIR)/programs/%.elf: $(OBJDIR)/programs/%.o | $(OBJDIR)
-	@echo   LD      $*.elf
-	@$(LD) -m i386pe --image-base=$(PROGRAM_IMGBASE) -e _program_entry -o $@ $<
-
-$(PROGDIR)/%.bin: $(OBJDIR)/programs/%.elf | $(PROGDIR)
-	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents $< $(OBJDIR)/programs/$*.stage.elf
-	@$(OBJCOPY) -O binary $(OBJDIR)/programs/$*.stage.elf $@
-	@$(PYTHON) tools/check_layout.py program $< $(PROGRAM_BASE) $@
+# ---- 示例程序（PE32，ImageBase = 0x400000）----
+# 链接产物本身就是程序文件：不再 objcopy 压扁。bss 由 PE 的
+# VirtualSize > SizeOfRawData 表达，内核加载时补零。
+$(PROGDIR)/%.exe: $(OBJDIR)/programs/%.o | $(PROGDIR)
+	@echo   LD      $*.exe
+	@$(LD) -m i386pe --image-base=$(PROGRAM_BASE) -e _program_entry -o $@ $<
+	@$(PYTHON) tools/check_layout.py program $@ $(PROGRAM_BASE)
 
 # ---- 引导器（incbin kernel.bin，必须在 build/ 目录下汇编）----
 # 注意：recipe 里的 echo 不要出现 > < |，cmd.exe 会当成重定向/管道。
@@ -156,12 +153,12 @@ $(BOOT_BIN): boot/boot.asm $(KERNEL_BIN) | $(BUILD)
 # 用 FORCE 每次重生成反而更简单也更可靠——两套盘加起来 0.2 秒。
 FORCE:
 
-$(DISK_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_BIN) | $(BUILD)
+$(DISK_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_EXE) | $(BUILD)
 	@echo   DISK    disk.img (FAT32 + MBR)
 	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --fat 32 --out $@
 	@$(PYTHON) tools/check_layout.py disk $@
 
-$(DISK16_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_BIN) | $(BUILD)
+$(DISK16_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_EXE) | $(BUILD)
 	@echo   DISK    disk16.img (FAT16 superfloppy)
 	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --fat 16 --out $@
 	@$(PYTHON) tools/check_layout.py disk $@

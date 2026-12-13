@@ -26,7 +26,11 @@ param(
     [int]$BootWaitSec = 5,
     # fstest fill 要把 64 MiB 的盘写满再删干净，QEMU 里约十几秒；
     # 调界面时可以用 -SkipFill 跳过它。
-    [switch]$SkipFill
+    [switch]$SkipFill,
+    # 只跑指定的用例（逗号分隔的 tag），完整矩阵太贵时用这个：
+    #   -Only "run,run_ring3,run_exit"      几秒就完
+    # 注意用例之间可能有状态依赖（cd/pwd、目录操作），只挑相对独立的跑。
+    [string]$Only = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -322,27 +326,31 @@ $cases = @(
     @{ tag = "rm_gone";   input = "cat notes.txt";    expect = "no such file" },
     # ---- ring 3 用户程序 ----
     # cs 的低两位就是 CPL：0x1b 的 3 证明程序确实跑在 ring 3，而不是被内核直接调用
-    @{ tag = "run";        input = "run hello.bin";    expect = "Hello from ring 3!" },
-    @{ tag = "run_ring3";  input = "run hello.bin";    expect = "cs = 0x001b" },
-    @{ tag = "run_reject"; input = "run hello.bin";    expect = "write to kernel memory rejected: yes" },
-    @{ tag = "run_exit";   input = "run hello.bin";    expect = "program exited with status 0" },
+    @{ tag = "run";        input = "run hello.exe";    expect = "Hello from ring 3!" },
+    @{ tag = "run_ring3";  input = "run hello.exe";    expect = "cs = 0x001b" },
+    @{ tag = "run_reject"; input = "run hello.exe";    expect = "write to kernel memory rejected: yes" },
+    @{ tag = "run_exit";   input = "run hello.exe";    expect = "program exited with status 0" },
+    # ---- M5a：PE 加载器。乱写的文件必须被拒绝，而不是"跳到第一个字节" ----
+    @{ tag = "write_bad";  input = "write bad.exe hi";  expect = "wrote 3 bytes to bad.exe" },
+    @{ tag = "run_bad";    input = "run bad.exe";       expect = "not a PE image" },
+    @{ tag = "alive_bad";  input = "ls";                expect = "DOCS" },
     # 用户态执行特权指令只杀程序，不杀内核：这两条是 M1 最关键的行为断言
-    @{ tag = "run_crash";  input = "run crash.bin";    expect = "program terminated" },
-    @{ tag = "run_fault";  input = "run crash.bin";    expect = "General Protection (#13)" },
-    @{ tag = "run_status"; input = "run crash.bin";    expect = "program exited with status -14" },
+    @{ tag = "run_crash";  input = "run crash.exe";    expect = "program terminated" },
+    @{ tag = "run_fault";  input = "run crash.exe";    expect = "General Protection (#13)" },
+    @{ tag = "run_status"; input = "run crash.exe";    expect = "program exited with status -14" },
     # ---- 阶段 6：分页。两种 #PF 各一条：页存在但权限不够 / 页根本不存在 ----
-    # fault.bin 往 0x9000（内核镜像）写一个字节：那一页的 U/S=0，所以错误码 bit0=1
-    @{ tag = "run_pf_cr2";  input = "run fault.bin";   expect = "CR2=0x00009000" },
-    @{ tag = "run_pf_cause";input = "run fault.bin";   expect = "protection violation, write, user" },
-    @{ tag = "run_pf_exit"; input = "run fault.bin";   expect = "program exited with status -15" },
-    # guard.bin 把 esp 挪到用户栈下面那一页（0x7EF000，没映射）：bit0=0
-    @{ tag = "run_guard_cr2";   input = "run guard.bin"; expect = "CR2=0x007ef000" },
-    @{ tag = "run_guard_cause"; input = "run guard.bin"; expect = "page not present, write, user" },
-    @{ tag = "run_guard_exit";  input = "run guard.bin"; expect = "program exited with status -15" },
-    # ---- 阶段 7：时间片。spin.bin 是死循环且不做系统调用，唯一的出路是 IRQ0。
+    # fault.exe 往 0x9000（内核镜像）写一个字节：那一页的 U/S=0，所以错误码 bit0=1
+    @{ tag = "run_pf_cr2";  input = "run fault.exe";   expect = "CR2=0x00009000" },
+    @{ tag = "run_pf_cause";input = "run fault.exe";   expect = "protection violation, write, user" },
+    @{ tag = "run_pf_exit"; input = "run fault.exe";   expect = "program exited with status -15" },
+    # guard.exe 把 esp 挪到用户栈下面那一页（0x7EF000，没映射）：bit0=0
+    @{ tag = "run_guard_cr2";   input = "run guard.exe"; expect = "CR2=0x007ef000" },
+    @{ tag = "run_guard_cause"; input = "run guard.exe"; expect = "page not present, write, user" },
+    @{ tag = "run_guard_exit";  input = "run guard.exe"; expect = "program exited with status -15" },
+    # ---- 阶段 7：时间片。spin.exe 是死循环且不做系统调用，唯一的出路是 IRQ0。
     # 如果 PIT 没在走，这一条会一直等到 5 秒超时才失败 ----
-    @{ tag = "run_spin_kill";   input = "run spin.bin";  expect = "cpu budget exceeded" },
-    @{ tag = "run_spin_status"; input = "run spin.bin";  expect = "program exited with status -100" },
+    @{ tag = "run_spin_kill";   input = "run spin.exe";  expect = "cpu budget exceeded" },
+    @{ tag = "run_spin_status"; input = "run spin.exe";  expect = "program exited with status -100" },
     @{ tag = "alive";      input = "ls";               expect = "DOCS" },
     @{ tag = "mem";        input = "mem";              expect = "E820 memory map" },
     # ---- 阶段 6：页表实况 + 自检。断言的是"0 failed"，不是具体条数，
@@ -357,15 +365,15 @@ $cases = @(
     # ---- 阶段 8：进程表、后台程序、回收。两个 spin 会让 CPU 在 3 个可运行实体
     # 之间轮转（shell + 2 个进程），所以 shell 响应会慢一点，但必须仍然响应 ----
     @{ tag = "ps_idle";   input = "ps";                expect = "processes: 1 alive, 0 exited" },
-    @{ tag = "spawn1";    input = "spawn spin.bin";    expect = "spawned pid 1 in the background" },
-    @{ tag = "spawn2";    input = "spawn spin.bin";    expect = "spawned pid 2 in the background" },
+    @{ tag = "spawn1";    input = "spawn spin.exe";    expect = "spawned pid 1 in the background" },
+    @{ tag = "spawn2";    input = "spawn spin.exe";    expect = "spawned pid 2 in the background" },
     @{ tag = "ps_two";    input = "ps";                expect = "processes: 3 alive, 0 exited" },
     # M4b：程序窗口与用户栈都是每进程的，所以两个**不同**的程序可以同时活着
     # （M4 时代这里会被"共用窗口"拒掉）
     # 一条用例证明三件事：spawn 被接受（M4 时代这里会被"共用窗口"拒掉）、
     # 新进程有自己的地址空间、程序能读文件。不要去断言 "spawned pid 3"——
     # cat 自己的 26 行输出会把它滚出屏幕（第一次跑就踩了）。
-    @{ tag = "spawn_cat"; input = "spawn cat.bin";     expect = "cat: end of file" },
+    @{ tag = "spawn_cat"; input = "spawn cat.exe";     expect = "cat: end of file" },
     @{ tag = "kill1";     input = "kill 1";            expect = "killed pid 1" },
     @{ tag = "kill2";     input = "kill 2";            expect = "killed pid 2" },
     @{ tag = "ps_zombie"; input = "ps";                expect = "processes: 1 alive, 3 exited" },
@@ -379,6 +387,13 @@ $cases = @(
     @{ tag = "fstest_256";   input = "fstest names";   expect = "256 chars rejected" },
     @{ tag = "fstest_usage"; input = "fstest bogus";   expect = "usage: fstest" }
 )
+
+if ($Only -ne "") {
+    $wanted = $Only -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+    $cases = $cases | Where-Object { $wanted -contains $_.tag }
+    if ($cases.Count -eq 0) { throw "-Only 没有匹配到任何用例: $Only" }
+    Write-Host ("只跑 {0} 项: {1}" -f $cases.Count, ($wanted -join ", ")) -ForegroundColor Yellow
+}
 
 if (-not $SkipFill) {
     $cases += @{ tag = "fstest_fill"; input = "fstest fill"; expect = "free clusters back to" }

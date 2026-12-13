@@ -1,6 +1,6 @@
 # SYSTEM 实现方案与路线图
 
-> **状态：阶段 0--8 已实施（含 M4b 每进程地址空间），只剩 M5（程序侧运行环境）为计划。** 本文汇总 M1 完成后的现状评估、最近三轮
+> **状态：阶段 0--8 已实施（含 M4b），M5a-1（PE32 加载器）已完成，M5a-2（crt0/argv/libc）为计划。** 本文汇总 M1 完成后的现状评估、最近三轮
 > 讨论的结论，以及 M1.5 → M5 的完整实施方案（设计、改动文件、验收标准、风险）。
 > 已实施的阶段都在开头补了"实现结果"一节，记录实际做法与计划的偏差、以及踩到的坑。
 > 最后更新：2026-12-13
@@ -20,7 +20,7 @@
 | **6** | **M2 分页** ✅ | 页表、用户地址空间、guard page、`#PF` 诊断 | 已完成 | ring 3 写内核地址 → 只杀程序 |
 | **7** | **M3 定时器/抢占** ✅ | PIT 100 Hz、时间片、超时终止 | 已完成 | `run spin.bin` 1 秒内被终止，shell 存活 |
 | **8** | **M4 进程** ✅ | PCB、上下文切换、每进程内核栈、轮转调度 | 已完成 | `spawn`/`ps`/`kill`/`reap` 可用 |
-| **9** | **M5 程序运行环境** | **PE32 加载器**（不引入交叉工具链）、crt0、argv、最小 libc | 3–4 天 | 程序能写 `main`、带参数、用 `printf`/`malloc` |
+| **9** | **M5 程序运行环境** 🟡 | PE32 加载器 ✅；crt0、argv、最小 libc 待做 | 3–4 天 | 程序能写 `main`、带参数、用 `printf`/`malloc` |
 
 合计约 21–24 个工作日。阶段 0–8 已完成（含 M4b），只剩阶段 9（M5）。
 
@@ -686,7 +686,33 @@ M4 留下的最大窟窿是"所有进程共用一个 512 KiB 窗口"，M4b 把�
 
 ---
 
-### 阶段 9 — M5 程序运行环境（PE32 加载器 + 最小 libc，3–4 天）
+### 阶段 9 — M5 程序运行环境（PE32 加载器 + 最小 libc，3–4 天）🟡 进行中
+
+**实现结果（M5a-1：PE 加载器）**：
+
+- `kernel/loader.c` 换成 PE32 加载器：读头（`fs_read_at` 到 1 KiB 的静态缓冲）→
+  校验 `MZ` / `PE\0\0` / machine 0x14c / 可选头魔数 0x10B /
+  `IMAGE_FILE_EXECUTABLE_IMAGE` → `ImageBase == PROGRAM_BASE` → `SizeOfImage <= 512 KiB`
+  → 逐节区 `fs_read_at(RawPtr → ImageBase+VA, min(RawSize, VirtualSize))`，整个
+  镜像先清零，所以节区间隙与 bss 都是零。
+- 入口来自 `AddressOfEntryPoint`：`proc_spawn()` 把 `eip` 填成它（原来是写死
+  `PROGRAM_BASE`）。**`program_entry` 不再必须是第一个函数**。
+- 链接改成 `--image-base=0x400000`：`ImageBase` 就是窗口起点，第一个节区落在
+  `0x401000`。`objcopy --set-section-flags .bss` 与 `-O binary` 两步删掉——链接
+  产物本身就是程序文件。
+- 程序后缀 `.bin` → `.exe`（`build/programs/*.exe`），`check_layout.py program`
+  改成解析 PE：断言 ImageBase、`SizeOfImage`、入口落在 CODE 节区、每个节区的数据
+  都在文件范围内。磁盘上同时存在新旧 `.bin` 会被一起拷贝，迁移时记得清一下
+  `build/programs/*.bin`。
+- 体积：`hello.exe` 5934 字节（原 `hello.bin` 12344），其余 5234 字节——省掉的是
+  4 KiB 对齐的补零。
+- 新增一条回归：写一个 3 字节的 `bad.exe` 再 `run`，必须回 `not a PE image` 且
+  内核存活（这正是 ROADMAP §1.3 里"3 字节文件把机器跑飞"那条洞）。
+- `smoke_test.ps1` 新增 `-Only <tag,...>`：只跑受影响的用例，十几秒；完整矩阵
+  （两套盘、含 fill）只在阶段收尾跑。
+
+**还没做**（M5a-2）：`crt0`（`main` + 返回值）、`argv`、`printf`/`string` 用户库、
+`SYS_BRK` + `malloc`。
 
 **为什么不是 ELF**：原计划是 ELF32，硬前置是交叉工具链（`i686-elf-gcc` 或
 `clang --target=i686-elf`），而这台机器上两样都没有，Windows 下装它们很痛苦。
@@ -764,7 +790,7 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 | 7 | `feat(mm): 分页与用户地址空间，加 guard page (M2)` ✅ | 6 |
 | 8 | `feat(time): PIT 定时器与用户程序时间片 (M3)` ✅ | 7 |
 | 9 | `feat(proc): 进程表、上下文切换与轮转调度 (M4)` ✅ | 8 |
-| 10 | `feat(loader): PE32 加载、crt0/argv 与最小 libc (M5)` | 9 |
+| 10 | `feat(loader): PE32 加载器，程序改成 .exe (M5a-1)` 🟡 | 9 |
 
 ---
 
@@ -784,22 +810,24 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 
 ## 8. 附录
 
-### A. 程序 ABI 速查（现状与阶段 9 后）
+### A. 程序 ABI 速查
 
-现在（平铺二进制）：
+现在（M5a-1 之后的 PE32）：
 
 ```
 编译: gcc -m32 -ffreestanding -fno-pic -fno-stack-protector -nostdlib -fno-common \
           -fno-tree-loop-distribute-patterns -mno-sse -mno-mmx -O2 -fno-toplevel-reorder \
           -Ikernel/include -c myprog.c -o myprog.o
-链接: ld -m i386pe --image-base=0x3FF000 -e _program_entry -o myprog.elf myprog.o
-物化: objcopy --set-section-flags .bss=alloc,load,contents myprog.elf
-输出: objcopy -O binary myprog.elf build/programs/myprog.bin
-运行: system> run myprog.bin
+链接: ld -m i386pe --image-base=0x400000 -e _program_entry -o build/programs/myprog.exe myprog.o
+运行: system> run myprog.exe
 ```
 
-约束：`void program_entry(void)` 必须是第一个函数、不能 `return`、只能
-`sys_exit`/`sys_write`。阶段 9 之后增加 ELF 形态（`main` + crt0 + libc）。
+- 加载器只接受 `ImageBase == 0x400000` 的 PE32（不实现重定位，`.reloc` 忽略）；
+  第一个节区从 `0x401000` 开始，入口由 `AddressOfEntryPoint` 给出。
+- `.bss` 由 `VirtualSize > SizeOfRawData` 表达，内核补零——不再需要 objcopy 物化。
+- 入口签名仍是 `void program_entry(void)`，不能 `return`；系统调用有
+  `exit`/`write`/`open`/`read`/`close`。
+- M5a-2 之后入口会变成 `crt0`：`_start` → `main(argc, argv)` → `sys_exit(返回值)`。
 
 ### B. 内存布局
 
