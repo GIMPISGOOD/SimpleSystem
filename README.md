@@ -903,14 +903,17 @@ program exited with status 0
 
 ## 用户侧 libc（M6c 第一批）
 
-`userlib/` 不是"随便几个字符串函数"，而是按**能不能在主机上测**分层的：
+`userlib/` 不是"随便几个字符串函数"，而是按**能不能在主机上测**分层的。
+格式化核心（`format.c`）是个纯函数：它只认一个"输出回调"，`printf` 传的是
+"攒够一块就 sys_write"，`snprintf` 传的是"塞进定长数组并按标准截断"。
 
 | 文件 | 内容 | 主机侧单测 |
 |------|------|------------|
 | `string.c` | `memset/memcpy/memcmp`、`strlen/strnlen`、`strcmp/strncmp/strcasecmp/strncasecmp`、`strcpy/strncpy/strcat/strncat`、`strchr/strrchr/strstr`、`strtok` | ✅ |
 | `ctype.c` | `isdigit/isspace/isalpha/isalnum/isupper/islower/isprint/isxdigit/ispunct`、`toupper/tolower` | ✅ |
 | `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch` | ✅ |
-| `printf.c` | `printf/puts/putchar`，建在 `SYS_WRITE` 上 | ❌ 要 QEMU |
+| `format.c` | 格式化核心（`%d %i %u %x %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），`vsnprintf/snprintf/sprintf` | ✅ |
+| `printf.c` | `printf/puts/putchar`：把格式化核心接到 `SYS_WRITE` 上（512 字节一块，流式不截断） | ❌ 要 QEMU |
 | `malloc.c` | bump 分配器、`free`（空操作）、`strdup` | ❌ 要 `SYS_BRK` |
 
 前三个文件刻意不 include `syscall.h`——它们是纯函数，`tools/unit_test.c` 直接链接
@@ -1156,22 +1159,22 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 128 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 129 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
 
 还有一层**主机侧单元测试**（`make unit`，不到一秒，每次构建都跑）：路径折叠、
 PE 头解析与各类畸形输入、LFN 校验和与编码往返、用户侧 libc 的字符串/字符分类/
-数字解析/排序，共 80 条断言。它们覆盖的是"算错了
+数字解析/排序/格式化输出，共 95 条断言。它们覆盖的是"算错了
 不会崩、只会悄悄错"的纯函数——端到端回归几分钟一轮，不适合拿来试边界。
 
 脚本会**先自己解析镜像的分区表与 BPB**，判断这是 FAT32 还是 FAT16 盘，再据此
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，128 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，128 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，129 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，129 项
 ```
 
 ```

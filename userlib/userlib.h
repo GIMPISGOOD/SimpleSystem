@@ -17,6 +17,12 @@
 
 #include "types.h"
 
+/* 没有 <stdarg.h>：直接用编译器的内建类型。这样程序里也能写自己的可变参数函数。 */
+typedef __builtin_va_list va_list;
+#define va_start(ap, last) __builtin_va_start(ap, last)
+#define va_arg(ap, type)   __builtin_va_arg(ap, type)
+#define va_end(ap)         __builtin_va_end(ap)
+
 /* ---- string.c（纯函数，主机侧有单元测试）---- */
 void  *memset(void *dst, int value, size_t count);
 void  *memcpy(void *dst, const void *src, size_t count);
@@ -61,10 +67,16 @@ void  qsort(void *base, size_t count, size_t size,
 void *bsearch(const void *key, const void *base, size_t count, size_t size,
               int (*compare)(const void *, const void *));
 
-/* ---- printf.c ---- */
+/* ---- printf.c / format.c ---- */
 int printf(const char *format, ...);
 int puts(const char *text);
 void putchar(int ch);
+
+/* 格式化到缓冲区：按 C 标准截断，返回值是"本应写多少"（不含 '\0'）。
+ * 核心在 format.c，是纯函数，主机侧有单元测试。 */
+int vsnprintf(char *buffer, size_t capacity, const char *format, va_list args);
+int snprintf(char *buffer, size_t capacity, const char *format, ...);
+int sprintf(char *buffer, const char *format, ...);
 
 /* ---- malloc.c（要 SYS_BRK，主机侧不测）---- */
 void *malloc(size_t size);

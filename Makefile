@@ -103,14 +103,15 @@ unit: $(UNIT_BIN)
 	@$(UNIT_BIN)
 
 $(UNIT_BIN): tools/unit_test.c kernel/lib/path.c kernel/fs/name.c \
-             userlib/string.c userlib/ctype.c userlib/stdlib.c \
+             userlib/string.c userlib/ctype.c userlib/stdlib.c userlib/format.c \
+             userlib/format.h \
              kernel/include/loader.h kernel/include/path.h kernel/fs/fs_internal.h \
              userlib/userlib.h | $(BUILD)
 	@echo   UNIT    tools/unit_test.c
 	@$(CC) -O2 -Wall -Wextra -fno-builtin -ffunction-sections -fdata-sections \
 	       -Ikernel/include -Ikernel/fs -Iuserlib tools/unit_test.c kernel/lib/path.c \
 	       kernel/fs/name.c kernel/lib/pe.c \
-	       userlib/string.c userlib/ctype.c userlib/stdlib.c \
+	       userlib/string.c userlib/ctype.c userlib/stdlib.c userlib/format.c \
 	       -Wl,--gc-sections -o $@
 
 # ---- 目录 ----
@@ -157,10 +158,13 @@ $(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm kernel/include/paging.h
 # ---- 示例程序（PE32，ImageBase = 0x400000）----
 # 链接产物本身就是程序文件：不再 objcopy 压扁。bss 由 PE 的
 # VirtualSize > SizeOfRawData 表达，内核加载时补零。
+# userlib 也要按函数分节：链接时 --gc-sections 才能把程序没调用的 libc 函数丢掉。
+# 少了这两个标志，整个 userlib 会各自抱成一团 .text，gc-sections 无从下手
+# （踩过：程序从 8.7 KiB 涨到 13 KiB，全是被拽进来的 strtok/qsort/snprintf）。
 $(OBJDIR)/userlib/%.o: userlib/%.c
 	@if not exist "$(@D)" mkdir "$(@D)"
 	@echo   CC      $<
-	@$(CC) $(CFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
 
 $(CRT0_OBJ): userlib/crt0.asm | $(OBJDIR)
 	@if not exist "$(@D)" mkdir "$(@D)"

@@ -69,5 +69,10 @@ int main(int argc, char **argv)
            heap_bytes, (uint32_t)(uintptr_t)block, ok ? "ok" : "FAILED");
 
     printf("returning 0 from main\n");
+    /* snprintf：格式化到内存（M6c 第二批）。纯函数，主机侧单测覆盖。 */
+    char summary[64];
+    snprintf(summary, sizeof(summary), "snprintf: %s %05d %x", "ok", 42, 0xbeefu);
+    printf("%s\n", summary);
+
     return 0;
 }

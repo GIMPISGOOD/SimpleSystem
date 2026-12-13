@@ -901,6 +901,24 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 剩下的 libc 批次（未做）：格式化输出（`snprintf/sprintf/vsnprintf`）、
 `fopen/fread/fwrite/fgets` 文件流、`stdin/stdout/stderr` 与 `getchar`、`errno`。
 
+### 阶段 14 — 用户侧 libc 第二批：格式化输出 ✅ 已完成
+
+- 把 `printf` 的格式化逻辑抽成 `userlib/format.c` 里的**纯函数**
+  `format_run(write_cb, ctx, fmt, va_list)`：它不认识控制台也不认识数组，
+  每产生一段字节就交给回调。
+  * `printf.c` 传"攒满 512 字节就 `sys_write`"的回调 → 流式，不截断；
+  * `format.c` 自己用"塞进定长数组"的回调实现 `vsnprintf/snprintf/sprintf`
+    → 按 C 标准截断，返回值是"本应写多少"。
+- 格式能力：`%d %i %u %x %c %s %p %%`、`l` 修饰（32 位）、宽度、`0` 零填充、
+  `-` 左对齐；`%s` 传 NULL 输出 `(null)`；`%05d` 的负号在前（`-0042`）。
+- 单测 80 → 95 条（截断语义、宽度/对齐、NULL、`%p`、`capacity 0`）。
+- 程序侧示范：`hello.exe` 里 `snprintf` 拼一行再打印（`snprintf: ok 00042 beef`）。
+- 顺手修掉一个体积坑：`userlib/*.o` 之前**没有**按函数分节（只有 `programs/`
+  有），于是 `--gc-sections` 无从下手、整个 libc 被拽进每个程序。加上
+  `-ffunction-sections -fdata-sections` 后程序体积回落（`cat.exe` 10.4 KiB、
+  `spin.exe` 10.4 KiB，之前一度到 13 KiB）。
+- 回归 128 → 129 项。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

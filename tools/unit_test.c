@@ -17,6 +17,7 @@ extern int printf(const char *format, ...);
 
 #include "fs_internal.h"
 #include "userlib.h"
+#include "format.h"
 #include "loader.h"
 #include "path.h"
 
@@ -355,6 +356,55 @@ static void test_stdlib_lib(void)
     check(bsearch(&key, values, 7, sizeof(int), compare_ints) == NULL, "bsearch misses");
 }
 
+
+static void test_format_lib(void)
+{
+    char buffer[64];
+    int written;
+
+    written = snprintf(buffer, sizeof(buffer), "%d/%u/%x", -7, 300u, 0xbeefu);
+    check(strcmp(buffer, "-7/300/beef") == 0, "snprintf basic conversions");
+    check(written == 11, "snprintf returns the byte count");
+
+    snprintf(buffer, sizeof(buffer), "%05d", 42);
+    check(strcmp(buffer, "00042") == 0, "zero padding");
+    snprintf(buffer, sizeof(buffer), "%05d", -42);
+    check(strcmp(buffer, "-0042") == 0, "zero padding keeps the sign in front");
+
+    snprintf(buffer, sizeof(buffer), "%-5s|", "ab");
+    check(strcmp(buffer, "ab   |") == 0, "left aligned string");
+    snprintf(buffer, sizeof(buffer), "%5s|", "ab");
+    check(strcmp(buffer, "   ab|") == 0, "right aligned string");
+
+    snprintf(buffer, sizeof(buffer), "%s", (char *)0);
+    check(strcmp(buffer, "(null)") == 0, "NULL string");
+
+    snprintf(buffer, sizeof(buffer), "%c%c", 'o', 'k');
+    check(strcmp(buffer, "ok") == 0, "characters");
+
+    snprintf(buffer, sizeof(buffer), "%lx", 0x12345678ul);
+    check(strcmp(buffer, "12345678") == 0, "long hex");
+
+    snprintf(buffer, sizeof(buffer), "%p", (void *)0x1234);
+    check(strcmp(buffer, "0x00001234") == 0, "pointer format");
+
+    snprintf(buffer, sizeof(buffer), "100%% sure");
+    check(strcmp(buffer, "100% sure") == 0, "literal percent");
+
+    /* 截断：只写 capacity-1 个字符，返回值仍是本应写的字节数 */
+    written = snprintf(buffer, 4, "%s", "abcdef");
+    check(strcmp(buffer, "abc") == 0, "snprintf truncates to capacity-1");
+    check(written == 6, "snprintf reports the untruncated length");
+
+    /* capacity 为 0 时一个字节都不写 */
+    char sentinel[2] = { 'X', 'Y' };
+    written = snprintf(sentinel, 0, "%d", 12345);
+    check(written == 5 && sentinel[0] == 'X', "capacity 0 writes nothing");
+
+    written = sprintf(buffer, "%s-%d", "id", 7);
+    check(strcmp(buffer, "id-7") == 0 && written == 4, "sprintf");
+}
+
 int main(void)
 {
     test_path();
@@ -363,6 +413,7 @@ int main(void)
     test_string_lib();
     test_ctype_lib();
     test_stdlib_lib();
+    test_format_lib();
 
     if (failures != 0) {
         printf("unit: %d of %d checks FAILED\n", failures, checks);
