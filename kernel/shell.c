@@ -31,6 +31,7 @@
 #define SHELL_READ_MAX   2048         /* cat 每次读 2 KiB */
 #define SHELL_TEXT_MAX   512          /* write 的文本上限 */
 #define SHELL_PAGE_LINES 22           /* cat 每页 22 行，留出提示与命令行的位置 */
+#define SHELL_HISTORY_MAX 8           /* 上下键能翻回多少条命令 */
 
 typedef int (*command_fn_t)(int argc, char **argv);
 
@@ -50,6 +51,7 @@ static int cmd_write(int argc, char **argv);
 static int cmd_rm(int argc, char **argv);
 static int cmd_mkdir(int argc, char **argv);
 static int cmd_rmdir(int argc, char **argv);
+static int cmd_mv(int argc, char **argv);
 static int cmd_cd(int argc, char **argv);
 static int cmd_pwd(int argc, char **argv);
 static int cmd_df(int argc, char **argv);
@@ -81,6 +83,8 @@ static const command_t commands[] = {
       "the parent directory must already exist", cmd_mkdir },
     { "rmdir",  "rmdir <dir>",       "remove an empty directory",
       "refuses non-empty, read-only and non-directory targets", cmd_rmdir },
+    { "mv",     "mv <old> <new>",    "rename a file",
+      "same volume only; rewrites the entry, data stays where it is", cmd_mv },
     { "cd",     "cd [dir]",          "change the current directory",
       "no argument goes back to '/'; '.' and '..' are understood", cmd_cd },
     { "pwd",    "pwd",               "print the current directory", NULL, cmd_pwd },
@@ -571,6 +575,31 @@ static int cmd_rmdir(int argc, char **argv)
     return 0;
 }
 
+static int cmd_mv(int argc, char **argv)
+{
+    char from[FS_PATH_MAX];
+    char to[FS_PATH_MAX];
+
+    if (argc < 3) {
+        kprintf("usage: mv <old> <new>\n");
+        return 1;
+    }
+    if (path_argument("mv", argv[1], from) != FS_OK) {
+        return 1;
+    }
+    if (path_argument("mv", argv[2], to) != FS_OK) {
+        return 1;
+    }
+
+    int result = fs_rename(from, to);
+    if (result != FS_OK) {
+        kprintf("mv: %s: %s\n", argv[1], fs_error_text(result));
+        return 1;
+    }
+    kprintf("renamed %s to %s\n", argv[1], argv[2]);
+    return 0;
+}
+
 static int cmd_cd(int argc, char **argv)
 {
     char path[FS_PATH_MAX];
@@ -912,16 +941,92 @@ static int cmd_reboot(int argc, char **argv)
 
 /* ---------------------------------------------------------------- 输入 */
 
+/* 命令历史：线性数组，满了就把最旧的挤掉。重复命令不记。 */
+static char shell_history[SHELL_HISTORY_MAX][SHELL_LINE_MAX];
+static int  shell_history_count;
+
+static void history_add(const char *line)
+{
+    if (line[0] == '\0') {
+        return;
+    }
+    if (shell_history_count > 0 &&
+        strcmp(shell_history[shell_history_count - 1], line) == 0) {
+        return;
+    }
+    if (shell_history_count == SHELL_HISTORY_MAX) {
+        for (int i = 1; i < SHELL_HISTORY_MAX; i++) {
+            memcpy(shell_history[i - 1], shell_history[i], SHELL_LINE_MAX);
+        }
+        shell_history_count--;
+    }
+    size_t length = strlen(line);
+    if (length >= SHELL_LINE_MAX) {
+        length = SHELL_LINE_MAX - 1;
+    }
+    memcpy(shell_history[shell_history_count], line, length);
+    shell_history[shell_history_count][length] = '\0';
+    shell_history_count++;
+}
+
+/* 把当前输入行换成 text：先退格擦干净，再逐字符打出来 */
+static void replace_line(char *buffer, int *length, int capacity, const char *text)
+{
+    while (*length > 0) {
+        console_putc('\b');
+        (*length)--;
+    }
+    int at = 0;
+    while (text[at] != '\0' && at + 1 < capacity) {
+        buffer[at] = text[at];
+        console_putc(text[at]);
+        at++;
+    }
+    buffer[at] = '\0';
+    *length = at;
+}
+
 static int read_line(char *buffer, int capacity)
 {
     int length = 0;
+    int recall = -1;                  /* -1 = 正在敲新行；否则是历史下标 */
+    static char draft[SHELL_LINE_MAX];
 
     for (;;) {
         char ch = keyboard_getc();
 
+        if (ch == KEY_UP) {
+            if (shell_history_count == 0) {
+                continue;
+            }
+            if (recall < 0) {
+                /* 第一次往上翻：先把手头这行存起来，按 Down 回来还能看到 */
+                memcpy(draft, buffer, (size_t)length);
+                draft[length] = '\0';
+                recall = shell_history_count - 1;
+            } else if (recall > 0) {
+                recall--;
+            }
+            replace_line(buffer, &length, capacity, shell_history[recall]);
+            continue;
+        }
+        if (ch == KEY_DOWN) {
+            if (recall < 0) {
+                continue;
+            }
+            recall++;
+            if (recall >= shell_history_count) {
+                recall = -1;
+                replace_line(buffer, &length, capacity, draft);
+            } else {
+                replace_line(buffer, &length, capacity, shell_history[recall]);
+            }
+            continue;
+        }
         if (ch == '\n') {
             console_putc('\n');
             buffer[length] = '\0';
+            history_add(buffer);
             return length;
         }
         if (ch == '\b') {
@@ -932,13 +1037,14 @@ static int read_line(char *buffer, int capacity)
             continue;
         }
         if (ch < 0x20 || ch > 0x7E) {
-            continue;                     /* 忽略不可打印字符 */
+            continue;                     /* 忽略其它控制键（左右键、PgUp…） */
         }
         if (length + 1 >= capacity) {
             continue;                     /* 行满，丢弃后续输入 */
         }
         buffer[length++] = ch;
         console_putc(ch);
+        recall = -1;
     }
 }
 

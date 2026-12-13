@@ -21,6 +21,8 @@ Console
   * the 8x16 font is generated at build time by tools/mkfont.py
   * 'font rom' switches back to the ROM glyphs, so it is reversible
   * only 0x20..0x7E is replaced; CP437 box glyphs keep their ROM bits
+  * 128 lines of scrollback: PageUp/PageDown, any output returns to live
+  * Up/Down recall the last 8 commands (editing is backspace only)
 
 Storage
   * ATA PIO, 28-bit LBA, primary master

@@ -609,6 +609,82 @@ static int remove_directory(const char *path)
 /* 四个会改盘的操作都套一层 fs_finish：内部实现按"先数据、后目录项"的顺序走，
  * 每一步都可能提前返回，把落盘统一放在外面，就不会漏掉任何一条出口。 */
 
+/* 同卷改名：在目标目录里挂一个指向同一条簇链的新条目，再摘掉旧条目。
+ *
+ * 顺序是"先挂新的、再摘旧的"：反过来的话，挂新条目失败就会丢掉文件（数据还在，
+ * 但没人引用）。这样最坏情况是两个条目指向同一条链——比丢文件好。
+ *
+ * 目录不支持：改名一个目录要同时改它里面的 ".."，那是一条单独的路径。 */
+static int rename_entry(const char *old_path, const char *new_path)
+{
+    char  old_dir[FS_PATH_MAX];
+    char  old_leaf[FS_NAME_MAX];
+    char  new_dir[FS_PATH_MAX];
+    char  new_leaf[FS_NAME_MAX];
+    uint32_t old_cluster = 0;
+    uint32_t new_cluster = 0;
+    dir_entry_t old_entry;
+    dir_entry_t existing;
+    int status;
+
+    if (!fs_volume_mounted()) {
+        return FS_ERR_NOT_MOUNTED;
+    }
+
+    status = path_split(old_path, old_dir, old_leaf);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = path_split(new_path, new_dir, new_leaf);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = resolve_directory(old_dir, &old_cluster);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = resolve_directory(new_dir, &new_cluster);
+    if (status != FS_OK) {
+        return status;
+    }
+
+    status = dir_find(old_cluster, old_leaf, &old_entry);
+    if (status != FS_OK) {
+        return status;
+    }
+    if (old_entry.attr & FS_ATTR_DIR) {
+        return FS_ERR_IS_DIR;
+    }
+    if (old_entry.attr & FS_ATTR_READONLY) {
+        return FS_ERR_ACCESS;
+    }
+
+    /* 目标已存在：文件就覆盖（连它的簇一起释放），目录就拒绝 */
+    status = dir_find(new_cluster, new_leaf, &existing);
+    if (status == FS_OK) {
+        if (existing.attr & FS_ATTR_DIR) {
+            return FS_ERR_IS_DIR;
+        }
+        if (existing.attr & FS_ATTR_READONLY) {
+            return FS_ERR_ACCESS;
+        }
+        status = dir_delete_entry(new_cluster, &existing);
+        if (status != FS_OK) {
+            return status;
+        }
+    } else if (status != FS_ERR_NOT_FOUND) {
+        return status;
+    }
+
+    status = create_entry(new_cluster, new_leaf, (uint8_t)old_entry.attr,
+                          old_entry.cluster, old_entry.size);
+    if (status != FS_OK) {
+        return status;
+    }
+
+    return dir_unlink_entry(old_cluster, &old_entry);
+}
+
 int fs_delete(const char *path)
 {
     return fs_finish(delete_entry_by_path(path));
@@ -622,6 +698,11 @@ int fs_write(const char *path, const void *data, uint32_t size)
 int fs_mkdir(const char *path)
 {
     return fs_finish(make_directory(path));
+}
+
+int fs_rename(const char *old_path, const char *new_path)
+{
+    return fs_finish(rename_entry(old_path, new_path));
 }
 
 int fs_rmdir(const char *path)

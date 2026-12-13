@@ -1,5 +1,6 @@
 /* keyboard.c — PS/2 键盘驱动（扫描码集 1，IRQ1） */
 #include "keyboard.h"
+#include "console.h"
 #include "idt.h"
 #include "pic.h"
 #include "io.h"
@@ -76,9 +77,17 @@ static void keyboard_irq(registers_t *regs)
         return;
     }
     if (extended_pending) {
-        /* 方向键、Delete 等扩展键暂不处理 */
         extended_pending = 0;
-        return;
+
+        /* 方向键：交给 shell 做历史/编辑；PageUp/PageDown 属于"显示"，
+         * 直接在驱动这里处理，不让它进字符流。 */
+        switch (scancode) {
+        case 0x48: queue_push(KEY_UP);   return;
+        case 0x50: queue_push(KEY_DOWN); return;
+        case 0x49: console_scroll_view(23); return;
+        case 0x51: console_scroll_view(-23); return;
+        default:   return;               /* 其它扩展键（Delete/Home…）暂不处理 */
+        }
     }
 
     if (scancode == SCANCODE_LEFT_SHIFT || scancode == SCANCODE_RIGHT_SHIFT) {

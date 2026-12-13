@@ -87,6 +87,10 @@ int fs_mkdir(const char *path);
 /* 删除空目录：内部会拒绝非空目录、只读目录和普通文件 */
 int fs_rmdir(const char *path);
 
+/* 同卷改名（只改目录项，不搬数据）。目标已存在时覆盖它（目录/只读目标拒绝）。
+ * 只支持文件：目录改名要同时改子目录里的 ".."，留给以后。 */
+int fs_rename(const char *old_path, const char *new_path);
+
 /* 空闲簇数。FAT32 取自 FSInfo（挂载时校验、写盘时同步维护），FAT16 现扫 FAT。
  * 成功返回 FS_OK 并写入 *out；未挂载或读盘失败返回负的错误码。 */
 int fs_free_clusters(uint32_t *out);

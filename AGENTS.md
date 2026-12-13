@@ -81,6 +81,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   （上界 = 恒等映射尽头）。页表、页目录、镜像页、用户栈都从这里拿。
   `info` 显示用量，`ps` 显示每进程占多少页框。
 - 内核区是**恒等映射**；没有堆、没有按需分页——页框在创建进程时一次性分配完。
+- 终端：console 有两层——`shadow[25][80]`（屏幕上那 25 行）与
+  `history[128][80]`（滚出去的行）；PageUp/PageDown 走 `console_scroll_view()`，
+  任何输出都会 `snap_to_live`。键盘把 E0 48/50 变成 `KEY_UP/KEY_DOWN` 给 shell，
+  E0 49/51 直接调滚屏。改 console 的写入路径时别绕过 shadow，否则回看会花。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
 - 用户程序 ABI：**PE32**，`ImageBase` 必须是 0x400000（加载器拒绝别的），入口取
@@ -153,6 +157,7 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 | 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |
 | 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |
 | 加一个用户程序 | `programs/x.c` 写 `int main(...)`；构建自动链 `userlib/` 出 `build/programs/x.exe`。要加参数就用 `argv`（shell 的 `run x.exe a b` 会原样传进去） |
+| 改终端（滚屏/历史/按键） | `kernel/drivers/console.c`（shadow+history 两层）、`kernel/drivers/keyboard.c`（扩展键）、`kernel/shell.c` 的 `read_line`（历史） |
 | 改盘内容 | `fsroot/`（文档）或 `programs/`（示例程序）；`mkdisk.py` 在构建时重新生成两套盘 |
 | 改构建断言 | `tools/check_layout.py`（子命令：kernel / program / boot / disk） |
 

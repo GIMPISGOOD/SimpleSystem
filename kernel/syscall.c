@@ -10,6 +10,7 @@
 #include "idt.h"
 #include "paging.h"
 #include "proc.h"
+#include "program.h"
 #include "types.h"
 
 /* 用户缓冲区必须整段落在 ring 3 可访问的页里（页表项的 U 位）。
@@ -63,6 +64,24 @@ static int handle_read(uint32_t fd, uint32_t buffer, uint32_t length)
     return proc_fd_read((int)fd, (void *)(uintptr_t)buffer, length);
 }
 
+/* 整文件覆盖写：路径与数据都来自用户空间，两边都要验 */
+static int handle_fwrite(uint32_t user_path, uint32_t buffer, uint32_t length)
+{
+    char path[FS_PATH_MAX];
+
+    if (length > PROGRAM_MAX_BYTES) {
+        return SYS_ERR_FAULT;
+    }
+    if (!copy_user_string(user_path, path, sizeof(path))) {
+        return SYS_ERR_FAULT;
+    }
+    /* 内核要**读**用户缓冲，所以 need_write = 0 */
+    if (!paging_user_range_ok(buffer, length, 0)) {
+        return SYS_ERR_FAULT;
+    }
+    return fs_write(path, (const void *)(uintptr_t)buffer, length);
+}
+
 static int handle_close(uint32_t fd)
 {
     return proc_fd_close((int)fd);
@@ -103,6 +122,9 @@ static void syscall_dispatch(registers_t *regs)
         break;
     case SYS_BRK:
         regs->eax = (uint32_t)proc_brk(regs->ebx);
+        break;
+    case SYS_FWRITE:
+        regs->eax = (uint32_t)handle_fwrite(regs->ebx, regs->ecx, regs->edx);
         break;
     default:
         regs->eax = (uint32_t)SYS_ERR_INVALID;

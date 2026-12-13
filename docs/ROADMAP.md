@@ -827,6 +827,19 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 
 ---
 
+### 阶段 10 — M6a：文件改名、程序写文件、终端体验 ✅ 已完成
+
+- `fs_rename()`：同卷改名，只重写目录项（簇链/大小/属性原样搬过去），先挂新条目
+  再摘旧条目。`dir_delete_entry()` 拆成 `dir_unlink_entry()`（只摘条目）与"再释放
+  簇链"两层，改名复用前者。shell 加了 `mv`。
+- `SYS_FWRITE(path, buf, len)`：整文件覆盖写；`programs/cp.c` 用它做 `cp`
+  （read + malloc + fwrite，上限 256 KiB）。
+- 终端：console 加了 128 行滚屏回看（shadow + history 两层，PageUp/PageDown，
+  状态条 + 光标隐藏），shell 加了上下键命令历史（最近 8 条，翻历史时暂存手头半行）。
+- 键盘驱动把 E0 48/50 映射成 KEY_UP/KEY_DOWN 交给 shell，E0 49/51 直接调
+  console 滚屏（那是显示，不该进字符流）。
+- 回归 103 → 117 项。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

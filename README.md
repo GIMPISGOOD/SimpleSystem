@@ -162,7 +162,7 @@ boot/
   entry.asm         C 入口桩，_start 固定在镜像首字节 0x9000
 kernel/
   main.c            初始化顺序与启动自检
-  shell.c           命令行：命令表 + 分发 + 行编辑
+  shell.c           命令行：命令表 + 分发 + 行编辑（上下键历史）
   selftest.c        fstest：大文件、255 字符名字、满盘三组文件系统自检
   loader.c          PE32 加载器：校验头、按节区读进 0x400000
   syscall.c         int 0x80 分发与实现（exit / write）
@@ -182,7 +182,7 @@ kernel/
   time.c             PIT 100 Hz 节拍，每一拍交给 proc_tick
   proc.c             进程表、轮转调度、spawn/kill/退出与回收
   drivers/
-    console.c        VGA 文本控制台 + kprintf
+    console.c        VGA 文本控制台（128 行滚屏回看）+ kprintf
     font.c           把 8x16 字形上传到 VGA 字符发生器（plane 2），可回退
     font_8x16.c      由 tools/mkfont.py 生成的 95 个可打印 ASCII 字形
     keyboard.c       PS/2 键盘 IRQ1，扫描码集 1 → ASCII
@@ -208,7 +208,8 @@ programs/
   fault.c            故意写内核地址 0x9000，验证分页挡住 ring 3（#PF）
   guard.c            故意把 esp 挪到用户栈 guard 页，验证栈溢出会被抓住
   spin.c             死循环，验证时间片会把程序掐掉而不是挂死整机
-  cat.c              第一个读文件的程序：open/read/close 打印 docs/readme.txt
+  cat.c              读文件：open/read/close 打印 docs/readme.txt
+  cp.c               复制文件：read + malloc + fwrite（程序侧写文件的例子）
 tools/
   mkdisk.py         把 fsroot/ 打包成 FAT16 / FAT32 镜像（--fat 16|32）
   mkfont.py         把 TTF 或 PSF2 光栅化成 8x16 字形表（生成 kernel/drivers/font_8x16.c）
@@ -235,6 +236,7 @@ docs/
 | `rm <文件>...` | 删除文件，可以一次删多个 |
 | `mkdir <目录>` | 新建目录，父目录必须已存在 |
 | `rmdir <目录>` | 删除空目录（非空会被拒） |
+| `mv <旧> <新>` | 同卷改名：只重写目录项，数据一个字节都不搬 |
 | `df` | 容量与占用：总簇数 / 已用 / 空闲 |
 | `echo [文本...]` | 打印参数，便于一眼看出分词结果 |
 | `run <文件.exe> [参数…]` | 前台运行一个 PE32 程序（1 秒 CPU 预算），参数会变成 `argv` |
@@ -758,6 +760,7 @@ paging_activate(kernel_directory)       切回来
 | `SYS_READ` | 4 | fd | 缓冲区 | 长度 | 读到的字节数，0 = EOF |
 | `SYS_CLOSE` | 5 | fd | — | — | 0 |
 | `SYS_BRK` | 6 | 新堆末尾（0 = 查询） | — | — | 新的堆末尾 |
+| `SYS_FWRITE` | 7 | 路径指针 | 数据 | 长度 | 0，或负错误码 |
 
 内核不缓存文件内容：fd 里只有路径、偏移和大小，每次 `SYS_READ` 走 `fs_read_at()`。
 `SYS_READ` 是内核**写**用户内存，所以缓冲区检查要 `need_write = 1`——比 `SYS_WRITE`
@@ -838,6 +841,47 @@ program exited with status 0
   栈帧踩掉，第一版实现里 `argv` 全是空串。
 - **`SYS_BRK`**：把堆末尾往上推，顺带从页框池分配并映射新页。堆从 `0x480000`
   开始（镜像窗口之后、用户栈之前），上限 512 KiB；`malloc` 就建在它上面。
+
+---
+
+## 终端体验与文件改名（M6a）
+
+### 滚屏回看 + 命令历史
+
+以前屏幕上的内容是"最后 25 行，滚出去就没了"，现在两头都补上：
+
+| 按键 | 作用 |
+|------|------|
+| **PageUp / PageDown** | 往回 / 往前翻，最多 128 行；翻回去时第 25 行是反色状态条（`-- scrollback: 17 lines back, PgDn to return --`），光标隐藏 |
+| **上 / 下** | 翻命令历史（最近 8 条，重复命令不记）；往上翻时会先把手头半行存着，按回来还在 |
+
+实现上 console 分了两层：`shadow[25][80]` 是屏幕上那 25 行的影子，`history[128][80]`
+是滚出去的行。回看 = 把 history 的尾巴和 shadow 的开头拼成 25 行拷进显存——不用
+重打任何东西，也不用改上层。任何新输出都会自动跳回实时视图。
+
+### `mv`：改名不搬数据
+
+`fs_rename(old, new)` 只在目录里重写条目：读出旧条目的簇链/大小/属性，在目标目录
+挂一个新条目指向同一条链，再把旧条目标记删除。顺序是**先挂新的、再摘旧的**——
+反过来的话，挂新条目失败就会丢掉文件（数据还在但没人引用）。
+
+为此把 `dir_delete_entry()` 拆成两步：`dir_unlink_entry()` 只摘目录项（改名用，
+簇链所有权已经转给新条目），`dir_delete_entry()` 在它之上再释放簇链。
+
+限制：只支持**文件**（目录改名要同时改子目录里的 `..`）；目标是目录、或者源是
+只读文件时拒绝。
+
+### `cp`：程序侧写文件
+
+新增 `SYS_FWRITE(path, buf, len)`（整文件覆盖写），于是用户程序能存东西了。
+`programs/cp.c` 是第一个例子：读源文件进 `malloc` 出来的缓冲，再一次性写出去，
+上限 256 KiB（堆一共 512 KiB，而且 `malloc` 是 bump 分配器）。
+
+```
+system> run cp.exe b.txt c.txt
+cp: b.txt -> c.txt (9 bytes)
+program exited with status 0
+```
 
 ---
 
@@ -1021,7 +1065,7 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 103 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 117 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
@@ -1030,8 +1074,8 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，103 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，103 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，117 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，117 项
 ```
 
 ```

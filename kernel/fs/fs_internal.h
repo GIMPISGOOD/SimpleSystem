@@ -252,6 +252,8 @@ int  dir_write_slot(uint32_t first_cluster, uint32_t index, const uint8_t *entry
 int  dir_reserve_run(uint32_t first_cluster, uint32_t needed, uint32_t *start_index);
 int  dir_extend(uint32_t first_cluster, uint32_t *new_index);
 int  dir_delete_entry(uint32_t dir_cluster, const dir_entry_t *entry);
+/* 只摘掉目录项、不释放簇链（改名用） */
+int  dir_unlink_entry(uint32_t dir_cluster, const dir_entry_t *entry);
 int  dir_clear_cluster(uint32_t cluster);
 int  dir_is_empty(uint32_t cluster);
 int  is_dot_entry(const dir_entry_t *entry);

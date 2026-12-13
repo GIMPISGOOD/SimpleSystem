@@ -11,6 +11,7 @@ PIO driver and exposes it in the shell.
     write <file> [text]   create or overwrite a file
     mkdir <dir>           create a directory
     rmdir <dir>           remove an empty directory
+    mv <old> <new>        rename a file (same volume, no data copied)
     rm <file>             delete a file
     df                    show filesystem usage
     run hello.exe         run a program in ring 3 (1 s cpu budget)
@@ -18,6 +19,9 @@ PIO driver and exposes it in the shell.
     spawn spin.exe        run a program in the background
     ps / kill <pid>       list processes / terminate one
     reap                  collect exited processes
+
+Keys: Up/Down recall the last commands, PageUp/PageDown scroll back
+the last 128 lines (any output returns to the live view).
     info                  disk and filesystem details
     paging                page tables and 24 self checks
     font [rom|custom]     switch the 8x16 VGA font

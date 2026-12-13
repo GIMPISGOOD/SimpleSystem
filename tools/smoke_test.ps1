@@ -272,7 +272,7 @@ $cases = @(
     @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "7 entries" },
+    @{ tag = "ls_count";  input = "ls";               expect = "8 entries" },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -341,6 +341,26 @@ $cases = @(
     @{ tag = "run_argv2";  input = "run hello.exe alpha beta"; expect = "argv[1] = alpha" },
     @{ tag = "run_malloc"; input = "run hello.exe";    expect = "verify ok" },
     @{ tag = "cat_arg";    input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
+    # ---- M6a：mv（改目录项，不搬数据）与 cp（用户程序读写文件）----
+    @{ tag = "mv_write";  input = "write a.txt hello mv"; expect = "wrote" },
+    @{ tag = "mv";        input = "mv a.txt b.txt";       expect = "renamed a.txt to b.txt" },
+    @{ tag = "mv_gone";   input = "cat a.txt";            expect = "no such file" },
+    @{ tag = "mv_content";input = "cat b.txt";            expect = "hello mv" },
+    @{ tag = "mv_missing";input = "mv nope.txt x.txt";    expect = "no such file" },
+    @{ tag = "cp";        input = "run cp.exe b.txt c.txt"; expect = "cp: b.txt -> c.txt" },
+    @{ tag = "cp_rm";     input = "rm b.txt";             expect = "removed" },
+    @{ tag = "cp_clean";  input = "rm c.txt";             expect = "removed" },
+    # ---- 终端体验：命令历史（上下键）----
+    @{ tag = "hist_mkdir"; input = "mkdir hist";          expect = "created directory hist" },
+    @{ tag = "hist_marker"; input = "echo marker7";       expect = "marker7" },
+    # Up 两次（跳过 echo marker7）回到 "mkdir hist" 再回车：目录还在，所以必须报
+    # already exists —— 这一条证明执行的确实是历史里那条命令
+    @{ tag = "hist_recall"; input = $null; keys = @("up", "up", "ret"); expect = "already exists" },
+    @{ tag = "hist_clean"; input = "rmdir hist";          expect = "removed directory hist" },
+    # ---- 终端体验：滚屏回看（PageUp/PageDown）----
+    @{ tag = "scroll_back"; input = $null; keys = @("pgup");  expect = "scrollback:" },
+    # 翻回实时视图：状态条必须消失，提示符还在
+    @{ tag = "scroll_live"; input = $null; keys = @("pgdn", "pgdn"); expect = "system>"; absent = "scrollback:" },
     # ---- M5a：PE 加载器。乱写的文件必须被拒绝，而不是"跳到第一个字节" ----
     @{ tag = "write_bad";  input = "write bad.exe hi";  expect = "wrote 3 bytes to bad.exe" },
     @{ tag = "run_bad";    input = "run bad.exe";       expect = "not a PE image" },
@@ -434,7 +454,9 @@ foreach ($case in $cases) {
     # fstest fill 要写满 64 MiB 再删干净，给它更长的超时
     $timeout = if ($case.tag -eq "fstest_fill") { 120000 } else { 5000 }
     $screen = Wait-ForText $case.expect $case.tag $timeout
-    if (Test-Contains $screen $case.expect) {
+    $absent_ok = $true
+    if ($case.absent -and (Test-Contains $screen $case.absent)) { $absent_ok = $false }
+    if ((Test-Contains $screen $case.expect) -and $absent_ok) {
         Write-Host ("[{0,2}/{1}] PASS  {2,-14} 包含 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Green
     } else {
         Write-Host ("[{0,2}/{1}] FAIL  {2,-14} 缺少 '{3}'" -f $caseIndex, $cases.Count, $case.tag, $case.expect) -ForegroundColor Red

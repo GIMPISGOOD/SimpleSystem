@@ -328,8 +328,11 @@ int dir_extend(uint32_t first_cluster, uint32_t *new_index)
     return FS_OK;
 }
 
-/* 把条目（连同它的 LFN 序列）标记为已删除，并释放数据簇 */
-int dir_delete_entry(uint32_t dir_cluster, const dir_entry_t *entry)
+/* 把条目（连同它的 LFN 序列）标记为已删除，**但不碰数据簇**。
+ *
+ * 改名用这个：簇链的所有权已经转给新条目了，释放它等于把文件数据删掉。
+ * dir_delete_entry 在这个基础上再释放簇链。 */
+int dir_unlink_entry(uint32_t dir_cluster, const dir_entry_t *entry)
 {
     int status;
 
@@ -339,7 +342,14 @@ int dir_delete_entry(uint32_t dir_cluster, const dir_entry_t *entry)
             return status;
         }
     }
-    status = dir_mark_deleted(dir_cluster, entry->short_index);
+    return dir_mark_deleted(dir_cluster, entry->short_index);
+}
+
+/* 把条目（连同它的 LFN 序列）标记为已删除，并释放数据簇 */
+int dir_delete_entry(uint32_t dir_cluster, const dir_entry_t *entry)
+{
+    int status = dir_unlink_entry(dir_cluster, entry);
+
     if (status != FS_OK) {
         return status;
     }
