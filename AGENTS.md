@@ -10,7 +10,8 @@ x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
 当前进度：**阶段 0–9 全部完成**（M1 + M1.5 + M2 分页 + M3 时间片 + M4 进程 +
 M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行环境）。接下来是用户
-自己排的方向（锁、按需分页、文件写/seek、VBE）。路线图见 `docs/ROADMAP.md`。
+自己排的方向（锁、按需分页、文件写/seek、VBE）。路线图见 `docs/ROADMAP.md`，
+设计散文按主题拆在 `docs/design/`（清单见下）。
 
 ## 0. 交接摘要（新会话先读这一段）
 
@@ -25,9 +26,14 @@ M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行�
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
-- **功能与设计决定的说明**：`README.md`
+- **设计散文（按主题拆开）**：`docs/design/*.md`，13 篇（01 文件系统、02 字体、
+  03 用户态与系统调用、04 分页、05 调度、06 进程、07 PE32、08 终端、09 大内存、
+  10 userlib、11 显示、12 设计决定、13 测试）。想知道"为什么这样做、踩过什么"
+  时读一篇，不必通读 `README.md`。
+- **门面**：`README.md`（是什么、怎么跑、兼容性表、命令表、文档索引）
+- **功能与设计决定的说明**：上面的 design 篇（`README.md` 只保留摘要与链接）
 - **盘上的用户文档**：`fsroot/DOCS/{README,NOTES,HELLO}.TXT`（ASCII，会打进镜像）
-- **截图**：`docs/screenshots/`（一张一个主题，README 里有索引）。临时截图工具是
+- **截图**：`docs/screenshots/`（一张一个主题，`README.md` 里有索引）。临时截图工具是
   `build/shot.ps1`（gitignored，`-Command "cmd1;cmd2" -Raw "up,pgup" -Out x.png`），
   出的是 PPM，要用 Pillow 转 PNG；整理好的图再拷进 `docs/screenshots/`。
 
@@ -254,9 +260,12 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 
 ## 8. 省 token 的读法
 
-- 先读本文件；要改哪个模块就读那个 `.c` 和它的 `.h`，**不要**为了"了解全局"把
-  `kernel/` 全读一遍（`shell.c` 与 `docs/ROADMAP.md` 都很大）。
-- `README.md` 很长：按标题跳（`^## ` 有目录意义），需要细节再看小节。
+- 先读本文件；再看 `docs/design/` 里对应的那一篇（13 篇，清单见本文件开头的
+  文档清单），最后读那个 `.c` 和它的 `.h`。**不要**为了"了解全局"把 `kernel/`
+  全读一遍（`shell.c` 与 `docs/ROADMAP.md` 都很大）。
+- `README.md` 已经是门面（≤300 行）：只看兼容性表、命令表和文档索引，需要细节就
+  按索引跳到某一篇 design，不要指望它讲设计。
+- `docs/ROADMAP.md` 只在查某阶段的"实现结果/坑"时按标题跳，不要通读。
 - 找东西用 `grep` 工具（不是 `find`/`rg` 命令行），定位到行再用 `read` 的
   `offset/limit` 读窗口，不要整文件打印。
 - 验证靠 `smoke_test.ps1`，不要手工开 QEMU 猜；要截图就照 §6.9 的流程写十几行脚本。

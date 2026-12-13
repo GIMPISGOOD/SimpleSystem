@@ -1,0 +1,166 @@
+# 进程、调度与每进程地址空间（M4 / M4b）
+
+> 这一篇讲进程表怎样取代"一次嵌套函数调用"、只换 `esp` 为什么够、空闲即让出，
+> 以及 M4b 怎样把程序窗口和用户栈变成每进程一份。要改 `kernel/proc.c`、
+> `kernel/arch/switch.asm`，或排查 `spawn`/`ps`/`reap`/页框回收时读它。
+
+## 进程与调度（M4）
+
+M4 把"用户程序 = 一次嵌套函数调用"换成真正的进程表：
+
+| pid | 是什么 | 内核栈 |
+|-----|--------|--------|
+| 0 | 内核线程，就是 shell 自己（永不进 ring 3） | 引导栈 `0x90000`，44 KiB |
+| 1–7 | 用户进程，各一份 | 4 KiB，静态数组在 `.bss` |
+
+（后来 `PROC_MAX` 扩到 16，见 [09-memory-window.md](09-memory-window.md)。）
+
+调度的全部机制是一个函数：
+
+```c
+switch_to(&old->esp, new->esp);   /* 只换内核栈指针 */
+```
+
+为什么只换 `esp` 就够：用户程序在 ring 3 被中断时，CPU 已经把 `eip/cs/eflags/
+esp/ss` 压在**它自己的**内核栈上（`TSS.esp0` 指过去），`isr_common` 又压了
+`pushad`。那一段栈就是完整现场。切走时把 `esp` 存进 PCB；切回来时换回去，
+代码接着从 `switch_to` 里出来，一路 `ret` 到 `popad` / `iretd`——现场自己就恢复了，
+不需要手工搬运任何寄存器。`switch_to` 额外保存 `eflags` 与被调用者保存寄存器
+（`ebx/esi/edi/ebp`），`eax/ecx/edx` 由 C 编译器负责。
+
+新进程第一次执行走另一条路：`proc_spawn()` 在它的内核栈上手工摆出一个
+"刚被 `switch_to` 切进来"的布局，`ret` 落到 `proc_bootstrap`，那里换上用户数据段
+再 `iretd`——见 `kernel/arch/switch.asm` 顶部的栈布局图。
+
+```
+system> spawn spin.exe
+spawned pid 1 in the background
+system> spinning forever in ring 3 (no syscalls)...
+spawn spin.exe
+spawned pid 2 in the background
+system> spinning forever in ring 3 (no syscalls)...
+ps
+  pid state    ticks status  name
+    0 running      0      -  shell
+    1 ready      190      -  spin.exe
+    2 ready       30      -  spin.exe
+processes: 3 alive, 0 exited
+system> _
+```
+
+这张表本身就是证据：两个死循环都还活着（`ready`，被时间片切下来），shell 仍然
+能拿到 CPU 敲命令，`ticks` 说明 CPU 确实被分给了它们。
+
+### 切走的三种情形
+
+| 情形 | 谁触发 | current 变成 |
+|------|--------|--------------|
+| 时间片用完 | IRQ0 每 10 拍（100 ms） | READY，轮转给下一个 |
+| 主动阻塞 | pid 0 等键盘 / 等子进程退出 | BLOCKED，被叫醒后从 `switch_to` 返回接着跑 |
+| 进程结束 | `sys_exit` / `#GP` / `#PF` / CPU 预算 / `kill` | EXITED（僵尸），留到 `reap` 回收 |
+
+节奏是两级：**轮转时间片 100 ms**（多进程时能看出交错），**前台 CPU 预算 1 秒**
+（`run` 的程序超了就终止，退出码 `-100`；后台 `spawn` 没有预算，靠 `kill` 收掉）。
+预算是**累计** CPU 时间，不会被"切出去又切回来"重置——否则两个死循环互相轮转就
+永远死不了。
+
+### 空闲即让出
+
+整个系统只有一个"空闲点"：`keyboard_getc()` 里那个等按键的循环。它在 `hlt` 之前
+调 `proc_idle()`——有可运行的用户进程就把 CPU 借给它，按键到了再轮转回来。所以
+"shell 在等输入"和"后台程序在跑"可以同时成立，不需要额外的 idle 线程。
+
+### 一个必须说清楚的限制
+
+**没有阻塞式 `wait` 命令。** 没有 Ctrl+C，阻塞式 `wait` 会被一个死循环子进程
+永久卡住、连 `kill` 都敲不进去。所以命令叫 `reap`（非阻塞回收），阻塞等待只发生在
+`run` 内部——它自己知道在等哪个 pid。
+
+## 每进程地址空间与文件调用（M4b）
+
+M4 的进程表有一个明显的窟窿：所有进程共用 `0x400000` 那 512 KiB 窗口，两个不同的
+程序不能同时活着——第二个 `spawn` 会被拒绝。M4b 把它补上：页表变成每进程一份，
+程序窗口和用户栈都从**物理页框池**里现分配。
+
+![两个不同程序同时活着，各自的页框数](../screenshots/08-two-programs.png)
+
+```
+system> ps
+  pid state    ticks status frames name
+    0 running      0      -      0 shell
+    1 ready      210      -     22 spin.exe
+    2 exited       5      0     22 cat.exe
+processes: 2 alive, 1 exited
+system> kill 1
+killed pid 1
+system> reap
+reaped 2 processes
+system> info
+...
+memory: 0 of 768 frames used (0 KiB of 3072 KiB pool)
+```
+
+`spin.exe` 在跑、`cat.exe` 已经退出（status 0），两个**不同**的程序同时在进程表里；
+每个占 22 个页框（4 页镜像 + 16 页栈 + 页目录 + 用户页表）；`reap` 之后页框回到 0
+——回收路径没有漏。
+
+### 页框池
+
+`kernel/mm/frame.c`：位图，768 个 4 KiB 页框，范围 **1–4 MiB**。两头都是硬约束：
+下面是内核镜像、`boot_info`、VGA 和内核栈；上面 4 MiB 是恒等映射窗口的尽头
+（页目录 0 号项只覆盖 0–4 MiB）。想用更多物理内存得先有一个"高空窗口"把 4 MiB
+以上的页临时映射进来，这个规模不值得。
+
+池子的范围用 E820 核对过：只有 BIOS 说"可用"的那一段才会进来，不假设
+"1 MiB 以上都是 RAM"。页框的物理地址等于虚拟地址，所以内核可以直接 `memset`
+一个刚分配的页框——这是恒等映射省下来的那一步。
+
+### 建一个进程
+
+```
+paging_create_user_space(image_bytes)   页目录 + 用户页表 + ceil(image/4K) 页镜像 + 16 页栈
+paging_activate(child_directory)        切 CR3
+program_load(path)                      fs_read 写进 0x400000 —— 落在子进程自己的页框里
+paging_activate(kernel_directory)       切回来
+```
+
+第三行是关键：`fs_read` 的目标地址是 `0x400000`，只有**切了 CR3** 之后它才指向
+子进程的页框。内核区在所有地址空间里都映射着，所以切换期间内核照常运行、中断也
+照常处理。
+
+调度时同样要换：`sched_activate()` 里跟着 `TSS.esp0` 一起 `paging_activate`。
+回收时 `paging_destroy_user_space()` 遍历用户页表把页框全还回去，最后还页表和页目录。
+
+一个副作用是**程序变严了**：窗口里现在只映射文件真正占用的页，跑到自己镜像之外
+立刻 `#PF`，而不是像以前那样静静读到零。
+
+### 文件系统调用
+
+新增三个调用，每个进程有自己的文件表（4 个 fd）：
+
+| 调用 | 号 | ebx | ecx | edx | 返回 |
+|------|----|-----|-----|-----|------|
+| `SYS_OPEN` | 3 | 路径指针 | flags（bit0 = 写） | — | fd，或负错误码 |
+| `SYS_READ` | 4 | fd | 缓冲区 | 长度 | 读到的字节数，0 = EOF |
+| `SYS_CLOSE` | 5 | fd | — | — | 0 |
+| `SYS_BRK` | 6 | 新堆末尾（0 = 查询） | — | — | 新的堆末尾 |
+| `SYS_FWRITE` | 7 | 路径指针 | 数据 | 长度 | 0，或负错误码 |
+| `SYS_PWRITE` | 8 | fd | 数据 | 长度 | 写入字节数，或负错误码 |
+
+内核不缓存文件内容：fd 里只有路径、偏移和大小，每次 `SYS_READ` 走 `fs_read_at()`。
+`SYS_READ` 是内核**写**用户内存，所以缓冲区检查要 `need_write = 1`——比 `SYS_WRITE`
+（只读）更严。路径字符串也逐字符查页表，必须在内核缓冲装满前遇到 `\0`。
+
+`programs/cat.c` 是第一个真正读文件的程序，也正是 M4 欠下的那条验收。
+
+### paging 自检变成 26 条
+
+M4b 之后有两种地址空间要验：pid 0 的内核地图（0–4 MiB + guard、没有用户窗口），
+以及**现造一个用户空间**再逐条探针（镜像页、镜像之后、栈、guard），最后销毁并断言
+页框一个不少地回来。后一半顺带把 `frame_alloc`/`paging_destroy_user_space` 也测了。
+
+---
+
+相关：页表与 guard page 的基础见 [04-paging.md](04-paging.md)；M7 之后页框池扩到
+E820 全部可用内存、堆上限提高，见 [09-memory-window.md](09-memory-window.md)；
+PE32 加载与 `argv`/`SYS_BRK` 的程序侧见 [07-pe32.md](07-pe32.md)。
