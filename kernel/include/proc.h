@@ -62,7 +62,9 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
 
 /* ---- 进程内的文件表（SYS_OPEN / SYS_READ / SYS_CLOSE）----
  * 只支持"顺序读"：偏移由内核维护，seek 等以后需要再说。 */
-int proc_fd_open(const char *path);                        /* 返回 fd，<0 = 错误 */
+int proc_fd_open(const char *path);              /* 只读打开 */
+int proc_fd_open_mode(const char *path, int writable);  /* writable = 新建/清空后写 */
+int proc_fd_write(int fd, const void *buffer, uint32_t length);                        /* 返回 fd，<0 = 错误 */
 int proc_fd_read(int fd, void *buffer, uint32_t length);   /* 返回读到的字节数 */
 int proc_fd_close(int fd);
 

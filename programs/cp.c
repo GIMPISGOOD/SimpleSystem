@@ -1,16 +1,15 @@
-/* cp.c — 复制文件：open/read + malloc + fwrite（M6a）
+/* cp.c — 流式复制文件：open/read + open_write/pwrite（M6b）
  *
  * 用法：run cp.exe <src> <dst>
- * 做法很直白：把源文件读进 malloc 出来的缓冲，再一次性写出去。
- * 上限 256 KiB（堆只有 512 KiB，而且 malloc 是 bump 分配器）。
  *
- * 这个程序同时演示了两件 M6a 新增的能力：程序能**写**文件（SYS_FWRITE），
- * 以及堆上拿到的大块内存真的能读写（SYS_BRK 映射了那些页）。
+ * 和 M6a 那版相比：不再把整个文件读进堆里，而是 4 KiB 一块地搬。
+ * 所以文件大小只受磁盘限制，堆只用来给 shell/printf 用。
+ * 两个 fd 都在写模式/读模式下打开，写模式会先把目标清空。
  */
 #include "userlib.h"
 #include "syscall.h"
 
-#define CP_MAX_BYTES (256u * 1024u)
+#define CP_CHUNK 4096
 
 int main(int argc, char **argv)
 {
@@ -21,42 +20,45 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    int fd = sys_open(argv[1], 0);
-    if (fd < 0) {
+    int source = sys_open(argv[1], 0);
+    if (source < 0) {
         printf("cp: cannot open %s\n", argv[1]);
         return 1;
     }
 
-    uint8_t *buffer = (uint8_t *)malloc(CP_MAX_BYTES);
-    if (buffer == 0) {
-        printf("cp: out of memory\n");
-        sys_close(fd);
+    int target = sys_open_write(argv[2]);
+    if (target < 0) {
+        printf("cp: cannot create %s\n", argv[2]);
+        sys_close(source);
         return 1;
     }
 
+    /* 放 .bss：用户栈只有 64 KiB，4 KiB 的缓冲放栈上也还行，但 .bss 更稳 */
+    static uint8_t buffer[CP_CHUNK];
+
     for (;;) {
-        if (total >= CP_MAX_BYTES) {
-            printf("cp: %s is too big (max %u bytes)\n", argv[1], CP_MAX_BYTES);
-            sys_close(fd);
-            return 1;
-        }
-        int count = sys_read(fd, buffer + total, 4096);
+        int count = sys_read(source, buffer, CP_CHUNK);
         if (count < 0) {
             printf("cp: read failed\n");
-            sys_close(fd);
+            sys_close(source);
+            sys_close(target);
             return 1;
         }
         if (count == 0) {
             break;
         }
+        int written = sys_pwrite(target, buffer, (uint32_t)count);
+        if (written != count) {
+            printf("cp: write failed (%d)\n", written);
+            sys_close(source);
+            sys_close(target);
+            return 1;
+        }
         total += (uint32_t)count;
     }
-    sys_close(fd);
 
-    if (sys_fwrite(argv[2], buffer, total) < 0) {
-        printf("cp: cannot write %s\n", argv[2]);
-        return 1;
-    }
+    sys_close(source);
+    sys_close(target);
 
     printf("cp: %s -> %s (%u bytes)\n", argv[1], argv[2], total);
     return 0;

@@ -87,6 +87,14 @@ int fs_mkdir(const char *path);
 /* 删除空目录：内部会拒绝非空目录、只读目录和普通文件 */
 int fs_rmdir(const char *path);
 
+/* 新建空文件；已存在则清空（释放簇链、大小归零）。只读文件返回 FS_ERR_ACCESS。 */
+int fs_create(const char *path);
+
+/* 在 offset 处写入 length 字节。offset 必须 <= 当前大小（即只支持"覆盖"和"追加"，
+ * 不支持在中间挖洞——FAT 没有 sparse，中间的空洞得真的分配簇写零）。
+ * 需要时会扩充簇链并把大小推到 offset+length。 */
+int fs_write_at(const char *path, uint32_t offset, const void *data, uint32_t length);
+
 /* 同卷改名（只改目录项，不搬数据）。目标已存在时覆盖它（目录/只读目标拒绝）。
  * 只支持文件：目录改名要同时改子目录里的 ".."，留给以后。 */
 int fs_rename(const char *old_path, const char *new_path);

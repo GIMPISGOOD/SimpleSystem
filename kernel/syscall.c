@@ -45,14 +45,15 @@ static int copy_user_string(uint32_t address, char *out, uint32_t capacity)
     return 0;                                      /* 太长或者没有结束符 */
 }
 
-static int handle_open(uint32_t user_path)
+static int handle_open(uint32_t user_path, uint32_t flags)
 {
     char path[FS_PATH_MAX];
 
     if (!copy_user_string(user_path, path, sizeof(path))) {
         return SYS_ERR_FAULT;
     }
-    return proc_fd_open(path);
+    /* flags 只有一位有意义：bit0 = 写（新建/清空）。其余位先忽略。 */
+    return proc_fd_open_mode(path, (int)(flags & 1u));
 }
 
 static int handle_read(uint32_t fd, uint32_t buffer, uint32_t length)
@@ -62,6 +63,18 @@ static int handle_read(uint32_t fd, uint32_t buffer, uint32_t length)
         return SYS_ERR_FAULT;
     }
     return proc_fd_read((int)fd, (void *)(uintptr_t)buffer, length);
+}
+
+/* 按 fd 写：缓冲来自用户空间，内核要读它 */
+static int handle_pwrite(uint32_t fd, uint32_t buffer, uint32_t length)
+{
+    if (length > PROGRAM_MAX_BYTES) {
+        return SYS_ERR_FAULT;
+    }
+    if (!paging_user_range_ok(buffer, length, 0)) {
+        return SYS_ERR_FAULT;
+    }
+    return proc_fd_write((int)fd, (const void *)(uintptr_t)buffer, length);
 }
 
 /* 整文件覆盖写：路径与数据都来自用户空间，两边都要验 */
@@ -112,7 +125,7 @@ static void syscall_dispatch(registers_t *regs)
         regs->eax = (uint32_t)handle_write(regs->ebx, regs->ecx);
         break;
     case SYS_OPEN:
-        regs->eax = (uint32_t)handle_open(regs->ebx);
+        regs->eax = (uint32_t)handle_open(regs->ebx, regs->ecx);
         break;
     case SYS_READ:
         regs->eax = (uint32_t)handle_read(regs->ebx, regs->ecx, regs->edx);
@@ -125,6 +138,9 @@ static void syscall_dispatch(registers_t *regs)
         break;
     case SYS_FWRITE:
         regs->eax = (uint32_t)handle_fwrite(regs->ebx, regs->ecx, regs->edx);
+        break;
+    case SYS_PWRITE:
+        regs->eax = (uint32_t)handle_pwrite(regs->ebx, regs->ecx, regs->edx);
         break;
     default:
         regs->eax = (uint32_t)SYS_ERR_INVALID;

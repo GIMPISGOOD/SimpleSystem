@@ -604,6 +604,223 @@ static int remove_directory(const char *path)
     return dir_delete_entry(parent, &entry);
 }
 
+/* ------------------------------------------------------------ 增量写 */
+
+/* 把条目的簇号/大小写回它的短名目录项。时间戳仍是固定值（没有 RTC）。 */
+static int update_entry(uint32_t dir_cluster, const dir_entry_t *entry, uint32_t size)
+{
+    uint8_t bytes[DIR_ENTRY_SIZE];
+
+    build_entry_bytes(bytes, entry->short11, entry->attr, entry->cluster, size);
+    return dir_write_slot(dir_cluster, entry->short_index, bytes);
+}
+
+/* 取 offset 所在簇；簇链不够长就一路分配补到那里（FAT 的链只能从尾巴上接）。 */
+static int cluster_for_offset(uint32_t dir_cluster, dir_entry_t *entry,
+                              uint32_t offset, uint32_t *out)
+{
+    uint32_t target = offset / fs_cluster_bytes();
+    uint32_t current = entry->cluster;
+
+    if (current < 2) {
+        int fresh = fat_alloc_cluster();
+        if (fresh < 0) {
+            return FS_ERR_NO_SPACE;
+        }
+        entry->cluster = (uint32_t)fresh;
+        if (update_entry(dir_cluster, entry, entry->size) != FS_OK) {
+            entry->cluster = 0;
+            fat_free_chain((uint32_t)fresh);
+            return FS_ERR_IO;
+        }
+        current = entry->cluster;
+    }
+
+    for (uint32_t index = 0; index < target; index++) {
+        int next = fat_next_cluster(current);
+        if (next < 0) {
+            int fresh = fat_alloc_cluster();
+            if (fresh < 0) {
+                return FS_ERR_NO_SPACE;
+            }
+            if (fat_set(current, (uint32_t)fresh) != FS_OK) {
+                fat_free_chain((uint32_t)fresh);
+                return FS_ERR_IO;
+            }
+            current = (uint32_t)fresh;
+        } else {
+            current = (uint32_t)next;
+        }
+    }
+
+    *out = current;
+    return FS_OK;
+}
+
+/* 在一个簇内部写一段（扇区粒度读-改-写，跨扇区自动拆分） */
+static int write_in_cluster(uint32_t cluster, uint32_t within,
+                            const uint8_t *data, uint32_t count)
+{
+    uint32_t first_sector = fs_cluster_to_sector(cluster);
+    uint32_t done = 0;
+
+    while (done < count) {
+        uint32_t position = within + done;
+        uint32_t sector_index = position / SECTOR_SIZE;
+        uint32_t in_sector = position % SECTOR_SIZE;
+        uint32_t chunk = SECTOR_SIZE - in_sector;
+        uint8_t buffer[SECTOR_SIZE];
+
+        if (chunk > count - done) {
+            chunk = count - done;
+        }
+        if (fs_read_sector(first_sector + sector_index, buffer) != FS_OK) {
+            return FS_ERR_IO;
+        }
+        memcpy(buffer + in_sector, data + done, chunk);
+        if (fs_write_sector(first_sector + sector_index, buffer) != FS_OK) {
+            return FS_ERR_IO;
+        }
+        done += chunk;
+    }
+    return FS_OK;
+}
+
+static int write_at(const char *path, uint32_t offset, const void *data, uint32_t length)
+{
+    char dir_part[FS_PATH_MAX];
+    char leaf[FS_NAME_MAX];
+    uint32_t dir_cluster = 0;
+    dir_entry_t entry;
+    int status;
+
+    if (!fs_volume_mounted()) {
+        return FS_ERR_NOT_MOUNTED;
+    }
+    if (data == NULL && length > 0) {
+        return FS_ERR_BAD_NAME;
+    }
+    if (offset > 0xFFFFFFFFu - length) {
+        return FS_ERR_BAD_NAME;                  /* 4 GiB 上限 */
+    }
+
+    status = path_split(path, dir_part, leaf);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = resolve_directory(dir_part, &dir_cluster);
+    if (status != FS_OK) {
+        return status;
+    }
+
+    status = dir_find(dir_cluster, leaf, &entry);
+    if (status == FS_ERR_NOT_FOUND) {
+        if (offset != 0) {
+            return FS_ERR_NOT_FOUND;             /* 不允许凭空往中间写 */
+        }
+        status = create_entry(dir_cluster, leaf, ATTR_ARCHIVE, 0, 0);
+        if (status != FS_OK) {
+            return status;
+        }
+        status = dir_find(dir_cluster, leaf, &entry);
+        if (status != FS_OK) {
+            return status;
+        }
+    } else if (status != FS_OK) {
+        return status;
+    }
+
+    if (entry.attr & FS_ATTR_DIR) {
+        return FS_ERR_IS_DIR;
+    }
+    if (entry.attr & FS_ATTR_READONLY) {
+        return FS_ERR_ACCESS;
+    }
+    if (offset > entry.size) {
+        return FS_ERR_BAD_NAME;                  /* 只支持覆盖与追加 */
+    }
+
+    uint32_t position = offset;
+    uint32_t remaining = length;
+    const uint8_t *source = (const uint8_t *)data;
+    uint32_t new_size = entry.size;
+
+    while (remaining > 0) {
+        uint32_t cluster;
+        uint32_t within;
+        uint32_t chunk;
+
+        status = cluster_for_offset(dir_cluster, &entry, position, &cluster);
+        if (status != FS_OK) {
+            return status;
+        }
+        within = position % fs_cluster_bytes();
+        chunk = fs_cluster_bytes() - within;
+        if (chunk > remaining) {
+            chunk = remaining;
+        }
+        status = write_in_cluster(cluster, within, source, chunk);
+        if (status != FS_OK) {
+            return status;
+        }
+        position += chunk;
+        source += chunk;
+        remaining -= chunk;
+        if (position > new_size) {
+            new_size = position;
+        }
+    }
+
+    if (new_size != entry.size) {
+        return update_entry(dir_cluster, &entry, new_size);
+    }
+    return FS_OK;
+}
+
+static int create_file(const char *path)
+{
+    char dir_part[FS_PATH_MAX];
+    char leaf[FS_NAME_MAX];
+    uint32_t dir_cluster = 0;
+    dir_entry_t entry;
+    int status;
+
+    if (!fs_volume_mounted()) {
+        return FS_ERR_NOT_MOUNTED;
+    } 
+    status = path_split(path, dir_part, leaf);
+    if (status != FS_OK) {
+        return status;
+    }
+    status = resolve_directory(dir_part, &dir_cluster);
+    if (status != FS_OK) {
+        return status;
+    }
+
+    status = dir_find(dir_cluster, leaf, &entry);
+    if (status == FS_ERR_NOT_FOUND) {
+        return create_entry(dir_cluster, leaf, ATTR_ARCHIVE, 0, 0);
+    }
+    if (status != FS_OK) {
+        return status;
+    }
+    if (entry.attr & FS_ATTR_DIR) {
+        return FS_ERR_IS_DIR;
+    }
+    if (entry.attr & FS_ATTR_READONLY) {
+        return FS_ERR_ACCESS;
+    }
+
+    if (entry.cluster >= 2) {
+        status = fat_free_chain(entry.cluster);
+        if (status != FS_OK) {
+            return status;
+        }
+    }
+    entry.cluster = 0;
+    return update_entry(dir_cluster, &entry, 0);
+}
+
 /* ------------------------------------------------------------ 对外接口 */
 
 /* 四个会改盘的操作都套一层 fs_finish：内部实现按"先数据、后目录项"的顺序走，
@@ -693,6 +910,16 @@ int fs_delete(const char *path)
 int fs_write(const char *path, const void *data, uint32_t size)
 {
     return fs_finish(write_file(path, data, size));
+}
+
+int fs_create(const char *path)
+{
+    return fs_finish(create_file(path));
+}
+
+int fs_write_at(const char *path, uint32_t offset, const void *data, uint32_t length)
+{
+    return fs_finish(write_at(path, offset, data, length));
 }
 
 int fs_mkdir(const char *path)

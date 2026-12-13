@@ -203,15 +203,27 @@ function Send-Key([string]$key) {
 
 function Send-Line([string]$text) {
     foreach ($character in $text.ToCharArray()) {
-        $keyName = switch -regex ([string]$character) {
-            '^[a-z0-9]$' { [string]$character; break }
-            '^ $'        { 'spc';   break }
-            '^/$'        { 'slash'; break }
-            '^\.$'       { 'dot';   break }
-            '^-$'        { 'minus'; break }
-            '^"$'        { 'shift-apostrophe'; break }
-            '^_$'        { 'shift-minus'; break }
-            default      { throw "测试脚本尚未映射字符: '$character'" }
+        # 注意用 -cmatch：PowerShell 的 -match 默认不区分大小写，'D' 会落进 [a-z]
+        # 分支然后被当成键名 "D" 发给 QEMU（QEMU 只认小写，字符就这么静默丢了）。
+        $text = [string]$character
+        $keyName = if ($text -cmatch '^[a-z0-9]$') {
+            $text
+        } elseif ($text -cmatch '^[A-Z]$') {
+            'shift-' + $text.ToLower()
+        } elseif ($text -ceq ' ') {
+            'spc'
+        } elseif ($text -ceq '/') {
+            'slash'
+        } elseif ($text -ceq '.') {
+            'dot'
+        } elseif ($text -ceq '-') {
+            'minus'
+        } elseif ($text -ceq '"') {
+            'shift-apostrophe'
+        } elseif ($text -ceq '_') {
+            'shift-minus'
+        } else {
+            throw "测试脚本尚未映射字符: '$character'"
         }
         Send-Key $keyName
     }
@@ -272,7 +284,7 @@ $cases = @(
     @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "8 entries" },
+    @{ tag = "ls_count";  input = "ls";               expect = "9 entries" },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -350,6 +362,24 @@ $cases = @(
     @{ tag = "cp";        input = "run cp.exe b.txt c.txt"; expect = "cp: b.txt -> c.txt" },
     @{ tag = "cp_rm";     input = "rm b.txt";             expect = "removed" },
     @{ tag = "cp_clean";  input = "rm c.txt";             expect = "removed" },
+    # ---- M6b：流式复制（open 写模式 + pwrite，与文件大小无关）----
+    @{ tag = "cp_stream";    input = "run cp.exe docs/notes.txt copy.txt";
+       expect = "cp: docs/notes.txt -> copy.txt" },
+    # 复制出来的内容要能被 grep 原样找到
+    @{ tag = "cp_stream_ok"; input = "run grep.exe Deliberate copy.txt";
+       expect = "Deliberate non-goals" },
+    @{ tag = "grep_one";     input = "run grep.exe identity docs/notes.txt";
+       expect = "identity mapped: virtual == physical" },
+    @{ tag = "grep_zero";    input = "run grep.exe zzzz docs/notes.txt";
+       expect = "0 lines matched" },
+    @{ tag = "cp_stream_rm"; input = "rm copy.txt"; expect = "removed" },
+    # 写模式必须先把目标清空：否则旧内容的尾巴会留在文件里
+    @{ tag = "trunc_write";  input = "write t.txt zzzzzzzzzzzzzzzzzzzzzzzzzzzzz"; expect = "wrote" },
+    @{ tag = "trunc_small";  input = "write small.txt hi"; expect = "wrote" },
+    @{ tag = "trunc_cp";     input = "run cp.exe small.txt t.txt";
+       expect = "cp: small.txt -> t.txt (3 bytes)" },
+    @{ tag = "trunc_size";   input = "ls"; expect = "3 bytes" },
+    @{ tag = "trunc_clean";  input = "rm t.txt small.txt"; expect = "removed" },
     # ---- 终端体验：命令历史（上下键）----
     @{ tag = "hist_mkdir"; input = "mkdir hist";          expect = "created directory hist" },
     @{ tag = "hist_marker"; input = "echo marker7";       expect = "marker7" },

@@ -219,7 +219,8 @@ programs/
   guard.c            故意把 esp 挪到用户栈 guard 页，验证栈溢出会被抓住
   spin.c             死循环，验证时间片会把程序掐掉而不是挂死整机
   cat.c              读文件：open/read/close 打印 docs/readme.txt
-  cp.c               复制文件：read + malloc + fwrite（程序侧写文件的例子）
+  cp.c               流式复制：4 KiB 一块 read → pwrite（与文件大小无关）
+  grep.c             按行过滤：读文件、手写子串匹配、打印命中的行
 tools/
   mkdisk.py         把 fsroot/ 打包成 FAT16 / FAT32 镜像（--fat 16|32）
   mkfont.py         把 TTF 或 PSF2 光栅化成 8x16 字形表（生成 kernel/drivers/font_8x16.c）
@@ -767,11 +768,12 @@ paging_activate(kernel_directory)       切回来
 
 | 调用 | 号 | ebx | ecx | edx | 返回 |
 |------|----|-----|-----|-----|------|
-| `SYS_OPEN` | 3 | 路径指针 | flags（未用） | — | fd，或负错误码 |
+| `SYS_OPEN` | 3 | 路径指针 | flags（bit0 = 写） | — | fd，或负错误码 |
 | `SYS_READ` | 4 | fd | 缓冲区 | 长度 | 读到的字节数，0 = EOF |
 | `SYS_CLOSE` | 5 | fd | — | — | 0 |
 | `SYS_BRK` | 6 | 新堆末尾（0 = 查询） | — | — | 新的堆末尾 |
 | `SYS_FWRITE` | 7 | 路径指针 | 数据 | 长度 | 0，或负错误码 |
+| `SYS_PWRITE` | 8 | fd | 数据 | 长度 | 写入字节数，或负错误码 |
 
 内核不缓存文件内容：fd 里只有路径、偏移和大小，每次 `SYS_READ` 走 `fs_read_at()`。
 `SYS_READ` 是内核**写**用户内存，所以缓冲区检查要 `need_write = 1`——比 `SYS_WRITE`
@@ -893,6 +895,55 @@ system> run cp.exe b.txt c.txt
 cp: b.txt -> c.txt (9 bytes)
 program exited with status 0
 ```
+
+---
+
+## 流式文件写入（M6b）
+
+### 增量写：`fs_write_at()`
+
+以前写文件只有两条路：`write` 命令（≤511 字节）和 `SYS_FWRITE`（整个文件一次性
+塞进去）。现在有了按偏移写：
+
+```
+fs_create(path)                          新建，或清空（释放簇链、大小归零）
+fs_write_at(path, offset, data, length)  offset 必须 <= 当前大小
+```
+
+`offset == 大小` 就是追加，`offset < 大小` 就是覆盖，两者都不需要在中间挖洞——
+FAT 没有 sparse，中间的空洞得真的分配簇写零，所以这里直接拒绝（返回
+`FS_ERR_BAD_NAME`），而不是悄悄写出一堆零。需要时会一路扩簇并更新目录项里的大小。
+
+底层是扇区粒度的读-改-写：一次调用可以跨扇区、跨簇，`write_in_cluster()`
+负责拆分。
+
+### fd 的读写位
+
+`SYS_OPEN` 的 `flags` 现在有意义了：**bit0 = 写**。写模式打开时会先
+`fs_create()` 把目标清空——这样"写程序"永远从空文件开始，不会读到上一次留下的
+尾巴。写模式打开的文件才能 `SYS_PWRITE`，只读打开的会返回负错误码（不是静默失败）。
+
+`SYS_PWRITE(fd, buf, len)` 按 fd 记录的位置写，写完把位置和大小一起往前推。
+
+### 两个程序
+
+| 程序 | 做什么 |
+|------|--------|
+| `run cp.exe <src> <dst>` | 4 KiB 一块地流式复制；**不再受堆大小限制**，只受磁盘空间限制 |
+| `run grep.exe <pattern> <file>` | 按行过滤，打印命中的行（退出码 0 = 有命中）；行缓冲 256 字节 |
+
+```
+system> run cp.exe docs/notes.txt copy.txt
+cp: docs/notes.txt -> copy.txt (2889 bytes)
+program exited with status 0
+system> run grep.exe identity copy.txt
+  * identity mapped: virtual == physical for the kernel region
+grep: 1 line matched
+```
+
+还有一个只有断言才看得出来的细节：**写模式必须真的截断**。否则 `cp` 一个更小的
+文件到旧文件上，旧内容的尾巴还在——`trunc_cp`/`trunc_size` 两条用例就是盯这个的
+（300 字节的文件被 3 字节覆盖后，`ls` 必须是 `3 bytes`）。
 
 ---
 
@@ -1076,7 +1127,7 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 117 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 127 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
@@ -1089,8 +1140,8 @@ PE 头解析与各类畸形输入、LFN 校验和与编码往返，共 41 条断
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，117 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，117 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，127 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，127 项
 ```
 
 ```
@@ -1215,6 +1266,7 @@ Cluster Size = 2048     Label = SYSTEM
 | `09-argv-malloc.png` | `run hello.exe alpha beta`：argc/argv、malloc 96 KiB 校验、页框归零 |
 | `10-scrollback.png` | PageUp 回看 128 行（状态条 + 隐藏光标） |
 | `11-mv-cp.png` | `mv` 改名 + `run cp.exe` 复制（程序侧写文件） |
+| `12-stream-copy.png` | `cp` 流式复制 2.9 KiB 文件 + `grep` 命中/未命中（退出码 0/1） |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。

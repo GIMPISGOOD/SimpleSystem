@@ -13,7 +13,7 @@
 
 /* 所有 fd 操作都作用在 proc_current 上：系统调用进来时 proc_current 就是发起者。 */
 
-int proc_fd_open(const char *path)
+int proc_fd_open_mode(const char *path, int writable)
 {
     process_t *p = proc_current;
     fs_entry_t entry;
@@ -26,12 +26,24 @@ int proc_fd_open(const char *path)
         return FS_ERR_BAD_NAME;
     }
 
-    int result = fs_stat(path, &entry);
-    if (result != FS_OK) {
-        return result;
-    }
-    if ((entry.attr & FS_ATTR_DIR) != 0) {
-        return FS_ERR_IS_DIR;
+    int result;
+    if (writable) {
+        /* 写模式 = 新建或清空。这样"写程序"永远从空文件开始写，
+         * 不会读到上一次留下的尾巴（追加写会让旧内容混进新内容）。 */
+        result = fs_create(path);
+        if (result != FS_OK) {
+            return result;
+        }
+        entry.size = 0;
+        entry.attr = 0;
+    } else {
+        result = fs_stat(path, &entry);
+        if (result != FS_OK) {
+            return result;
+        }
+        if ((entry.attr & FS_ATTR_DIR) != 0) {
+            return FS_ERR_IS_DIR;
+        }
     }
 
     for (int i = 0; i < PROC_MAX_FDS; i++) {
@@ -45,11 +57,46 @@ int proc_fd_open(const char *path)
     }
 
     p->fds[slot].used = 1;
+    p->fds[slot].writable = writable ? 1 : 0;
     p->fds[slot].offset = 0;
     p->fds[slot].size = entry.size;
     copy_text(p->fds[slot].path, path, FS_PATH_MAX);
 
     return slot;
+}
+
+int proc_fd_open(const char *path)
+{
+    return proc_fd_open_mode(path, 0);
+}
+
+int proc_fd_write(int fd, const void *buffer, uint32_t length)
+{
+    process_t *p = proc_current;
+
+    if (proc_current == NULL || fd < 0 || fd >= PROC_MAX_FDS) {
+        return FS_ERR_IO;
+    }
+    proc_file_t *file = &p->fds[fd];
+    if (!file->used) {
+        return PROC_ERR_NO_FD;
+    }
+    if (!file->writable) {
+        return FS_ERR_ACCESS;              /* 只读打开的文件不能写 */
+    }
+    if (length == 0) {
+        return 0;
+    }
+
+    int result = fs_write_at(file->path, file->offset, buffer, length);
+    if (result != FS_OK) {
+        return result;
+    }
+    file->offset += length;
+    if (file->offset > file->size) {
+        file->size = file->offset;
+    }
+    return (int)length;
 }
 
 int proc_fd_read(int fd, void *buffer, uint32_t length)

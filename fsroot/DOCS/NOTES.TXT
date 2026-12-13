@@ -28,7 +28,7 @@ Storage
   * ATA PIO, 28-bit LBA, primary master
   * FAT16 and FAT32 share one implementation, keyed on cluster count
   * this volume: 64 MiB, MBR partition at LBA 2048, 512-byte clusters
-  * write support: create, overwrite, delete, mkdir, rmdir
+  * write support: create, overwrite, delete, mkdir, rmdir, rename
   * long file names (VFAT LFN) up to 255 characters, 8.3 alias derived
   * FSInfo carries the free cluster count and the allocation hint
   * fixed timestamp because there is no RTC
@@ -48,14 +48,14 @@ Processes
   * 8 slots: pid 0 is the shell (kernel thread), 1..7 are ring 3
   * 4 KiB kernel stack each; a switch swaps esp, CR3 and TSS.esp0
   * 100 ms round robin; run gets a 1 s cpu budget, spawn has none
-  * system calls: exit, write, open, read, close (4 fds per process)
+  * system calls: exit, write, open, read, close, brk, write-file (4 fds)
   * syscall buffers are validated against the page tables, not a range
   * each process has its own window, so different programs coexist
 
 Deliberate non-goals for now
   * locks, SMP, priority scheduling
   * demand paging, swap, page in/out
-  * rename, truncate, fsck, crash consistency
+  * fsck, crash consistency, random write (holes)
   * FAT12, exFAT, more than one volume
 
 Why no crash consistency?

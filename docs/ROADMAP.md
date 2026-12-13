@@ -865,6 +865,25 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 结果：最大内核文件 476 行（`proc.c`）/ 16.5 KB，没有超过 20 KB 的源文件；
 回归 117/117 不变（说明拆分是纯移动）。
 
+### 阶段 12 — M6b：增量写、fd 写模式与流式复制 ✅ 已完成
+
+- **文件系统**：`fs_create()`（新建/清空）与 `fs_write_at(path, offset, data, len)`。
+  只支持"覆盖"与"追加"（offset ≤ 当前大小），中间挖洞直接拒绝——FAT 没有 sparse。
+  内部按扇区读-改-写，跨扇区/跨簇自动拆分，需要时扩簇并更新目录项大小。
+  为此把"重写短名条目"提成 `update_entry()`（改名与写大小共用）。
+- **进程层**：`proc_file_t` 加了 `writable`；`proc_fd_open_mode()` 在写模式下先
+  `fs_create()` 清空目标，`proc_fd_write()` 按 fd 位置写并推进 offset/大小。
+- **系统调用**：`SYS_OPEN` 的 flags 生效（bit0 = 写），新增 `SYS_PWRITE`(8)。
+  用户缓冲照样过 `paging_user_range_ok()`。
+- **程序**：`cp.exe` 改成 4 KiB 流式复制（不再需要把整个文件读进堆）；
+  新增 `grep.exe`（按行过滤，手写子串匹配，退出码 0 = 有命中）。
+- **测试**：`ls_count` 8 → 9；新增 10 条用例（流式复制、复制后可 grep、
+  grep 命中/未命中、清空语义）。回归 117 → 127 项。
+- 顺手修掉测试工具的一个静默 bug：`Send-Line` 用 `switch -regex` 判断字符，
+  而 PowerShell 的正则**默认不区分大小写**，于是 'D' 落进 `[a-z]` 分支、
+  被当成键名 `D` 发给 QEMU（QEMU 只认小写）——**大写字母从来没被真正敲进去过**。
+  改成 `-cmatch` 并映射成 `shift-d`。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

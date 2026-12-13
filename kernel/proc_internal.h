@@ -17,6 +17,7 @@
  * 每次 SYS_READ 都走 fs_read_at（单卷、顺序读，够用）。 */
 typedef struct {
     int      used;
+    int      writable;                   /* 0 = 只读打开，1 = 写（打开时先清空） */
     uint32_t offset;
     uint32_t size;
     char     path[FS_PATH_MAX];

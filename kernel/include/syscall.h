@@ -23,11 +23,12 @@
 /* ---- 调用号 ---- */
 #define SYS_EXIT   1       /* exit(status)：结束程序，status 成为 run 命令看到的退出码 */
 #define SYS_WRITE  2       /* write(buffer, length)：输出 length 个字节，不认 '\0' */
-#define SYS_OPEN   3       /* open(path, flags)：只读打开，返回 fd（0..3） */
+#define SYS_OPEN   3       /* open(path, flags)：flags 0 = 只读，1 = 写（新建/清空） */
 #define SYS_READ   4       /* read(fd, buffer, length)：顺序读，返回字节数，0 = EOF */
 #define SYS_CLOSE  5       /* close(fd) */
 #define SYS_BRK    6       /* brk(address)：堆末尾推到 address，返回新的末尾（0 = 查询） */
 #define SYS_FWRITE 7       /* fwrite(path, buffer, length)：整文件覆盖写（<= 512 KiB） */
+#define SYS_PWRITE 8       /* pwrite(fd, buffer, length)：按 fd 的位置写（追加/覆盖） */
 
 /* ---- 错误码 ---- */
 #define SYS_ERR_INVALID  (-1)   /* 不认识的调用号 */
@@ -81,6 +82,30 @@ static inline int sys_close(int fd)
     __asm__ __volatile__("int $0x80"
                          : "=a"(result)
                          : "a"(SYS_CLOSE), "b"((uint32_t)fd)
+                         : "memory");
+    return result;
+}
+
+/* 以写模式打开：新建文件，或者把已有文件清空 */
+static inline int sys_open_write(const char *path)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_OPEN), "b"(path), "c"(1u)
+                         : "memory");
+    return result;
+}
+
+/* 往 fd 当前位置写，返回写入字节数（<0 = 错误） */
+static inline int sys_pwrite(int fd, const void *buffer, uint32_t length)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_PWRITE), "b"(fd), "c"(buffer), "d"(length)
                          : "memory");
     return result;
 }
