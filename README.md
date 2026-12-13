@@ -3,7 +3,7 @@
 从裸机引导到带交互式 shell 的 32 位内核：自带 FAT32/FAT16 文件系统驱动（含 MBR
 分区表、FSInfo、255 字符长名）、启动时上传的 VGA 8×16 字形（可一键退回 ROM 字形）、
 PS/2 键盘驱动、E820 内存布局查询、**每进程的地址空间**（含 guard page 与物理
-页框分配器）、PIT 100 Hz 定时器、进程表与时间片轮转调度，以及一套"用户段 + TSS +
+页框分配器）、VBE 图形模式的端口探测（Bochs/QEMU dispi）、PIT 100 Hz 定时器、进程表与时间片轮转调度，以及一套"用户段 + TSS +
 `int 0x80`"的 ring 3 执行环境。不用任何操作系统、libc 或运行时。
 
 ```
@@ -12,6 +12,7 @@ PS/2 键盘驱动、E820 内存布局查询、**每进程的地址空间**（含
 [ ok ] int 0x80 (DPL 3)
 [ ok ] physical frames (3 MiB pool)
 [ ok ] paging + guard pages
+[ ok ] vbe: bochs dispi id 0xb0c5 (available, not set)
 [ ok ] 8259A remap
 [ ok ] PS/2 keyboard (IRQ1)
 [ ok ] PIT 100 Hz (IRQ0)

@@ -1038,19 +1038,34 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   `run a.exe | b.exe`；`cat`/`grep` 支持无参数读 stdin。回归用例 `pipe_grep`：
   `run cat.exe docs/notes.txt | grep.exe identity`。
 
-### 阶段 22 — F1：VBE 图形控制台（分四段，未开始）
+### 阶段 22 — F1：VBE 图形控制台（F1a 已完成）
 
-目标：把 80×25 文本模式换成像素 framebuffer，同时**不破坏**现有 142 项回归。
+目标：把 80×25 文本模式换成像素 framebuffer，同时**不破坏**现有 143 项回归。
 
 关键决策：**像素模式下内核自己保留一份 80×25 的字符网格**（`display` 层的 shadow），
 回归脚本读它而不是读显存——像素屏没法做 OCR，否则整套测试就得重写。
 
-**F1a 引导取信息**（不改变显示）
-- 文件：`boot/boot.asm`（stage2 里 `int 0x10` 的 `4F00/4F01/4F02`，失败就继续文本模式）、
-  `kernel/include/boot_info.h`（加 `vbe_*` 字段）、`kernel/main.c`（报一行）、
-  `tools/check_layout.py`（boot_info 布局断言要跟着改）。
-- 验收：启动打印 `vbe: 1024x768x32 @ 0xFD000000` 或 `vbe: unavailable, text mode`；
-  文本模式下 142 项不变。
+#### 实现结果（F1a，已完成）
+
+1. **先按计划走 BIOS VBE，失败并放弃**：stage2 里 `int 0x10/4F00` 返回成功（AX=0x4F），
+   但信息块里签名读出来是 `VSTA` 而不是 `VESA`/`VBE2`，`VideoModePtr` 指向的列表
+   也没有一项能通过校验。预填 0xAA 再读证明了 BIOS 确实写了那块内存——只是字段与
+   我们读的偏移对不上。继续猜偏移没有价值，这条路停在这里。
+2. **改走 Bochs/QEMU dispi 接口**：IO 端口 0x1CE（索引）/ 0x1CF（数据）。
+   新增 `kernel/drivers/vbe.c` + `kernel/include/vbe.h`：
+   - `vbe_probe()` 读索引 0 的 ID，`0xB0C0..0xB0CF` 才算有接口（QEMU 给 `0xB0C5`）；
+   - `vbe_set_mode(w,h,bpp)` 已经写好但 **F1a 不调用**：先关、改尺寸/色深、再带
+     LFB 位打开。开着改分辨率会让 QEMU 用旧 pitch 扫，画面撕成斜条；
+   - `vbe_framebuffer()` / `vbe_pitch()` 供 F1b 取基址与行宽。
+3. **引导器回到原职责**：`boot.asm` 只做 E820 + A20 + GDT；`boot_info` 仍是四个字段，
+   不做 VBE 布局断言（`check_layout.py` 不用改）。
+4. 启动行：`[ ok ] vbe: bochs dispi id 0xb0c5 (available, not set)`；没有 dispi 时
+   `[warn] vbe: no dispi interface (text only)`，显示留在文本模式。
+5. 回归：新增 `boot_vbe`（142 → **143 项**），并加进 `-Fast` 的跳过名单。
+
+**代价/边界**：dispi 是 Bochs/QEMU/VirtualBox 的扩展，不是标准 BIOS VBE 接口。
+真实硬件上需要回到 `int 0x10/4F0x`（或 VGA 硬件寄存器）——本项目以 QEMU 为准，
+这条留作已知限制。
 
 **F1b 显示后端**
 - 文件：新增 `kernel/drivers/display.c` + `include/display.h`（`display_init/clear/putc/scroll/cursor`）；
@@ -1066,7 +1081,7 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 - 文件：`console.c`（维护字符网格）、`tools/smoke_test.ps1`（`-Mode text|vbe`，
   读屏方式二选一：读 `0xB8000` 或让内核把字符网格通过串口/调试口吐出来）、
   `AGENTS.md`（说明两种模式怎么跑）。
-- 验收：**142 项在 text 与 vbe 两种模式下都绿**；`README` 加截图。
+- 验收：**143 项在 text 与 vbe 两种模式下都绿**；`README` 加截图。
 
 ## 8. 附录
 

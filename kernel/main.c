@@ -35,6 +35,7 @@
 #include "syscall.h"
 #include "time.h"
 #include "types.h"
+#include "vbe.h"
 
 static void print_banner(void)
 {
@@ -65,6 +66,20 @@ static void report_font(void)
         kprintf("[ ok ] VGA font (%s)\n", font_source());
     } else {
         kprintf("[ ok ] VGA font (ROM)\n");
+    }
+    console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+}
+
+/* VBE 探测（Bochs/QEMU 的 dispi 端口）：只查不切模式，
+ * 真正 vbe_set_mode 由 F1b 的显示后端在能画字之后才调。 */
+static void report_vbe(void)
+{
+    if (vbe_probe() == 0) {
+        console_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
+        kprintf("[ ok ] vbe: bochs dispi id 0x%x (available, not set)\n", vbe_id());
+    } else {
+        console_set_color(VGA_YELLOW, VGA_BLACK);
+        kprintf("[warn] vbe: no dispi interface (text only)\n");
     }
     console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 }
@@ -115,6 +130,8 @@ void kernel_main(void)
         kprintf("       hint: the page tables failed their self-check, so paging was\n");
         kprintf("             left off. Run 'paging' to see what is in the tables.\n");
     }
+
+    report_vbe();
 
     pic_init();
     report("8259A remap", 0);
