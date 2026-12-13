@@ -77,7 +77,15 @@ static int handle_read_in(uint32_t buffer, uint32_t length)
     if (!paging_user_range_ok(buffer, length, 1)) {
         return SYS_ERR_FAULT;
     }
-    return pipe_read(id, (void *)(uintptr_t)buffer, length);
+    for (int spins = 0; spins < 10000; spins++) {
+        int count = pipe_read(id, (void *)(uintptr_t)buffer, length);
+
+        if (count != 0) {
+            return count;                /* >0 有数据；-1 = EOF */
+        }
+        proc_yield();                    /* 空：让出 CPU 等写端 */
+    }
+    return 0;                            /* 兜底：别真的挂死 */
 }
 
 /* 按 fd 写：缓冲来自用户空间，内核要读它 */
@@ -117,6 +125,22 @@ static int handle_close(uint32_t fd)
 
 static int handle_write(uint32_t buffer, uint32_t length)
 {
+    int pipe_out = proc_pipe_out();
+
+    if (pipe_out >= 0) {
+        if (!paging_user_range_ok(buffer, length, 0)) {
+            return SYS_ERR_FAULT;
+        }
+        for (int spins = 0; spins < 10000; spins++) {
+            int written = pipe_write(pipe_out, (const void *)(uintptr_t)buffer, length);
+            if (written != 0) {
+                return written;          /* >0 写完；-1 = 没有读者 */
+            }
+            proc_yield();                /* 管道满：让出 CPU 等读端 */
+        }
+        return 0;
+    }
+
     const char *text = (const char *)(uintptr_t)buffer;
 
     if (!user_buffer_ok(buffer, length)) {

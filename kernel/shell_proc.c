@@ -5,6 +5,7 @@
  */
 #include "frame.h"
 #include "loader.h"
+#include "pipe.h"
 #include "proc.h"
 #include "program.h"
 #include "shell_internal.h"
@@ -38,6 +39,51 @@ int cmd_run(int argc, char **argv)
     }
     if (path_argument("run", argv[1], path) != FS_OK) {
         return 1;
+    }
+
+    /* 管道：run a.exe | b.exe —— 左段接写端、右段接读端，等两个都结束 */
+    int bar = -1;
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "|") == 0) {
+            bar = i;
+            break;
+        }
+    }
+    if (bar > 0 && bar + 1 < argc) {
+        char right[FS_PATH_MAX];
+        int pipe_id;
+
+        if (path_argument("run", argv[bar + 1], right) != FS_OK) {
+            return 1;
+        }
+        pipe_id = pipe_create();
+        if (pipe_id < 0) {
+            kprintf("run: no free pipe (max 4)\n");
+            return 1;
+        }
+
+        int left_pid = proc_spawn_piped(path, bar - 1, &argv[1], PROC_FOREGROUND_TICKS,
+                                        -1, pipe_id, &load_error);
+        if (left_pid < 0) {
+            report_spawn_error("run", argv[1], left_pid, load_error);
+            pipe_release_reader(pipe_id);       /* 写端已被 spawn 还回来 */
+            return 1;
+        }
+        int right_pid = proc_spawn_piped(right, argc - bar - 1, &argv[bar + 1],
+                                         PROC_FOREGROUND_TICKS, pipe_id, -1, &load_error);
+        if (right_pid < 0) {
+            report_spawn_error("run", argv[bar + 1], right_pid, load_error);
+            proc_kill(left_pid);
+            proc_wait_pid(left_pid, &status);
+            return 1;
+        }
+
+        int left_status = 0;
+        int right_status = 0;
+        proc_wait_pid(left_pid, &left_status);
+        proc_wait_pid(right_pid, &right_status);
+        kprintf("pipeline: status %d | %d\n", left_status, right_status);
+        return 0;
     }
 
     /* 前台：spawn 之后 pid 0 阻塞在这个调用里，CPU 交给子进程 */

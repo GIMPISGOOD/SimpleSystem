@@ -223,6 +223,8 @@ function Send-Line([string]$text) {
             'dot'
         } elseif ($text -ceq '-') {
             'minus'
+        } elseif ($text -ceq '|') {
+            'shift-backslash'          # 管道符
         } elseif ($text -ceq '"') {
             'shift-apostrophe'
         } elseif ($text -ceq '_') {
@@ -395,7 +397,10 @@ $cases = @(
     @{ tag = "libc_free";     input = "run hello.exe alpha beta"; expect = "free reuse: yes" },
     # strerror：系统调用的负错误码要翻成人话
     # libc 文件流：fopen/fread/ftell 的端到端例子
-    @{ tag = "libc_wc";       input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
+    # 管道：D1 的端到端验证（cat 读文件 -> grep 从 stdin 过滤）
+    @{ tag = "pipe_run"; input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
+    @{ tag = "pipe_grep"; input = "run cat.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped" },
+    @{ tag = "libc_wc"; input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
     # fopen 失败要带上 strerror 的那句
     @{ tag = "libc_wc_missing"; input = "run wc.exe nope.txt"; expect = "no such file or directory" },
     @{ tag = "libc_strerror"; input = "run cp.exe nope.txt out.txt";

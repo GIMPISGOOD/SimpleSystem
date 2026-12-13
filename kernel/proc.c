@@ -412,6 +412,15 @@ int proc_run_file(const char *path, int argc, char **argv, int *status,
         return pid;
     }
 
+    return proc_wait_pid(pid, status);
+}
+
+/* 等一个子进程结束并回收它的槽位。管道两边要用它等两个 pid。 */
+int proc_wait_pid(int pid, int *status)
+{
+    if (pid <= 0 || pid >= PROC_MAX) {
+        return -1;
+    }
     for (;;) {
         cpu_cli();
         if (table[pid].state == PROC_EXITED) {
@@ -500,6 +509,18 @@ void proc_resched(void)
         sched_switch_away();                /* 不返回 */
     }
     sched_switch();                         /* 没别人可运行就原地续时间片 */
+}
+
+/* 协作让出：把自己标成 READY、切到下一个可运行进程，回来再继续。
+ * 管道读空/写满时用它——不给 D1c 引入新的进程状态，最小改动。 */
+void proc_yield(void)
+{
+    if (!proc_started || proc_current == NULL) {
+        return;
+    }
+    if (sched_has_runnable()) {
+        sched_switch();
+    }
 }
 
 void proc_idle(void)

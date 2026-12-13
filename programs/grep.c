@@ -23,22 +23,26 @@ int main(int argc, char **argv)
     int fd;
     static uint8_t buffer[GREP_CHUNK];
 
-    if (argc < 3) {
-        printf("usage: grep <pattern> <file>\n");
+    if (argc < 2) {
+        printf("usage: grep <pattern> [file] (no file = read stdin)\n");
         return 1;
     }
 
-    fd = sys_open(argv[2], 0);
-    if (fd < 0) {
+    /* 没有文件名（run cat.exe x | grep.exe pat）：从 stdin 管道读 */
+    int use_stdin = (argc < 3);
+
+    fd = use_stdin ? -1 : sys_open(argv[2], 0);
+    if (!use_stdin && fd < 0) {
         printf("grep: %s: %s\n", argv[2], strerror(fd));
         return 1;
     }
 
     for (;;) {
-        int count = sys_read(fd, buffer, GREP_CHUNK);
+        int count = use_stdin ? sys_read_in(buffer, GREP_CHUNK)
+                              : sys_read(fd, buffer, GREP_CHUNK);
         if (count < 0) {
             printf("grep: read: %s\n", strerror(count));
-            sys_close(fd);
+            if (!use_stdin) { sys_close(fd); }
             return 1;
         }
         if (count == 0) {
@@ -75,7 +79,7 @@ int main(int argc, char **argv)
         }
     }
 
-    sys_close(fd);
+    if (!use_stdin) { sys_close(fd); }
     printf("grep: %d line%s matched\n", matches, (matches == 1) ? "" : "s");
     return (matches > 0) ? 0 : 1;
 }

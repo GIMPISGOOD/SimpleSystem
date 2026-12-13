@@ -92,6 +92,7 @@ int proc_kill(int pid);
  * 这里刻意不做"阻塞式 wait"——没有 Ctrl+C，一个死循环子进程会把 shell 永久
  * 卡在 wait 里，连 kill 都敲不进去。阻塞等待只发生在 run 内部（它自己知道
  * 在等哪个 pid）。 */
+int proc_wait_pid(int pid, int *status);
 int proc_reap_all(void);
 
 /* IRQ0 每拍调用（由 kernel/time.c 转进来）：累计 CPU、判断预算与轮转，
@@ -103,6 +104,7 @@ void proc_resched(void);
 
 /* pid 0 空闲时调用：有别的可运行进程就让出 CPU（键盘中断会把它重新唤醒） */
 void proc_idle(void);
+void proc_yield(void);
 
 /* 结束当前进程并切走。不返回。 */
 void proc_exit(int status) __attribute__((noreturn));

@@ -1029,9 +1029,11 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 - **D1b 进程侧接线**（下一步）：PCB 加 `pipe_in/pipe_out`，`SYS_PIPE`、
   `SYS_DUP2`，`SYS_WRITE` 按 `pipe_out` 分流（-1 = 控制台），`SYS_READ_IN`
   从 `pipe_in` 读；进程退出时释放它持有的两端（引用计数）。
-- **D1c 阻塞与 `|`**：读 0 / 写 0 时让出 CPU（`proc_idle` 式的协作让出，不引入
-  新进程状态），shell 解析 `run a.exe | b.exe` 建管道、接两端、等两个子进程；
-  `cat`/`grep` 支持无参数读 stdin。
+- **D1c 分流、阻塞与 `|`** ✅ `SYS_WRITE` 按 `pipe_out` 分流；读空/写满时用新增的
+  `proc_yield()` 协作让出（`proc_idle()` 只对 pid 0 生效，用户进程调用它是空操作——
+  这是必须新增的原因）；`proc_wait_pid()` 抽出来给管道两边等；shell 解析
+  `run a.exe | b.exe`；`cat`/`grep` 支持无参数读 stdin。回归用例 `pipe_grep`：
+  `run cat.exe docs/notes.txt | grep.exe identity`。
 
 ## 8. 附录
 
