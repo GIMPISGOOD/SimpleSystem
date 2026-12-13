@@ -252,6 +252,7 @@ docs/
 | `mkdir <目录>` | 新建目录，父目录必须已存在 |
 | `rmdir <目录>` | 删除空目录（非空会被拒） |
 | `mv <旧> <新>` | 同卷改名：只重写目录项，数据一个字节都不搬 |
+| `tick <行数>` | 每 ~30 ms 打一行（慢速输出源：试滚屏回看用） |
 | `df` | 容量与占用：总簇数 / 已用 / 空闲 |
 | `echo [文本...]` | 打印参数，便于一眼看出分词结果 |
 | `run <文件.exe> [参数…]` | 前台运行一个 PE32 程序（1 秒 CPU 预算），参数会变成 `argv` |
@@ -885,8 +886,12 @@ program exited with status 0
 
 | 按键 | 作用 |
 |------|------|
-| **PageUp / PageDown** | 往回 / 往前翻，最多 128 行；翻回去时第 25 行是反色状态条（`-- scrollback: 17 lines back, PgDn to return --`），光标隐藏 |
+| **PageUp / PageDown** | 往回 / 往前翻一屏（23 行），最多 256 行；翻回去时第 25 行是反色状态条（`-- scrollback: 17 lines back, PgDn to return --`），光标隐藏 |
+| **Shift+上 / Shift+下** | 往回 / 往前**滚一行**（方向键不带 Shift 时是命令历史） |
+| **Home / End** | 跳到历史最开头 / 直接回实时视图 |
 | **上 / 下** | 翻命令历史（最近 8 条，重复命令不记）；往上翻时会先把手头半行存着，按回来还在 |
+
+回看期间**新的输出不会抢屏**：视图原地不动，状态条上会追加 `(+N new)`；敲任意字符（或 End）才回到实时视图。
 
 实现上 console 分了两层：`shadow[25][80]` 是屏幕上那 25 行的影子，`history[128][80]`
 是滚出去的行。回看 = 把 history 的尾巴和 shadow 的开头拼成 25 行拷进显存——不用
@@ -993,7 +998,7 @@ paging_window_unmap(0);
 | `malloc.c` | 把 `alloc.c` 接到 `SYS_BRK` 上（按 32 KiB 扩堆）、`strdup` | ❌ 要 `SYS_BRK` |
 
 前三个文件刻意不 include `syscall.h`——它们是纯函数，`tools/unit_test.c` 直接链接
-进去测（现在一共 80 条断言）。这条界线也是写新函数的规矩：**能用纯函数写的就别碰
+进去测（现在一共 132 条断言）。这条界线也是写新函数的规矩：**能用纯函数写的就别碰
 系统调用**，否则只能靠几分钟一轮的端到端回归。
 
 ### 程序体积
@@ -1235,7 +1240,7 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 131 项：文件系统读写、
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 134 项：文件系统读写、
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
@@ -1249,8 +1254,8 @@ PE 头解析与各类畸形输入、LFN 校验和与编码往返、用户侧 lib
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，131 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，131 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，134 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，134 项
 ```
 
 ```
@@ -1377,6 +1382,8 @@ Cluster Size = 2048     Label = SYSTEM
 | `11-mv-cp.png` | `mv` 改名 + `run cp.exe` 复制（程序侧写文件） |
 | `12-stream-copy.png` | `cp` 流式复制 2.9 KiB 文件 + `grep` 命中/未命中（退出码 0/1） |
 | `13-high-memory.png` | M7：`info` 显示 32480 个页框 / 127 MiB 池，`paging` 26 项自检全过 |
+| `14-sticky-scroll.png` | 回看中被 `tick` 的输出追着打：视图不动，状态条 `(+153 new)` |
+| `15-line-scroll.png` | PageUp + 两次 Shift+Up = 25 行（逐行滚动） |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。

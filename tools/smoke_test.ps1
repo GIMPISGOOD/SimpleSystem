@@ -396,10 +396,17 @@ $cases = @(
     # already exists —— 这一条证明执行的确实是历史里那条命令
     @{ tag = "hist_recall"; input = $null; keys = @("up", "up", "ret"); expect = "already exists" },
     @{ tag = "hist_clean"; input = "rmdir hist";          expect = "removed directory hist" },
-    # ---- 终端体验：滚屏回看（PageUp/PageDown）----
+    # ---- 终端体验：滚屏回看（逐行 / 翻屏 / Home / End）----
+    # Shift+Up 一次只退一行：23 + 2 = 25（用 cat 的输出先把历史撑起来）
+    @{ tag = "scroll_line"; input = "cat docs/notes.txt"; keys = @("spc", "spc", "pgup", "shift-up", "shift-up");
+       expect = "scrollback: 25 line" },
     @{ tag = "scroll_back"; input = $null; keys = @("pgup");  expect = "scrollback:" },
     # 翻回实时视图：状态条必须消失，提示符还在
-    @{ tag = "scroll_live"; input = $null; keys = @("pgdn", "pgdn"); expect = "system>"; absent = "scrollback:" },
+    @{ tag = "scroll_home"; input = $null; keys = @("home"); expect = "scrollback:" },
+    # 回看时后台输出不抢屏：tick 每 30 ms 打一行，翻回去之后状态条必须留下 "(+N new)"
+    @{ tag = "scroll_sticky"; input = "tick 200"; keys = @("pgup"); expect = "new)" },
+    # End 直接回实时视图：状态条必须消失
+    @{ tag = "scroll_live"; input = $null; keys = @("end"); expect = "system>"; absent = "scrollback:" },
     # ---- M5a：PE 加载器。乱写的文件必须被拒绝，而不是"跳到第一个字节" ----
     @{ tag = "write_bad";  input = "write bad.exe hi";  expect = "wrote 3 bytes to bad.exe" },
     @{ tag = "run_bad";    input = "run bad.exe";       expect = "not a PE image" },

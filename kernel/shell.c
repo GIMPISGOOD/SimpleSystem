@@ -63,6 +63,8 @@ static const command_t commands[] = {
     { "pwd",    "pwd",               "print the current directory", NULL, cmd_pwd },
     { "df",     "df",                "show filesystem usage", NULL, cmd_df },
     { "echo",   "echo [text...]",    "print the arguments", NULL, cmd_echo },
+    { "tick",   "tick <lines>",      "print a line every ~30 ms",
+      "slow output source: good for trying scrollback", cmd_tick },
     { "run",    "run <file.exe>",    "run a program in the foreground",
       "PE32 image, ImageBase 0x400000, 1 s cpu budget; exit/write/open/read", cmd_run },
     { "spawn",  "spawn <file.exe>",  "run a program in the background",
@@ -163,6 +165,16 @@ int page_prompt(void)
             return 1;
         }
         if (ch == 'q' || ch == 'Q') {
+            for (int i = 0; i < width; i++) {
+                console_putc('\b');
+            }
+            console_putc('\n');
+            return 0;
+        }
+        /* 别的键：用户显然在敲下一条命令了。把它退回队列，分页到此为止，
+         * 否则这些字符会被提示吃掉（自动化里表现为"下一条命令少了几个字"）。 */
+        if (ch != 0) {
+            keyboard_ungetc(ch);
             for (int i = 0; i < width; i++) {
                 console_putc('\b');
             }

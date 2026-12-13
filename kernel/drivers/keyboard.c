@@ -66,6 +66,22 @@ static void queue_push(uint8_t ch)
     queue_head = next;
 }
 
+/* 把一个字符塞回队列头。
+ *
+ * 用途：分页提示期间用户可能已经在敲下一条命令了，那些字符不能丢——分页结束前
+ * 把它退回队列，下一条 read_line 会照常读到。只退一个字符就够：其余字符本来
+ * 还排在队列里，顺序不会乱。 */
+void keyboard_ungetc(char ch)
+{
+    uint16_t slot = (uint16_t)((queue_tail + KEYBOARD_QUEUE_SIZE - 1) % KEYBOARD_QUEUE_SIZE);
+
+    if (slot == queue_head) {
+        return;                            /* 队列满了才退不进去 */
+    }
+    queue[slot] = (uint8_t)ch;
+    queue_tail = slot;
+}
+
 static void keyboard_irq(registers_t *regs)
 {
     UNUSED(regs);
@@ -79,14 +95,28 @@ static void keyboard_irq(registers_t *regs)
     if (extended_pending) {
         extended_pending = 0;
 
-        /* 方向键：交给 shell 做历史/编辑；PageUp/PageDown 属于"显示"，
-         * 直接在驱动这里处理，不让它进字符流。 */
+        /* 方向键：不带 Shift 时交给 shell 做命令历史；带 Shift 时是"滚动一行"。
+         * PageUp/PageDown/Home/End 属于"显示"，直接在驱动这里处理，不进字符流。 */
         switch (scancode) {
-        case 0x48: queue_push(KEY_UP);   return;
-        case 0x50: queue_push(KEY_DOWN); return;
-        case 0x49: console_scroll_view(23); return;
-        case 0x51: console_scroll_view(-23); return;
-        default:   return;               /* 其它扩展键（Delete/Home…）暂不处理 */
+        case 0x48:
+            if (shift_pressed) {
+                console_scroll_view(1);
+            } else {
+                queue_push(KEY_UP);
+            }
+            return;
+        case 0x50:
+            if (shift_pressed) {
+                console_scroll_view(-1);
+            } else {
+                queue_push(KEY_DOWN);
+            }
+            return;
+        case 0x49: console_scroll_view(23);    return;
+        case 0x51: console_scroll_view(-23);   return;
+        case 0x47: console_scroll_to_top();    return;   /* Home：跳到最上面 */
+        case 0x4F: console_scroll_to_bottom(); return;   /* End：回到实时视图 */
+        default:   return;               /* 其它扩展键（Delete/Insert…）暂不处理 */
         }
     }
 
@@ -107,6 +137,8 @@ static void keyboard_irq(registers_t *regs)
 
     char ch = shift_pressed ? keymap_shift[scancode] : keymap_normal[scancode];
     if (ch != '\0') {
+        /* 敲任何字符都意味着"我要回到实时视图"：否则回显会写在看不见的那一屏上 */
+        console_view_reset();
         queue_push((uint8_t)ch);
     }
 }

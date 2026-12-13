@@ -31,9 +31,17 @@ void console_write(const char *text);
 /* 输出后再补空格到 width 列（至少补一个，避免两列粘在一起） */
 void console_write_padded(const char *text, int width);
 
-/* 滚屏回看：lines > 0 往回翻，< 0 往前翻（最后停在实时视图）。
- * 只影响显示；任何新的输出都会自动跳回实时视图。 */
+/* 滚屏回看：lines > 0 往回翻，< 0 往前翻（最远到历史开头）。
+ * 回看期间**新的输出不会把你拉回来**——它照常进历史，只在状态条上记一笔
+ * "又有 N 行新的"。按任意非滚屏键（或 End）才回到实时视图。 */
 void console_scroll_view(int lines);
+
+/* 直接跳到历史最开头 / 回到实时视图 */
+void console_scroll_to_top(void);
+void console_scroll_to_bottom(void);
+
+/* 回到实时视图（键盘驱动在"用户敲了别的键"时调用） */
+void console_view_reset(void);
 
 /* 支持 %c %s %d %u %x %p %% 以及 %0Nx / %Nd 形式的宽度填充 */
 void kprintf(const char *fmt, ...);

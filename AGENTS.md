@@ -90,10 +90,14 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   用**——要 `paging_window_map(slot, frame)` 映射到 0xF0000000 的窗口再用，用完
   `paging_window_unmap(slot)`。窗口页表在 `.bss` 里，所有地址空间共用。
 - 内核区是**恒等映射**；没有堆、没有按需分页——页框在创建进程时一次性分配完。
-- 终端：console 有两层——`shadow[25][80]`（屏幕上那 25 行）与
-  `history[128][80]`（滚出去的行）；PageUp/PageDown 走 `console_scroll_view()`，
-  任何输出都会 `snap_to_live`。键盘把 E0 48/50 变成 `KEY_UP/KEY_DOWN` 给 shell，
-  E0 49/51 直接调滚屏。改 console 的写入路径时别绕过 shadow，否则回看会花。
+- 终端：console 两层——`shadow[25][80]`（屏幕上那 25 行）与 `history[256][80]`
+  （滚出去的行）。PageUp/PageDown 翻 23 行、`Shift+↑/↓` 翻 1 行、Home/End 跳顶/回实时。
+  **输出不再抢屏**：`scroll_one_line()` 里的 `keep_view_anchor()` 把 `view_offset`
+  跟着推、`new_lines` 记数，状态条显示 `(+N new)`；只有键盘输入（`console_view_reset()`）
+  或 End 才回实时视图。改 console 的写入路径时别绕过 shadow，否则回看会花。
+- `tick <行数>` 是慢速输出源（每 ~30 ms 一行），专供 `scroll_sticky` 用例和手动演示。
+- 分页提示（`page_prompt`）遇到非翻页键会 `keyboard_ungetc()` 退回队列：预输入
+  不能丢。改 pager 时别忘了这条（丢过一次：自动化里表现为命令少几个字符）。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
 - 错误码分段（阶段 16 重排过）：文件系统 -101..-110、系统调用 -201..-203、进程
@@ -161,8 +165,12 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
     是 `0x400000`，只有切到子进程的空间它才落进子进程的页框；读完必须切回来。
 15. **僵尸的地址空间在 `reap` 时释放**（`reap_zombies` 里 `paging_destroy_user_space`），
     不在 `proc_exit` 里：退出时可能正跑在它的 CR3 上，而且 `wait` 之前它的栈还要留着。
-16. **页框池不能越过 4 MiB**：恒等映射只有 0–4 MiB，分配器给出 4 MiB 以上的页框，
-    内核一 `memset` 就 #PF。改 `FRAME_LIMIT_MAX` 之前先读 `paging.h` 的说明。
+16. **4 MiB 以上的页框不能当指针用**（M7 之后池子到 256 MiB）：恒等映射只覆盖
+    0–4 MiB，`memset((void *)frame, ...)` 会直接 #PF。要经 `paging_window_map()`
+    映射到 0xF0000000 的窗口再读写；页目录/页表更要用 `frame_alloc_low()`，因为
+    内核是拿页框号当指针写 PTE 的。
+17. **分页提示会吃掉预输入**：`page_prompt()` 收到非翻页键必须 `keyboard_ungetc()`
+    退回队列再结束，否则用户（和自动化）在提示期间敲的字符会消失。
 
 ## 7. 改哪里（recipe）
 

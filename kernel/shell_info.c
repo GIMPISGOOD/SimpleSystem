@@ -8,7 +8,9 @@
 #include "frame.h"
 #include "io.h"
 #include "paging.h"
+#include "proc.h"
 #include "selftest.h"
+#include "time.h"
 #include "shell_internal.h"
 
 int cmd_clear(int argc, char **argv)
@@ -16,6 +18,43 @@ int cmd_clear(int argc, char **argv)
     UNUSED(argc);
     UNUSED(argv);
     console_clear();
+    return 0;
+}
+
+/* tick <n>：每 ~30 ms 打一行，共 n 行。
+ *
+ * 它不是玩具：滚屏回看的"后台输出不抢屏"需要一个**慢速输出源**才能在自动化里
+ * 稳定验证（别的命令都是一瞬间打完，按键根本赶不上）。顺便也是演示滚动的好材料。 */
+int cmd_tick(int argc, char **argv)
+{
+    uint32_t count = 0;
+
+    if (argc < 2) {
+        kprintf("usage: tick <lines> (each line ~30 ms apart)\n");
+        return 1;
+    }
+    for (const char *cursor = argv[1]; *cursor >= '0' && *cursor <= '9'; cursor++) {
+        count = count * 10u + (uint32_t)(*cursor - '0');
+        if (count > 1000u) {
+            break;
+        }
+    }
+    if (count == 0) {
+        kprintf("tick: need a positive line count\n");
+        return 1;
+    }
+    if (count > 1000u) {
+        count = 1000u;
+    }
+
+    for (uint32_t i = 0; i < count; i++) {
+        kprintf("tick %u/%u\n", i + 1, count);
+        /* 等 3 个节拍（30 ms）：让出 CPU 的同时让按键事件有机会插进来 */
+        uint32_t target = time_ticks() + 3u;
+        while ((int32_t)(time_ticks() - target) < 0) {
+            proc_idle();               /* 让后台进程跑，同时等节拍前进 */
+        }
+    }
     return 0;
 }
 

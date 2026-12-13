@@ -20,8 +20,8 @@
 #define VGA_HEIGHT  25
 #define VGA_MEMORY  ((volatile uint16_t *)0xB8000)
 
-#define SCROLLBACK_LINES  128          /* 20 KiB 的 .bss */
-#define SCROLLBACK_MAX    128
+#define SCROLLBACK_LINES  256          /* 40 KiB 的 .bss：约 10 屏 */
+#define SCROLLBACK_MAX    256
 
 #define CRTC_INDEX_PORT 0x3D4
 #define CRTC_DATA_PORT  0x3D5
@@ -34,6 +34,7 @@ static uint16_t shadow[VGA_HEIGHT * VGA_WIDTH];
 static uint16_t history[SCROLLBACK_LINES * VGA_WIDTH];
 static uint32_t history_total;         /* 曾经滚出去多少行（环形取模用） */
 static int32_t  view_offset;           /* 0 = 实时；>0 = 往回看 view_offset 行 */
+static uint32_t new_lines;             /* 回看期间又产生了多少行输出 */
 
 static uint16_t make_cell(char ch, uint8_t attr)
 {
@@ -113,6 +114,34 @@ static void status_text(char *out, int32_t back)
     out[at] = '\0';
 }
 
+/* 回看期间有新输出时，状态条上追加 " (+N new)" */
+static void status_append_new(char *out, uint32_t fresh)
+{
+    static const char prefix[] = " (+";
+    static const char suffix[] = " new)";
+    int at = (int)strlen(out);
+
+    if (fresh == 0) {
+        return;
+    }
+    for (int i = 0; prefix[i] != '\0'; i++) {
+        out[at++] = prefix[i];
+    }
+    char digits[12];
+    int count = 0;
+    do {
+        digits[count++] = (char)('0' + fresh % 10);
+        fresh /= 10;
+    } while (fresh > 0 && count < 11);
+    while (count > 0) {
+        out[at++] = digits[--count];
+    }
+    for (int i = 0; suffix[i] != '\0'; i++) {
+        out[at++] = suffix[i];
+    }
+    out[at] = '\0';
+}
+
 /* 往回 k 行的那一屏：history 的尾巴 + shadow 的开头。
  *
  * 全局行号：history 是 [0, history_total)，shadow 接在后面。往回 k 行时
@@ -149,32 +178,69 @@ static void render_view(void)
 
     char status[64];
     status_text(status, view_offset);
+    status_append_new(status, new_lines);
     draw_status_line(status);
     update_hardware_cursor();
 }
 
+static int32_t history_available(void)
+{
+    return (int32_t)((history_total < SCROLLBACK_MAX) ? history_total : SCROLLBACK_MAX);
+}
+
 void console_scroll_view(int lines)
 {
-    int32_t maximum = (int32_t)((history_total < SCROLLBACK_MAX) ? history_total
-                                                                : SCROLLBACK_MAX);
-
     view_offset += lines;
     if (view_offset < 0) {
         view_offset = 0;
     }
-    if (view_offset > maximum) {
-        view_offset = maximum;
+    if (view_offset > history_available()) {
+        view_offset = history_available();
+    }
+    if (view_offset == 0) {
+        new_lines = 0;
     }
     render_view();
 }
 
-/* 有输出就回到实时视图：用户敲的字符会立刻把画面拉回来 */
-static void snap_to_live(void)
+void console_scroll_to_top(void)
 {
-    if (view_offset != 0) {
+    view_offset = history_available();
+    render_view();
+}
+
+void console_scroll_to_bottom(void)
+{
+    view_offset = 0;
+    new_lines = 0;
+    render_view();
+}
+
+void console_view_reset(void)
+{
+    if (view_offset != 0 || new_lines != 0) {
         view_offset = 0;
+        new_lines = 0;
         blit_shadow();
         update_hardware_cursor();
+    }
+}
+
+/* 有输出就回到实时视图：用户敲的字符会立刻把画面拉回来 */
+/* 输出**不**抢屏：回看时视图保持不动，只把新行记进历史并让状态条记一笔。
+ * 真正的"回到实时视图"由键盘驱动在用户敲别的键时调 console_view_reset()。 */
+static void keep_view_anchor(void)
+{
+    if (view_offset != 0) {
+        int32_t maximum = history_available();
+
+        view_offset++;
+        if (view_offset > maximum) {
+            view_offset = maximum;
+        }
+        new_lines++;
+        /* 视图本身不用重画（内容没变），但状态条要更新出 "(+N new)" */
+        render_view();
     }
 }
 
@@ -195,6 +261,7 @@ static void scroll_one_line(void)
          i < (uint32_t)VGA_WIDTH * VGA_HEIGHT; i++) {
         shadow[i] = make_cell(' ', text_attr);
     }
+    keep_view_anchor();
     if (view_offset == 0) {
         blit_shadow();
     }
@@ -225,6 +292,7 @@ void console_clear(void)
     }
     history_total = 0;
     view_offset = 0;
+    new_lines = 0;
     cursor_row = 0;
     cursor_col = 0;
     blit_shadow();
@@ -238,8 +306,6 @@ void console_set_color(uint8_t fg, uint8_t bg)
 
 void console_putc(char c)
 {
-    snap_to_live();
-
     switch (c) {
     case '\n':
         newline();
