@@ -1127,6 +1127,60 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   是唯一路径，之后就没人走了）。
 - 用法写进 `AGENTS.md` §2：改过 `display.c` / `console.c` 就两种模式各跑一遍。
 
+### 阶段 23 — G1：卷一致性与磁盘等待（G1a + G1b）✅ 已完成
+
+原本是"并发与稳健性"的一个想法，动手时拆成两段：先做只读的一致性检查（零风险、
+可断言），再动磁盘等待期间的中断状态（真并发收益，但必须先把"不许切进程"这条
+不变量立住）。
+
+#### G1a — `fsck`：卷一致性检查（只读）
+
+新增 `kernel/fs/fsck.c` + `kernel/include/fsck.h`，shell 命令 `fsck`。检查四件事：
+
+1. FAT 的多份副本逐字节比对（本项目读只读第 0 份，写的时候全写，所以一旦某次
+   掉电就会分叉）；
+2. 从根目录走完整个树，每条簇链的合法性：不越界、不循环、同一个簇不被两条链
+   引用（cross-link）；
+3. 文件大小与链长匹配（`ceil(size / cluster_bytes)`）；
+4. 孤儿簇（FAT 里分配了、树里没人引用）与 FSInfo 的空闲计数对拍。
+
+**只读，不修盘**：一个会在检查阶段顺手改盘的 fsck 是最难 debug 的东西。
+
+内存：可达位图在 `.bss` 静态开 16 KiB（`FSCK_MAX_CLUSTERS 131072` 簇 = 64 MiB
+数据区，正好是本项目最大的卷），超过就报 `volume too large for the bitmap`。
+不能无限开——镜像末端被 0x84000 的 guard page 卡着（§6.10）。
+
+测试：`fstest leak <n>` 故意分配 n 个簇不挂进任何目录项并落盘，`fstest unleak`
+再把它们还回去。回归因此可以断言完整的链条：干净 → 漏 2 簇 → 报 2 个孤儿 →
+还回去 → 又干净（`fsck_clean` / `fsck_leak` / `fsck_orphans` / `fsck_unleak` /
+`fsck_after`），FAT32 与 FAT16 各跑一遍。
+
+踩到的坑（**值回票价**）：第一版 `walk_dir()` 一边遍历父目录一边递归进子目录，
+跑出来"1 个目录、8 个文件、194 个孤儿簇"。原因是 `dir.c` 的迭代器共用一份静态
+`dir_buffer`——嵌套一层就把父目录的扇区覆盖了，父目录看起来提前结束。改成"先
+记下子目录簇号（`FSCK_MAX_CHILDREN 32`），父目录走完再递归"。
+
+#### G1b — 磁盘等待期间开中断 + 调度临界区
+
+改动前：`int 0x80` 全程 IF=0，ATA 轮询也在 IF=0 里跑。一次读盘要等几百微秒到
+几毫秒，这段时间键盘中断进不来——PS/2 控制器的缓冲只有十几个字节，快速输入
+（或者自动化脚本连发按键）就会丢字符。
+
+改动后：
+
+- `ata_poll()` 用 `cpu_flags()` 保存调用者的 EFLAGS，`cpu_sti()` 打开中断再轮询，
+  返回前 `cpu_restore_flags()` 恢复原状（不能假设调用者原本是 IF=1）。
+- 等待期间不切进程：`proc_critical_enter()/leave()` 维护一个计数，`proc_tick`
+  在计数非 0 时只记时间不切，`proc_resched` 推迟、`proc_yield` 直接返回。
+  切走再回来，ATA 的 BSY/DRQ 早就对不上了——搬到的会是别人的数据。
+- `ata_read/ata_write` 整体包在临界区里（发命令 → 等 DRQ → 搬扇区 → FLUSH）。
+- 新观测点：`info` 里的 `disk i/o: N ticks serviced while waiting`。它为 0 就说明
+  等待期间一个节拍都没进来（回到老行为）；`fstest big`（256 簇）之后通常是 7–10。
+
+**这不影响"内核不需要锁"的结论，但改了它的依据**：原来靠 IF=0 排除抢占，现在靠
+"临界区里不允许切进程"。两者都要求 0x80 是中断门（`syscall_init()` 有自检），
+别改成陷阱门。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

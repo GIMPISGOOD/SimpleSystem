@@ -464,6 +464,28 @@ int proc_reap_all(void)
     return reaped;
 }
 
+/* 调度临界区（G1b）：depth > 0 时照样响应中断，但不切进程。
+ * 磁盘命令序列（发命令 -> 等 DRQ -> 搬扇区）必须整段跑完，中途切走再回来
+ * ATA 的 BSY/DRQ 早就变了，搬到的会是别的命令的数据。 */
+static uint32_t critical_depth;
+
+void proc_critical_enter(void)
+{
+    critical_depth++;
+}
+
+void proc_critical_leave(void)
+{
+    if (critical_depth > 0) {
+        critical_depth--;
+    }
+}
+
+uint32_t proc_critical_depth(void)
+{
+    return critical_depth;
+}
+
 void proc_tick(registers_t *regs)
 {
     process_t *p = proc_current;
@@ -477,6 +499,10 @@ void proc_tick(registers_t *regs)
     }
 
     p->cpu_ticks++;
+
+    if (critical_depth != 0) {
+        return;                             /* 内核正卡在磁盘命令里：这一拍不切 */
+    }
 
     if (p->budget != 0 && p->cpu_ticks >= p->budget) {
         console_set_color(VGA_YELLOW, VGA_BLACK);
@@ -503,6 +529,9 @@ void proc_resched(void)
     if (!resched_needed) {
         return;
     }
+    if (critical_depth != 0) {
+        return;                             /* 保留 resched_needed，等临界区结束 */
+    }
     resched_needed = 0;
 
     if (proc_current->state == PROC_EXITED) {
@@ -516,6 +545,9 @@ void proc_resched(void)
 void proc_yield(void)
 {
     if (!proc_started || proc_current == NULL) {
+        return;
+    }
+    if (critical_depth != 0) {
         return;
     }
     if (sched_has_runnable()) {

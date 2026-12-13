@@ -62,6 +62,7 @@ static const command_t commands[] = {
       "no argument goes back to '/'; '.' and '..' are understood", cmd_cd },
     { "pwd",    "pwd",               "print the current directory", NULL, cmd_pwd },
     { "df",     "df",                "show filesystem usage", NULL, cmd_df },
+    { "fsck",   "fsck",              "check volume consistency", NULL, cmd_fsck },
     { "echo",   "echo [text...]",    "print the arguments", NULL, cmd_echo },
     { "date",   "date",              "show the real time clock",
       "also what FAT directory entries get as their timestamp", cmd_date },

@@ -15,6 +15,7 @@
 #include "selftest.h"
 #include "console.h"
 #include "fat16.h"
+#include "../fs/fs_internal.h"
 #include "string.h"
 #include "types.h"
 
@@ -345,6 +346,72 @@ static int test_fill(void)
     return 0;
 }
 
+/* 故意制造孤儿簇：分配了但不写进任何目录项，fsck 应当把它们数出来。
+ * 这是唯一能验证"孤儿检测"确实工作的办法——正常操作不会漏簇。 */
+#define LEAK_MAX 8
+
+/* 内核里没有 atoi（也用不到别的数字解析），这里只认十进制小整数 */
+static int parse_uint(const char *text)
+{
+    int value = 0;
+
+    if (text == NULL) {
+        return 0;
+    }
+    while (*text >= '0' && *text <= '9' && value < 1000) {
+        value = value * 10 + (*text - '0');
+        text++;
+    }
+    return value;
+}
+static uint32_t leak_clusters[LEAK_MAX];
+static int leak_count;
+
+static int test_leak(int count)
+{
+    if (count <= 0 || count > LEAK_MAX) {
+        kprintf("fstest leak: count must be 1..%d\n", LEAK_MAX);
+        return 1;
+    }
+    leak_count = 0;
+    for (int i = 0; i < count; i++) {
+        int cluster = fat_alloc_cluster();
+        if (cluster < 0) {
+            kprintf("fstest leak: allocation failed after %d cluster(s)\n", leak_count);
+            return 1;
+        }
+        leak_clusters[leak_count++] = (uint32_t)cluster;
+    }
+    if (fat_sync() != FS_OK) {
+        kprintf("fstest leak: sync failed\n");
+        return 1;
+    }
+    kprintf("leaked %d cluster(s), fsck should report them\n", leak_count);
+    return 0;
+}
+
+static int test_unleak(void)
+{
+    int freed = 0;
+
+    for (int i = 0; i < leak_count; i++) {
+        if (fat_free_chain(leak_clusters[i]) == FS_OK) {
+            freed++;
+        }
+    }
+    leak_count = 0;
+    if (fat_sync() != FS_OK) {
+        kprintf("fstest unleak: sync failed\n");
+        return 1;
+    }
+    if (freed == 0) {
+        kprintf("fstest unleak: nothing was leaked\n");
+        return 1;
+    }
+    kprintf("freed %d leaked cluster(s)\n", freed);
+    return 0;
+}
+
 /* ------------------------------------------------------------ 入口 */
 
 int selftest_command(int argc, char **argv)
@@ -365,8 +432,14 @@ int selftest_command(int argc, char **argv)
     if (strcmp(what, "fill") == 0) {
         return test_fill();
     }
+    if (strcmp(what, "leak") == 0) {
+        return test_leak((argc > 2) ? parse_uint(argv[2]) : 1);
+    }
+    if (strcmp(what, "unleak") == 0) {
+        return test_unleak();
+    }
     if (what[0] != '\0' && strcmp(what, "all") != 0) {
-        kprintf("usage: fstest [big|names|many [clean]|fill]\n");
+        kprintf("usage: fstest [big|names|many [clean]|fill|leak <n>|unleak]\n");
         return 1;
     }
 

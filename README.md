@@ -133,9 +133,10 @@ docs/                    ROADMAP.md、design/、screenshots/
 | `reap` | 非阻塞回收已退出的进程 |
 | `mem` | 打印 E820 内存表（64 位地址） |
 | `paging` | 打印页表实况并跑分页自检 |
-| `info` | 磁盘型号、容量、FAT 变体、簇大小、空闲簇、页框用量 |
+| `info` | 磁盘型号、容量、FAT 变体、簇大小、空闲簇、等待期间被服务的节拍、页框用量 |
 | `font [rom\|custom]` | 切换 8×16 字形；`font rom` 退回 VGA ROM 字形 |
-| `fstest [big\|names\|many\|fill]` | 文件系统自检 |
+| `fstest [big\|names\|many\|fill]` | 文件系统自检（`leak <n>` / `unleak` 是给 `fsck` 造错用的） |
+| `fsck` | 卷一致性检查（只读）：FAT 副本、目录树、簇链、孤儿簇与 FSInfo |
 | `clear` | 清屏 |
 | `reboot` | 重启机器 |
 
@@ -181,6 +182,8 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 | `11-mv-cp.png` | `mv` 改名 + `run cp.exe` 复制（程序侧写文件） |
 | `12-stream-copy.png` | `cp` 流式复制 2.9 KiB 文件 + `grep` 命中/未命中（退出码 0/1） |
 | `13-high-memory.png` | M7：`info` 显示 32480 个页框 / 127 MiB 池，`paging` 26 项自检全过 |
+| `20-fsck.png` | G1a：`fsck` 报干净 → `fstest leak 2` → 报 2 个孤儿簇 → `fstest unleak` → 又干净 |
+| `21-disk-wait-ticks.png` | G1b：`fstest big` 之后 `info` 的 `disk i/o` 从 0 变成 7 拍 |
 | `14-sticky-scroll.png` | 回看中被 `tick` 的输出追着打：视图不动，状态条 `(+153 new)` |
 | `15-line-scroll.png` | PageUp + 两次 Shift+Up = 25 行（逐行滚动） |
 | `16-demand-paging.png` | B2：`cat.exe` 只占 7 个页框（之前 22 个），`info` 显示 9/32480 |
@@ -195,7 +198,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真敲命令，再读
-字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **145 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
+字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **150 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
 主机侧 `mingw32-make unit` 是 **132 条**纯函数断言，不到一秒，每次构建都跑。
 
 ```powershell

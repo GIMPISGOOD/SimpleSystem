@@ -4,6 +4,7 @@
  * 和进程、硬件没有任何关系。拆开之后没有哪个文件超过 400 行。
  */
 #include "shell_internal.h"
+#include "fsck.h"
 
 static void print_entry(const fs_entry_t *entry)
 {
@@ -329,3 +330,10 @@ int cmd_df(int argc, char **argv)
     return 0;
 }
 
+
+int cmd_fsck(int argc, char **argv)
+{
+    UNUSED(argc);
+    UNUSED(argv);
+    return fsck_run() == 0 ? 0 : 1;
+}

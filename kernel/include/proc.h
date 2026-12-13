@@ -106,6 +106,13 @@ void proc_resched(void);
 void proc_idle(void);
 void proc_yield(void);
 
+/* 调度临界区（G1b）：进入后允许中断进来（键盘、时钟照常服务），但**不允许
+ * 切进程**。磁盘命令序列必须整段跑完——切到别的进程再回来，ATA 的 DRQ/BSY
+ * 状态早就对不上了。用法：proc_critical_enter(); ...; proc_critical_leave(); */
+void proc_critical_enter(void);
+void proc_critical_leave(void);
+uint32_t proc_critical_depth(void);
+
 /* 结束当前进程并切走。不返回。 */
 void proc_exit(int status) __attribute__((noreturn));
 

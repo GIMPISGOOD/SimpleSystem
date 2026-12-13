@@ -19,11 +19,11 @@ M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行�
   阶段 12–15 libc A1–A3、阶段 16（malloc free list + 错误码分段）、阶段 17–19
   （M7 高内存窗口、M7.5 终端回看、B2 按需分页）、阶段 20–21（C1 文件流、D1 管道、
   D2 stdin）、阶段 E1（RTC + 真实 FAT 时间戳 + `date`）。
-- **最近一次验证**：全量矩阵 **144/144**（FAT32），`-Fast` 132/132，主机单测 132 条。
-- **下一步**：`docs/ROADMAP.md` 的「阶段 22 — F1 VBE」。F1a（dispi 探测）、
-  F1b（显示后端，像素模式已是默认）、F1c（块状闪烁光标、按行滚屏、显示层自检）
-  已完成，F1d（`-Mode text|vbe` 两套后端矩阵）也已完成——阶段 22 收尾。
-  下一步由用户定：G1（并发与稳健性：ATA 等待开中断 + 自旋锁、fsck）。
+- **最近一次验证**：全量矩阵 **150/150**（FAT32，VBE 模式）、FAT16 同样全过，
+  `-Fast` 137/137，主机单测 132 条。
+- **下一步**：由用户定。阶段 22（F1 VBE）与阶段 23（G1 卷一致性 + 磁盘等待）
+  都已完成并验证。可选的下一步：G2（文件写保护/原子写、日志式元数据）、
+  文件 seek、按需加载（mmap 式）、更多设备（PIT 之外的时间源）。
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
@@ -64,8 +64,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 场景 | 命令 | 耗时 |
 |------|------|------|
 | 改一处、只碰一条命令 | `-Only "tag,..."` | 十几秒 |
-| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（132 项） |
-| 阶段收尾（全量） | 不加参数 | ~6 分钟（144 项） |
+| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（137 项） |
+| 阶段收尾（全量） | 不加参数 | ~6 分钟（150 项） |
 
 `-Fast` = 跳过 `boot*`（开机横幅每次开机都一样）+ 满盘测试（`-SkipFill`）。
 `-Skip "tag,*pattern"` 可以显式排除任意 tag（支持 `*`）。
@@ -154,6 +154,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   不能丢。改 pager 时别忘了这条（丢过一次：自动化里表现为命令少几个字符）。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
+- 卷一致性：`fsck`（`kernel/fs/fsck.c`）是**只读**检查——FAT 多副本比对、全树
+  簇链（越界/循环/cross-link）、大小与链长、孤儿簇与 FSInfo 对拍。位图在 `.bss`
+  静态开 16 KiB（上限 131072 簇 = 64 MiB 数据区，再大就报 too large）。`fstest
+  leak <n>` / `fstest unleak` 专门用来给 fsck 造错并还原。
 - 错误码分段（阶段 16 重排过）：文件系统 -101..-110、系统调用 -201..-203、进程
   -301..-304、程序加载 -401。**不要再从 -1 开始编号**，新模块先要一段。
   `userlib/errors.h` 是镜像（`ULIB_ERR_*`），单测逐条对拍内核头文件，漂了会红。
@@ -184,9 +188,14 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   `paging_fault_in()` 兑现。为此 `isr_handler_t` 返回 int（1 = 已处理，派发器直接
   返回、iret 重跑那条指令）；区间检查要用 `raw_entry()` 看原始 PTE，不能用
   `paging_lookup()`（它对不存在的页返回 0）。
-- **系统调用全程 IF=0**（0x80 是中断门）。这是"内核不需要锁"的唯一依据，
-  `syscall_init()` 会自检门类型、启动自检会打印 `int 0x80 (DPL 3, IF=0)`。
-  改成陷阱门或在 syscall 里开中断 = 静默竞态，别做。
+- **0x80 是中断门**（`syscall_init()` 自检，启动打印 `int 0x80 (DPL 3, IF=0)`），
+  系统调用进来时 IF=0。改成陷阱门 = 静默竞态，别做。
+- **"不需要锁"的依据（G1b 之后）**：原来靠"IF 全程为 0"排除抢占；现在唯一的开
+  中断点是 ATA 轮询（`ata_poll()` 里 `cpu_flags()/cpu_sti()/cpu_restore_flags()`），
+  而它整段在**调度临界区**里：`proc_critical_enter()/leave()` 计数非 0 时
+  `proc_tick` 只记时间、`proc_resched` 推迟、`proc_yield` 直接返回。所以磁盘
+  命令期间中断照收（键盘不丢、时钟照走）但**不会切进程**。要新增"能在中断里跑
+  很久"的代码，先想清楚它和这个临界区的关系，别在临界区里调用会阻塞的东西。
 - 系统调用：`int 0x80`，`eax`= 号（exit/write/open/read/close/brk/fwrite/pwrite），
   返回值放 `eax`；`SYS_OPEN` 的 flags bit0 = 写（打开时先清空），只有写模式打开
   的 fd 能 `SYS_PWRITE`；
@@ -254,6 +263,14 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 21. **VBE 图形模式下 0xB8000 不再是普通内存**：`pmemsave 0xb8000` 读回全 0，
     回归脚本会一条都读不到。字符网格镜像因此在 0x80000（见 `display.h`），
     两种后端都写它。
+22. **`dir.c` 的目录迭代器共用一份静态 `dir_buffer`**：一个 `dir_iter_t` 走到底
+    之前，不能再开第二个迭代器去读同一个目录（或者一边遍历父目录一边递归进子
+    目录）。fsck 第一版就是这么写的，父目录被覆盖后提前"结束"，报出 194 个不
+    存在的孤儿簇。要嵌套就把子目录簇号先记下来（`FSCK_MAX_CHILDREN 32`），父
+    目录走完再递归。
+23. **`fsck` 的位图不能无限静态开**：`reachable[]` 按簇数开，262144 簇（32 KiB）
+    就把镜像末端顶过 0x84000 的 guard page，构建期断言直接失败。上限按"64 MiB
+    数据区"定成 131072 簇，超过就打印 `volume too large for the bitmap`。
 
 ## 7. 改哪里（recipe）
 
@@ -269,6 +286,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 | 改每拍要做的事 | `kernel/time.c` 的 `time_irq` 只加节拍，然后调 `proc_tick(regs)` |
 | 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |
 | 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |
+| 加一致性检查项 | `kernel/fs/fsck.c`（只读！），错例用 `fstest leak/unleak` 造与还原 |
+| 改磁盘驱动的等待循环 | `kernel/drivers/ata.c` 的 `ata_poll()`：保存 EFLAGS → `sti` → 轮询 → 恢复；外层必须有 `proc_critical_enter/leave` |
 | 加一个用户程序 | `programs/x.c` 写 `int main(...)`；构建自动链 `userlib/` 出 `build/programs/x.exe`。要加参数就用 `argv`（shell 的 `run x.exe a b` 会原样传进去） |
 | 改显示/图形模式 | `kernel/drivers/display.c`（两套后端）+ `kernel/include/display.h`；dispi 端口在 `vbe.c`；`console.c` 只管字符网格 |
 | 改终端（滚屏/历史/按键） | `kernel/drivers/console.c`（shadow+history 两层）、`kernel/drivers/keyboard.c`（扩展键）、`kernel/shell.c` 的 `read_line`（历史） |

@@ -53,4 +53,18 @@ static inline void cpu_cli(void) { __asm__ __volatile__("cli" : : : "memory"); }
 static inline void cpu_sti(void) { __asm__ __volatile__("sti" : : : "memory"); }
 static inline void cpu_hlt(void) { __asm__ __volatile__("hlt" : : : "memory"); }
 
+/* 保存/恢复 EFLAGS：需要在"临时开中断"的代码段里用，避免把调用者原本的
+ * IF=0 改成 IF=1（或者反过来）。 */
+static inline uint32_t cpu_flags(void)
+{
+    uint32_t flags;
+    __asm__ __volatile__("pushf; pop %0" : "=r"(flags));
+    return flags;
+}
+
+static inline void cpu_restore_flags(uint32_t flags)
+{
+    __asm__ __volatile__("push %0; popf" : : "r"(flags) : "memory", "cc");
+}
+
 #endif /* KERNEL_IO_H */

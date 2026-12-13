@@ -43,6 +43,7 @@ int cmd_mv(int argc, char **argv);
 int cmd_cd(int argc, char **argv);
 int cmd_pwd(int argc, char **argv);
 int cmd_df(int argc, char **argv);
+int cmd_fsck(int argc, char **argv);
 
 int cmd_help(int argc, char **argv);
 

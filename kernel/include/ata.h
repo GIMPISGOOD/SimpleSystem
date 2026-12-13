@@ -20,6 +20,10 @@ int ata_init(void);
 
 const ata_device_t *ata_device(void);
 
+/* G1b：等待期间被服务的时钟拍数（0 表示从来没在等待中途碰上过节拍）。
+ * 用来证明"轮询时中断是开着的"，info 里打印。 */
+uint32_t ata_wait_ticks(void);
+
 /* 从 lba 起读 count 个扇区到 buf（buf 至少 count 字节）。成功返回 0 */
 int ata_read(uint32_t lba, uint8_t count, void *buf);
 

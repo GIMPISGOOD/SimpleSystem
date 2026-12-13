@@ -180,6 +180,7 @@ int cmd_info(int argc, char **argv)
             kprintf("  free: unknown\n");
         }
         kprintf("  capacity: %u KiB\n", (fs->cluster_count * fs->cluster_bytes) / 1024);
+        kprintf("  disk i/o: %u ticks serviced while waiting\n", ata_wait_ticks());
     } else {
         kprintf("filesystem: not mounted\n");
     }

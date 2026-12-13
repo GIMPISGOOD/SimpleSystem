@@ -504,7 +504,13 @@ $cases = @(
     @{ tag = "fstest_big";   input = "fstest big";     expect = "read back byte for byte" },
     @{ tag = "fstest_names"; input = "fstest names";   expect = "255 chars created" },
     @{ tag = "fstest_256";   input = "fstest names";   expect = "256 chars rejected" },
-    @{ tag = "fstest_usage"; input = "fstest bogus";   expect = "usage: fstest" }
+    @{ tag = "fstest_usage"; input = "fstest bogus";   expect = "usage: fstest" },
+    # fsck：干净卷 -> 故意漏两个簇 -> 必须报出来 -> 还回去 -> 又干净
+    @{ tag = "fsck_clean";   input = "fsck";           expect = "fsck: clean" },
+    @{ tag = "fsck_leak";    input = "fstest leak 2";  expect = "leaked 2 cluster" },
+    @{ tag = "fsck_orphans"; input = "fsck";           expect = "2 orphan cluster(s)" },
+    @{ tag = "fsck_unleak";  input = "fstest unleak";  expect = "freed 2 leaked cluster" },
+    @{ tag = "fsck_after";   input = "fsck";           expect = "fsck: clean" }
 )
 
 if ($Fast) {
