@@ -4,7 +4,7 @@
 > design 按主题讲"为什么这样做、踩过什么"；本文按阶段记"计划做什么、实际做成
 > 什么、偏差与坑"，两边不重复。
 
-> **状态：阶段 0–21 全部完成；阶段 22（F1 VBE）的 F1a、F1b、F1c 已完成，下一步 F1d。**
+> **状态：阶段 0–21 全部完成；阶段 22（F1 VBE）F1a–F1d 全部完成。**
 > 本文按阶段记计划、实现结果与踩过的坑；设计理由见 `docs/design/`（13 篇）。
 > 已实施的阶段都在开头补了"实现结果"一节，记录实际做法与计划的偏差、以及踩到的坑。
 > 最后更新：2026-12-13
@@ -1042,7 +1042,7 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   `run a.exe | b.exe`；`cat`/`grep` 支持无参数读 stdin。回归用例 `pipe_grep`：
   `run cat.exe docs/notes.txt | grep.exe identity`。
 
-### 阶段 22 — F1：VBE 图形控制台（F1a、F1b、F1c 已完成）
+### 阶段 22 — F1：VBE 图形控制台（F1a–F1d 全部完成）
 
 目标：把 80×25 文本模式换成像素 framebuffer，同时**不破坏**现有 143 项回归。
 
@@ -1110,10 +1110,22 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   回看状态条满宽反色且无杂字符。
 
 **F1d 两种后端的回归矩阵**
-- 字符网格镜像与"一套断言跑两种后端"在 F1b 就已经做了，F1d 只剩：
-  `tools/smoke_test.ps1` 加 `-Mode text|vbe`（文本模式用 `-vga cirrus` 之类没有
-  dispi 的卡起 QEMU），并把矩阵在两种后端下各跑一遍；`AGENTS.md` 说明怎么跑。
-- 验收：**144 项在 text 与 vbe 两种模式下都绿**；`README` 加截图。
+
+- `tools/smoke_test.ps1` 新增 `-Mode text|vbe`（默认 `vbe`）：`vbe` 起 QEMU 时加
+  `-vga std`（有 dispi，内核切 1024x768 像素模式），`text` 用 `-vga cirrus`
+  （没有 dispi，`vbe_probe()` 失败，内核留在 80x25 文本）。
+- 新增用例 `boot_mode`：按模式断言 `display: text` 或 `display: framebuffer`。
+  其余 144 条两种模式通用——读屏走的是 0x80000 的字符镜像，与后端无关，这也是
+  F1b 把"镜像"和"显存"分开的回报。
+- 验收：**145 项在 vbe 与 text 两种模式下都绿**（FAT32 盘）。
+
+#### 实现结果（F1d，已完成）
+
+- 只动测试脚本与文档，内核零改动。
+- 踩到的点：`-vga cirrus` 上 dispi 端口读回来不是 `0xB0C5`，`vbe_probe()` 如实
+  返回失败，内核安静地留在文本后端——这条路径此前从未被回归覆盖过（F1b 之前它
+  是唯一路径，之后就没人走了）。
+- 用法写进 `AGENTS.md` §2：改过 `display.c` / `console.c` 就两种模式各跑一遍。
 
 ## 8. 附录
 

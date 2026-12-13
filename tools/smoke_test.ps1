@@ -13,7 +13,7 @@
 #
 # 用法:
 #   powershell tools/smoke_test.ps1 [-Qemu <path>] [-Disk <img>] [-Iso <iso>]
-#                                   [-SkipFill] [-BootWaitSec <n>]
+#                                   [-SkipFill] [-BootWaitSec <n>] [-Mode text|vbe]
 #
 # 退出码: 0 = 全部通过, 1 = 有失败项
 # =============================================================================
@@ -35,7 +35,13 @@ param(
     # 改过启动路径 / 满盘逻辑 / 定时器之后再跑不带它的全量。
     [switch]$Fast,
     # -Skip "tag1,tag2"：显式排除若干 tag（支持 * 通配），比 -Fast 更灵活
-    [string]$Skip = ""
+    [string]$Skip = "",
+    # -Mode text|vbe：用哪种显示后端跑这一轮。
+    #   vbe  = -vga std（有 Bochs dispi，内核切开机就进 1024x768 像素模式）
+    #   text = -vga cirrus（没有 dispi，vbe_probe() 失败，内核留在 80x25 文本）
+    # 同一份用例两种模式都该绿：镜像在 0x80000，读屏方式与后端无关。
+    [ValidateSet("text", "vbe")]
+    [string]$Mode = "vbe"
 )
 
 $ErrorActionPreference = "Stop"
@@ -167,10 +173,16 @@ function Read-ScreenText([string]$path) {
 
 # ---------------------------------------------------------------- QEMU 控制
 
+# 没有 dispi 的卡（cirrus）会让内核留在文本模式；std 的 dispi 让它切像素模式
+$vga = "std"
+if ($Mode -eq "text") { $vga = "cirrus" }
+
+
 $process = Start-Process -FilePath $Qemu -ArgumentList @(
     "-cdrom", $iso,
     "-drive", "file=$workDisk,format=raw,if=ide,index=0",
     "-boot", "order=d",
+    "-vga", $vga,
     "-display", "none",
     "-monitor", "tcp:127.0.0.1:$Port,server,nowait",
     "-m", "128",
@@ -288,8 +300,11 @@ $cases = @(
     # D1a：管道对象的自检（写满、EOF、槽位回收）在启动时跑一遍
     @{ tag = "boot_pipes"; input = $null;             expect = "pipe buffers (4 x 512 bytes)" },
     @{ tag = "boot_rtc"; input = $null;               expect = "real time clock" },
-    @{ tag = "boot_vbe"; input = $null;               expect = "vbe: bochs dispi id" },
+    @{ tag = "boot_vbe"; input = $null;
+       expect = $(if ($Mode -eq "text") { "vbe: no dispi interface" } else { "vbe: bochs dispi id" }) },
   @{ tag = "boot_display"; input = $null;           expect = "display selftest:" },
+  @{ tag = "boot_mode"; input = $null;
+     expect = $(if ($Mode -eq "text") { "display: text" } else { "display: framebuffer" }) },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
     # 命令表 23 条、每页 20 行：fstest 在第二页，按一次空格才看得到
     @{ tag = "help_more"; input = "help";             expect = "-- more --" },

@@ -22,7 +22,8 @@ M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行�
 - **最近一次验证**：全量矩阵 **144/144**（FAT32），`-Fast` 132/132，主机单测 132 条。
 - **下一步**：`docs/ROADMAP.md` 的「阶段 22 — F1 VBE」。F1a（dispi 探测）、
   F1b（显示后端，像素模式已是默认）、F1c（块状闪烁光标、按行滚屏、显示层自检）
-  已完成，接着做 F1d（把回归矩阵在 text/vbe 两种后端下各跑一遍）。
+  已完成，F1d（`-Mode text|vbe` 两套后端矩阵）也已完成——阶段 22 收尾。
+  下一步由用户定：G1（并发与稳健性：ATA 等待开中断 + 自旋锁、fsck）。
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
@@ -51,6 +52,7 @@ mingw32-make unit               # 主机侧单元测试（132 条，< 1 秒；�
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke_test.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\smoke_test.ps1 -Disk build\disk16.img
 powershell.exe ... -SkipFill    # 跳过满盘测试，快一半
+powershell.exe ... -Mode text   # 同上矩阵，但用没有 dispi 的卡起 QEMU（文本后端）
 
 qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 7z   在 C:\Program Files\7-Zip\7z.exe
@@ -83,6 +85,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 操作、进程回收）要连着一块跑。完整矩阵（两套盘、含 fill）只在阶段收尾跑一次。
 
 `smoke_test.ps1` 自己解析镜像的分区表与 BPB 判断变体，同一份用例跑两套盘。
+`-Mode text|vbe` 选显示后端：`vbe` = `-vga std`（有 dispi，内核切 1024x768 像素模式），
+`text` = `-vga cirrus`（没有 dispi，内核留在 80x25）。用例 `boot_mode` 按模式断言
+`display: text` / `display: framebuffer`，其余用例两种模式通用——读屏走的是
+0x80000 的字符镜像，与后端无关。改过 `display.c` / `console.c` 就两种模式各跑一遍。
 
 ## 3. 完成的定义（每个改动都要过）
 
