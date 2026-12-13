@@ -16,6 +16,9 @@ int  keyboard_trygetc(void);
 /* 阻塞：用 hlt 让 CPU 睡眠等待下一个字符（要求中断已开启） */
 char keyboard_getc(void);
 
+/* 非阻塞：没有字符返回 -1 */
+int keyboard_poll(void);
+
 /* 把一个字符退回输入队列（分页提示期间打进来的"预输入"用这个保住） */
 void keyboard_ungetc(char ch);
 

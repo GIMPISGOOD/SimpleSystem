@@ -291,3 +291,36 @@ int ferror(FILE *file)
 {
     return (file != 0) && file->error;
 }
+
+/* stdin：内核在 pipe_in < 0 时会从键盘读一个字符（并回显） */
+int getchar(void)
+{
+    char ch;
+
+    return (sys_read_in(&ch, 1) == 1) ? (uint8_t)ch : EOF;
+}
+
+/* 读一行（去掉换行，结尾补 '\0'）；返回读到的字符数，EOF 返回 -1 */
+int gets(char *buffer, int capacity)
+{
+    int at = 0;
+
+    if (buffer == 0 || capacity <= 0) {
+        return -1;
+    }
+    for (;;) {
+        int ch = getchar();
+
+        if (ch < 0) {
+            break;
+        }
+        if (ch == '\n') {
+            break;
+        }
+        if (at + 1 < capacity) {
+            buffer[at++] = (char)ch;
+        }
+    }
+    buffer[at] = '\0';
+    return at;
+}

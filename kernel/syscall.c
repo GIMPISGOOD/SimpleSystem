@@ -9,6 +9,8 @@
 #include "fat16.h"
 #include "idt.h"
 #include "paging.h"
+#include "io.h"
+#include "keyboard.h"
 #include "pipe.h"
 #include "proc.h"
 #include "program.h"
@@ -72,7 +74,31 @@ static int handle_read_in(uint32_t buffer, uint32_t length)
     int id = proc_pipe_in();
 
     if (id < 0) {
-        return -1;                       /* 没接 stdin */
+        /* 没接管道：从键盘读**一个**字符（回显，退格擦掉上一个）。
+         * 一行一行地读会把状态存在内核里，而 getchar() 本来就是逐字符的。 */
+        if (!paging_user_range_ok(buffer, 1, 1)) {
+            return SYS_ERR_FAULT;
+        }
+        for (;;) {
+            int ch = keyboard_poll();
+
+            if (ch < 0) {
+                /* 系统调用跑在 IF=0 下（0x80 是中断门），键盘 IRQ1 根本进不来。
+                 * 等键时必须开中断 + hlt：下一个键或节拍把我们叫醒再关回去。
+                 * 这是"用户进程读键盘"和"shell 读键盘"最大的区别。 */
+                cpu_sti();
+                cpu_hlt();
+                cpu_cli();
+                continue;
+            }
+            if (ch == '\b') {
+                console_putc('\b');
+                continue;
+            }
+            ((char *)(uintptr_t)buffer)[0] = (char)ch;
+            console_putc((char)ch);
+            return 1;
+        }
     }
     if (!paging_user_range_ok(buffer, length, 1)) {
         return SYS_ERR_FAULT;

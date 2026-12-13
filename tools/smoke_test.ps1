@@ -293,7 +293,7 @@ $cases = @(
     @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "11 entries" },
+    @{ tag = "ls_count";  input = "ls";               expect = "12 entries" },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -401,6 +401,9 @@ $cases = @(
     @{ tag = "pipe_run"; input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
     @{ tag = "pipe_grep"; input = "run cat.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped" },
     @{ tag = "libc_wc"; input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
+    # stdin：程序用 getchar() 逐字符读键盘（D2）
+    @{ tag = "libc_stdin"; input = "run ask.exe"; keys = @("b", "o", "b", "ret");
+       expect = "hi, bob" },
     # fopen 失败要带上 strerror 的那句
     @{ tag = "libc_wc_missing"; input = "run wc.exe nope.txt"; expect = "no such file or directory" },
     @{ tag = "libc_strerror"; input = "run cp.exe nope.txt out.txt";

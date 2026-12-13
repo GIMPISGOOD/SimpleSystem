@@ -71,6 +71,17 @@ static void queue_push(uint8_t ch)
  * 用途：分页提示期间用户可能已经在敲下一条命令了，那些字符不能丢——分页结束前
  * 把它退回队列，下一条 read_line 会照常读到。只退一个字符就够：其余字符本来
  * 还排在队列里，顺序不会乱。 */
+/* 非阻塞取一个字符：没有就返回 -1。用户进程读键盘时用它 + proc_yield() 轮询。 */
+int keyboard_poll(void)
+{
+    if (queue_head == queue_tail) {
+        return -1;
+    }
+    uint8_t value = queue[queue_tail];
+    queue_tail = (uint16_t)((queue_tail + 1) % KEYBOARD_QUEUE_SIZE);
+    return value;
+}
+
 void keyboard_ungetc(char ch)
 {
     uint16_t slot = (uint16_t)((queue_tail + KEYBOARD_QUEUE_SIZE - 1) % KEYBOARD_QUEUE_SIZE);

@@ -93,6 +93,10 @@ int    fputs(const char *text, FILE *file);
 size_t fread(void *destination, size_t size, size_t count, FILE *file);
 size_t fwrite(const void *source, size_t size, size_t count, FILE *file);
 long   ftell(FILE *file);
+
+/* ---- stdin：逐字符读键盘（内核会回显）---- */
+int    getchar(void);
+int    gets(char *buffer, int capacity);
 int    feof(FILE *file);
 int    ferror(FILE *file);
 

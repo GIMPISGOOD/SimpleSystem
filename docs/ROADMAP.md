@@ -1029,6 +1029,9 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 - **D1b 进程侧接线**（下一步）：PCB 加 `pipe_in/pipe_out`，`SYS_PIPE`、
   `SYS_DUP2`，`SYS_WRITE` 按 `pipe_out` 分流（-1 = 控制台），`SYS_READ_IN`
   从 `pipe_in` 读；进程退出时释放它持有的两端（引用计数）。
+- **D2 stdin** ✅ `SYS_READ_IN` 在没接管道时逐字符读键盘（回显、退格），用户侧
+  `getchar()`/`gets()`；`programs/ask.c` 是端到端例子。关键坑：等待时必须
+  `sti; hlt; cli`，否则 IF=0 的系统调用里键盘 IRQ 永远进不来。
 - **D1c 分流、阻塞与 `|`** ✅ `SYS_WRITE` 按 `pipe_out` 分流；读空/写满时用新增的
   `proc_yield()` 协作让出（`proc_idle()` 只对 pid 0 生效，用户进程调用它是空操作——
   这是必须新增的原因）；`proc_wait_pid()` 抽出来给管道两边等；shell 解析
