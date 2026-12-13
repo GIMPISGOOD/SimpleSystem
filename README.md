@@ -162,10 +162,20 @@ boot/
   entry.asm         C 入口桩，_start 固定在镜像首字节 0x9000
 kernel/
   main.c            初始化顺序与启动自检
-  shell.c           命令行：命令表 + 分发 + 行编辑（上下键历史）
+  shell.c           命令行核心：命令表 + 分发 + 行编辑（上下键历史）+ 路径/分页工具
+  shell_internal.h  shell 各文件之间的内部契约（命令原型与共享尺寸）
+  shell_fs.c        文件系统命令：ls/cat/write/rm/mkdir/rmdir/mv/cd/pwd/df
+  shell_proc.c      进程命令：run/spawn/ps/kill/reap
+  shell_info.c      信息命令：mem/paging/info/font/echo/clear/reboot
   selftest.c        fstest：大文件、255 字符名字、满盘三组文件系统自检
-  loader.c          PE32 加载器：校验头、按节区读进 0x400000
-  syscall.c         int 0x80 分发与实现（exit / write）
+  loader.c          PE32 加载器：读盘 + 按节区读进 0x400000（解析在 lib/pe.c）
+  syscall.c         int 0x80 分发与实现（exit/write/open/read/close/brk/fwrite）
+  proc_internal.h   进程层内部契约：PCB 结构、当前进程指针、copy_text
+  proc_file.c       每进程的文件表（open/read/close）与堆（SYS_BRK）
+  lib/
+    string.c         memset/memcpy/strlen 等最小实现
+    path.c           相对路径折叠（纯函数，主机侧有单元测试）
+    pe.c             PE32 头解析与校验（纯函数，主机侧有单元测试）
   include/          各模块头文件（内核对外契约都在这里）
   arch/
     gdt.c           完整 GDT + TSS：用户段、esp0、无 I/O 位图
@@ -214,7 +224,8 @@ tools/
   mkdisk.py         把 fsroot/ 打包成 FAT16 / FAT32 镜像（--fat 16|32）
   mkfont.py         把 TTF 或 PSF2 光栅化成 8x16 字形表（生成 kernel/drivers/font_8x16.c）
   mkiso.py          调 oscdimg 打包 ISO（ISO 被虚拟机占用时给可读的提示）
-  check_layout.py   构建期断言：链接地址、镜像覆盖、栈顶、页表对齐、分区表自洽
+  check_layout.py   构建期断言：链接地址、镜像覆盖、栈顶、页表对齐、PE 结构、分区表自洽
+  unit_test.c       主机侧单元测试（路径折叠 / PE 头解析 / LFN 编码），不进 QEMU
   check_ascii.py    检查会被打印的字符串是否为 ASCII
   smoke_test.ps1    QEMU 端到端回归测试（自己探测盘是 FAT16 还是 FAT32）
 fsroot/             数据盘内容：DOCS/ 放文档，根目录放示例程序
@@ -1069,6 +1080,10 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
 页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、
 `ls`/`cat` 分页、大文件、255 字符名、满盘。
+
+还有一层**主机侧单元测试**（`make unit`，不到一秒，每次构建都跑）：路径折叠、
+PE 头解析与各类畸形输入、LFN 校验和与编码往返，共 41 条断言。它们覆盖的是"算错了
+不会崩、只会悄悄错"的纯函数——端到端回归几分钟一轮，不适合拿来试边界。
 
 脚本会**先自己解析镜像的分区表与 BPB**，判断这是 FAT32 还是 FAT16 盘，再据此
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：

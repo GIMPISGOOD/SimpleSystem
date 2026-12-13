@@ -27,6 +27,7 @@ mingw32-make clean              # 删 build/。**永远不要加 -j**（clean �
 mingw32-make run                # 构建 + QEMU 启动（FAT32 盘）
 mingw32-make run16              # 同上，FAT16 旧盘
 mingw32-make font               # 重新生成 kernel/drivers/font_8x16.c（需要本机 TTF）
+mingw32-make unit               # 主机侧单元测试（41 条，< 1 秒；也在 all 里）
 
 # 回归（必须用 powershell.exe 5.1 跑一次，见 §6 的 BOM 坑）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke_test.ps1
@@ -95,6 +96,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   加载器在 `kernel/loader.c`（不实现重定位，`.reloc` 忽略）。程序侧一律链
   `userlib/`（crt0 + printf/string/malloc + 空 `__main`），写普通的
   `int main(int argc, char **argv)`，`argv` 由内核摆在用户栈上。
+- **系统调用全程 IF=0**（0x80 是中断门）。这是"内核不需要锁"的唯一依据，
+  `syscall_init()` 会自检门类型、启动自检会打印 `int 0x80 (DPL 3, IF=0)`。
+  改成陷阱门或在 syscall 里开中断 = 静默竞态，别做。
 - 系统调用：`int 0x80`，`eax`= 号（1 exit / 2 write），返回值放 `eax`；
   负数错误码见 `kernel/include/syscall.h`。用户指针一律过
   `paging_user_range_ok()`（逐页查 PTE），不要写"范围检查"。
@@ -150,8 +154,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 
 | 想做的事 | 动哪里 |
 |----------|--------|
-| 加一条 shell 命令 | `kernel/shell.c`：写 `cmd_x()` + 在 `commands[]` 加一行（含 `detail`，`help <cmd>` 用它）+ 前置声明；`help` 表已接近一屏（20 行），别再加太多 |
+| 加一条 shell 命令 | 实现在 `kernel/shell_fs.c` / `shell_proc.c` / `shell_info.c`（按依赖选），原型加进 `shell_internal.h`，命令表在 `shell.c` 的 `commands[]` 加一行（含 `detail`）；`help` 表已接近一屏（20 行），别再加太多 |
 | 加系统调用 | `kernel/include/syscall.h` 加号，`kernel/syscall.c` 的 `syscall_dispatch()` 加 case，用户侧加 `static inline` 包装 |
+| 写主机侧单元测试 | `tools/unit_test.c`；只测**纯函数**（无全局状态、不碰磁盘）。注意它**不能** include 主机头（内核 types.h 的 32 位 `size_t` 会和 libc 冲突），自己 `extern int printf` 并链 `kernel/lib/string.c`，编译时加 `-fno-builtin` |
 | 改映射/加一段内存 | `kernel/mm/paging.c` 的 `build_tables()`；同时在 `kernel/mm/paging_test.c` 的探针表里加断言，并更新本文件的 §4 |
 | 改调度 / 加进程状态 | `kernel/proc.c`：`proc_tick`（每拍策略）、`sched_pick`/`sched_switch`（选择与切换）、`proc_exit`（收场）；栈布局在 `kernel/arch/switch.asm` |
 | 加系统调用（文件类） | `kernel/proc.c` 的 fd 表（`proc_fd_open/read/close`）+ `kernel/syscall.c` 的 `handle_*`（用户指针要在那儿验） |

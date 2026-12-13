@@ -1,0 +1,277 @@
+/* unit_test.c — 主机侧单元测试（不需要 QEMU）
+ *
+ * 端到端回归很贵（一轮几分钟），而且失败时只能看到一个屏幕。所以把三类"纯函数"
+ * 拎出来在主机上直接测：
+ *
+ *   1. path_join()      —— 相对路径折叠（'.'/'..'、重复斜杠、容量）
+ *   2. pe_parse()       —— PE32 头解析与校验（合法 + 各种畸形）
+ *   3. name.c 里的三样 —— 8.3 派生判定、LFN 校验和、LFN 条目编码（带往返解码）
+ *
+ * 这些都是"算错了不会崩、只会悄悄错"的代码，最值得用便宜的手段覆盖。
+ * 由 make 的 unit 目标编译并运行，失败即构建失败。
+ */
+/* 刻意**不**包含主机头文件：内核的 types.h 把 size_t 定义成 32 位，和主机
+ * libc 的 size_t 冲突。这里只自己声明一个 printf，其余用内核自己的实现
+ * （kernel/lib/string.c 一起链进来）。 */
+extern int printf(const char *format, ...);
+
+#include "fs_internal.h"
+#include "loader.h"
+#include "path.h"
+
+static int failures;
+static int checks;
+
+static void check(int condition, const char *what)
+{
+    checks++;
+    if (!condition) {
+        printf("FAIL  %s\n", what);
+        failures++;
+    }
+}
+
+/* ---------------------------------------------------------------- path */
+
+static void expect_path(const char *cwd, const char *input, const char *want,
+                        const char *what)
+{
+    char out[FS_PATH_MAX];
+    int status = path_join(cwd, input, out, sizeof(out));
+
+    checks++;
+    if (status != 0 || strcmp(out, want) != 0) {
+        printf("FAIL  path_join: %s  (\"%s\" + \"%s\" -> \"%s\", want \"%s\", status %d)\n",
+               what, cwd, input, out, want, status);
+        failures++;
+    }
+}
+
+static void test_path(void)
+{
+    expect_path("/", "docs", "/docs", "relative at root");
+    expect_path("/docs", "notes.txt", "/docs/notes.txt", "relative in subdir");
+    expect_path("/", "/a/b", "/a/b", "absolute");
+    expect_path("/a/b", "..", "/a", "parent");
+    expect_path("/a", "..", "/", "parent at root");
+    expect_path("/", "..", "/", "parent above root stays");
+    expect_path("/a/b", "../c", "/a/c", "sibling");
+    expect_path("/a/b", "./d", "/a/b/d", "dot segment");
+    expect_path("/", ".", "/", "single dot");
+    expect_path("/", "//a///b//", "/a/b", "empty segments");
+    expect_path("/docs", "A_LONG~1.TXT", "/docs/A_LONG~1.TXT", "8.3 alias");
+
+    char out[FS_PATH_MAX];
+    check(path_join("/", "", out, sizeof(out)) != 0, "empty input rejected");
+
+    char small[4];
+    check(path_join("/", "abcdef", small, sizeof(small)) != 0, "capacity enforced");
+
+    check(path_join("/", "a", out, sizeof(out)) == 0 && out[0] == '/',
+          "result always absolute");
+}
+
+/* ---------------------------------------------------------------- PE */
+
+/* 手工构造一个合法的 PE32 头（字段位置与 ld 的输出一致） */
+static void build_pe(uint8_t *buf, uint32_t size)
+{
+    memset(buf, 0, size);
+
+    buf[0] = 'M';
+    buf[1] = 'Z';
+    uint32_t lfanew = 0x40;
+    memcpy(buf + 0x3C, &lfanew, 4);
+
+    uint8_t *pe = buf + lfanew;
+    memcpy(pe, "PE\0\0", 4);
+
+    uint16_t machine = 0x014C;
+    uint16_t nsec = 1;
+    uint16_t optsz = 0x00E0;
+    uint16_t chars = 0x0102;
+    memcpy(pe + 4, &machine, 2);
+    memcpy(pe + 6, &nsec, 2);
+    memcpy(pe + 20, &optsz, 2);
+    memcpy(pe + 22, &chars, 2);
+
+    uint8_t *opt = pe + 24;
+    uint16_t magic = 0x010B;
+    uint32_t entry_rva = 0x1000;
+    uint32_t image_base = 0x00400000u;
+    uint32_t size_image = 0x2000;
+    memcpy(opt + 0, &magic, 2);
+    memcpy(opt + 16, &entry_rva, 4);
+    memcpy(opt + 28, &image_base, 4);
+    memcpy(opt + 56, &size_image, 4);
+
+    uint8_t *section = opt + optsz;
+    memcpy(section, ".text\0\0\0", 8);
+    uint32_t vsize = 0x100;
+    uint32_t va = 0x1000;
+    uint32_t rsize = 0x200;
+    uint32_t rptr = 0x400;
+    memcpy(section + 8, &vsize, 4);
+    memcpy(section + 12, &va, 4);
+    memcpy(section + 16, &rsize, 4);
+    memcpy(section + 20, &rptr, 4);
+}
+
+static void test_pe(void)
+{
+    uint8_t buf[1024];
+    pe_info_t info;
+
+    build_pe(buf, sizeof(buf));
+    check(pe_parse(buf, sizeof(buf), 0x600, &info) == 0, "valid PE accepted");
+    check(info.entry == 0x00401000u, "entry == ImageBase + RVA");
+    check(info.image_size == 0x2000u, "SizeOfImage");
+    check(info.section_count == 1, "section count");
+
+    /* 逐项破坏，每次只改一个字段 */
+    uint8_t bad[1024];
+
+    memcpy(bad, buf, sizeof(bad));
+    bad[0] = 'X';
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) != 0, "no MZ rejected");
+
+    memcpy(bad, buf, sizeof(bad));
+    uint16_t m64 = 0x8664;
+    memcpy(bad + 0x40 + 4, &m64, 2);
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) != 0, "non-i386 machine rejected");
+
+    memcpy(bad, buf, sizeof(bad));
+    uint32_t wrong_base = 0x00401000u;
+    memcpy(bad + 0x40 + 24 + 28, &wrong_base, 4);
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) != 0, "wrong ImageBase rejected");
+
+    memcpy(bad, buf, sizeof(bad));
+    uint32_t huge = 0x00900000u;
+    memcpy(bad + 0x40 + 24 + 56, &huge, 4);
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) != 0, "oversized image rejected");
+
+    memcpy(bad, buf, sizeof(bad));
+    uint32_t far_entry = 0x4000;
+    memcpy(bad + 0x40 + 24 + 16, &far_entry, 4);
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) != 0, "entry outside image rejected");
+
+    memcpy(bad, buf, sizeof(bad));
+    uint32_t va_bad = 0x2000;
+    memcpy(bad + 0x40 + 24 + 0xE0 + 12, &va_bad, 4);
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) != 0, "section outside image rejected");
+
+    memcpy(bad, buf, sizeof(bad));
+    uint32_t rptr_bad = 0x500;
+    memcpy(bad + 0x40 + 24 + 0xE0 + 20, &rptr_bad, 4);
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) != 0, "section data past EOF rejected");
+
+    memcpy(bad, buf, sizeof(bad));
+    uint32_t rsize_bad = 0x100;
+    memcpy(bad + 0x40 + 24 + 0xE0 + 16, &rsize_bad, 4);
+    memcpy(bad + 0x40 + 24 + 0xE0 + 20, &rsize_bad, 4);
+    check(pe_parse(bad, sizeof(bad), 0x600, &info) == 0, "smaller section still accepted");
+
+    check(pe_parse(buf, 0x100, 0x600, &info) != 0, "truncated header rejected");
+    check(pe_parse(buf, sizeof(buf), 0x10, &info) != 0, "file shorter than section rejected");
+}
+
+/* ---------------------------------------------------------------- 名字 */
+
+/* FAT 规范里的校验和：11 字节逐字节右循环累加 */
+static uint8_t reference_checksum(const uint8_t name11[11])
+{
+    uint8_t sum = 0;
+
+    for (int i = 0; i < 11; i++) {
+        sum = (uint8_t)(((sum & 1) << 7) + (sum >> 1) + name11[i]);
+    }
+    return sum;
+}
+
+static void test_names(void)
+{
+    /* 8.3 判定 */
+    check(is_plain_83("HELLO.TXT") == 1, "HELLO.TXT is plain 8.3");
+    check(is_plain_83("hello.txt") == 0, "lowercase needs LFN");
+    check(is_plain_83("A B.TXT") == 0, "space needs LFN");
+    check(is_plain_83("TOOLONGNAME.TXT") == 0, "long base needs LFN");
+
+    /* 校验和：与按规范独立实现的版本比对 */
+    static const uint8_t short11[11] = { 'H','E','L','L','O',' ',' ',' ','T','X','T' };
+    check(name_checksum(short11) == reference_checksum(short11),
+          "checksum matches the FAT spec");
+    static const uint8_t other11[11] = { 'N','O','T','E','S',' ',' ',' ','T','X','T' };
+    check(name_checksum(other11) == reference_checksum(other11),
+          "checksum matches on a second name");
+
+    /* LFN 编码：条目数、LAST 标记、属性、校验和、往返解码 */
+    const char *name = "a long file name.txt";     /* 20 字符 -> 2 条 */
+    uint8_t entries[(LFN_MAX_ENTRIES + 1) * DIR_ENTRY_SIZE];
+    int chunks = build_lfn_entries(name, short11, entries);
+
+    check(chunks == 2, "two LFN chunks for a 20-char name");
+    check((entries[0] & 0x3F) == 2 && (entries[0] & 0x40) != 0,
+          "first stored chunk is LAST|2");
+    check((entries[DIR_ENTRY_SIZE] & 0x3F) == 1 &&
+          (entries[DIR_ENTRY_SIZE] & 0x40) == 0, "second stored chunk is 1");
+    check(entries[11] == ATTR_LFN, "LFN attribute 0x0F");
+    check(entries[12] == 0 && entries[26] == 0 && entries[27] == 0,
+          "LFN reserved fields are zero");
+    check(entries[13] == reference_checksum(short11), "LFN carries the checksum");
+
+    /* 把两条 LFN 解回字符串（FAT 里 LFN 是倒着放的） */
+    char decoded[64];
+    int at = 0;
+    for (int chunk = chunks - 1; chunk >= 0; chunk--) {
+        const uint8_t *entry = entries + chunk * DIR_ENTRY_SIZE;
+        /* FAT 规定每条 LFN 放 13 个 UTF-16 码元，位置是固定的 */
+        static const int offsets[13] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
+        for (int i = 0; i < 13; i++) {
+            uint16_t code = (uint16_t)(entry[offsets[i]] |
+                                       (entry[offsets[i] + 1] << 8));
+            if (code == 0 || code == 0xFFFF) {
+                continue;
+            }
+            if (at < (int)sizeof(decoded) - 1) {
+                decoded[at++] = (char)code;
+            }
+        }
+    }
+    decoded[at] = '\0';
+    check(strcmp(decoded, name) == 0, "LFN round-trips to the original name");
+}
+
+/* name.c 里 make_short_name() 会扫目录查重，那部分在主机上没法跑；
+ * 它引用的三个符号给个空实现，让链接过得去（这些路径不在测试范围内）。 */
+void dir_iter_begin(dir_iter_t *iter, uint32_t first_cluster)
+{
+    (void)first_cluster;
+    memset(iter, 0, sizeof(*iter));
+}
+
+int dir_iter_next(dir_iter_t *iter, dir_entry_t *out)
+{
+    (void)iter;
+    (void)out;
+    return -1;
+}
+
+int is_dot_entry(const dir_entry_t *entry)
+{
+    (void)entry;
+    return 0;
+}
+
+int main(void)
+{
+    test_path();
+    test_pe();
+    test_names();
+
+    if (failures != 0) {
+        printf("unit: %d of %d checks FAILED\n", failures, checks);
+        return 1;
+    }
+    printf("unit: %d checks passed\n", checks);
+    return 0;
+}

@@ -280,6 +280,19 @@ void console_write(const char *text)
     }
 }
 
+/* 打一段文字再补空格到 width 列。列表、表格、help 都要它，所以放在这里而不是
+ * 每个模块各写一份（以前 shell/proc/paging 各有一份一模一样的）。 */
+void console_write_padded(const char *text, int width)
+{
+    int length = (int)strlen(text);
+
+    console_write(text);
+    int padding = (width > length) ? (width - length) : 1;
+    for (int i = 0; i < padding; i++) {
+        console_putc(' ');
+    }
+}
+
 /* 以 base 进制输出无符号数，左侧用 fill 填充到 width 位 */
 static void print_number(uint32_t value, uint32_t base, int width, char fill)
 {

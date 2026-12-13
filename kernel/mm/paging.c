@@ -417,14 +417,6 @@ int paging_user_range_ok(uint32_t address, uint32_t length, int need_write)
 
 /* ------------------------------------------------------------ 报告 */
 
-static void write_padded(const char *text, int width)
-{
-    console_write(text);
-    for (int i = (int)strlen(text); i < width; i++) {
-        console_putc(' ');
-    }
-}
-
 static const char *flags_text(uint32_t flags)
 {
     if ((flags & PAGE_PRESENT) == 0) {
@@ -474,7 +466,7 @@ void paging_report(void)
             end += PAGE_BYTES;
         }
         kprintf("  0x%08x-0x%08x  ", start, end);
-        write_padded(flags_text(flags), 16);
+        console_write_padded(flags_text(flags), 16);
         uint32_t pages = (end - start) / PAGE_BYTES;
         kprintf("%5u %s\n", pages, (pages == 1) ? "page " : "pages");
         start = end;

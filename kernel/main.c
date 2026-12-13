@@ -84,8 +84,12 @@ void kernel_main(void)
     idt_init();
     report("IDT", 0);
 
-    syscall_init();
-    report("int 0x80 (DPL 3)", 0);
+    int syscall_status = syscall_init();
+    report("int 0x80 (DPL 3, IF=0)", syscall_status);
+    if (syscall_status != 0) {
+        kprintf("       hint: vector 0x80 is not an interrupt gate, so syscalls do not\n");
+        kprintf("             run with interrupts off and the 'no locking' argument breaks.\n");
+    }
 
     /* 页框池要在分页之后、任何 proc_spawn 之前就位 */
     int frame_status = frame_init();

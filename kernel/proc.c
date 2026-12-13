@@ -5,10 +5,10 @@
  *   pid 1..7     用户进程，各有一块 4 KiB 内核栈，第一次执行从 proc_bootstrap 开始
  *
  * 三种切走的情形，走的是同一个 switch_to：
- *   1. 时间片用完（IRQ0）—— current 变 READY，切给下一个 READY
- *   2. pid 0 主动让出（等键盘、等子进程）—— current 变 BLOCKED，切给别人；
+ *   1. 时间片用完（IRQ0）—— proc_current 变 READY，切给下一个 READY
+ *   2. pid 0 主动让出（等键盘、等子进程）—— proc_current 变 BLOCKED，切给别人；
  *      被叫醒后从 switch_to 返回，接着跑
- *   3. 进程退出（sys_exit / 异常 / 预算超了 / 被 kill）—— current 变 EXITED，
+ *   3. 进程退出（sys_exit / 异常 / 预算超了 / 被 kill）—— proc_current 变 EXITED，
  *      切给下一个；它再也不会被调度到，PCB 留到 wait 回收
  *
  * 一个必须记住的约束：**所有用户进程共用 0x400000 这一处 512 KiB 镜像窗口**
@@ -16,6 +16,7 @@
  * proc_spawn() 会拒绝加载与存活进程不同的文件。每进程地址空间是 M4b 的事。
  */
 #include "proc.h"
+#include "proc_internal.h"
 #include "console.h"
 #include "fat16.h"
 #include "frame.h"
@@ -31,35 +32,9 @@
 extern void switch_to(uint32_t *save_esp, uint32_t load_esp);
 extern void proc_bootstrap(void);
 
-/* 进程内打开的文件：只有路径、偏移和长度。内核不缓存数据，
- * 每次 SYS_READ 都走 fs_read_at（单卷、顺序读，够用）。 */
-typedef struct {
-    int      used;
-    uint32_t offset;
-    uint32_t size;
-    char     path[FS_PATH_MAX];
-} proc_file_t;
-
-typedef struct {
-    int      state;
-    int      pid;
-    int      user;           /* 1 = ring 3，0 = 内核线程 */
-    uint32_t esp;            /* 保存的内核栈指针 —— 这个就是"上下文" */
-    uint32_t stack_top;      /* TSS.esp0 用：中断从 ring 3 进来时压栈的位置 */
-    uint32_t directory;      /* 这个进程的 CR3（pid 0 = 内核那份） */
-    uint32_t frames;         /* 它为镜像与栈占了多少页框（ps 里显示） */
-    uint32_t brk;            /* 堆末尾（0 = 还没用过堆） */
-    int      status;         /* 退出码（EXITED 时有效） */
-    uint32_t cpu_ticks;      /* 累计用户态节拍 */
-    uint32_t budget;         /* 0 = 不限；到点就终止 */
-    uint32_t slice;          /* 本轮还剩多少节拍 */
-    char     name[PROC_NAME_MAX];
-    proc_file_t fds[PROC_MAX_FDS];
-    uint32_t stack[PROC_STACK_BYTES / 4];
-} process_t;
 
 static process_t  table[PROC_MAX];
-static process_t *current;
+process_t *proc_current;
 static int        proc_started;
 static int        resched_needed;
 
@@ -74,18 +49,6 @@ static const char *state_text(int state)
     case PROC_EXITED:  return "exited";
     default:           return "free";
     }
-}
-
-/* 有界拷贝：目标容量由调用者给（进程名 16 字节，文件路径 512 字节） */
-static void copy_text(char *dst, const char *src, uint32_t capacity)
-{
-    uint32_t i = 0;
-
-    while (i + 1 < capacity && src[i] != '\0') {
-        dst[i] = src[i];
-        i++;
-    }
-    dst[i] = '\0';
 }
 
 /* 路径的最后一个 '/' 之后就是名字（ps 里显示用） */
@@ -103,11 +66,11 @@ static const char *path_basename(const char *path)
 
 /* ------------------------------------------------------------ 调度 */
 
-/* 从 current 的下一个开始轮转，找第一个 READY。不含 current 自己：
+/* 从 proc_current 的下一个开始轮转，找第一个 READY。不含 proc_current 自己：
  * "只此一个可运行进程"由调用者单独处理（那时不该发生切换）。 */
 static process_t *sched_pick(void)
 {
-    int start = (current != NULL) ? current->pid : 0;
+    int start = (proc_current != NULL) ? proc_current->pid : 0;
 
     for (int step = 1; step <= PROC_MAX; step++) {
         process_t *p = &table[(start + step) % PROC_MAX];
@@ -130,7 +93,7 @@ static int sched_has_runnable(void)
 
 static void sched_activate(process_t *next)
 {
-    current = next;
+    proc_current = next;
     next->state = PROC_RUNNING;
     next->slice = PROC_SLICE_TICKS;
     /* 用户进程从 ring 3 进来时压到它自己的栈顶；pid 0 用引导栈顶。
@@ -140,10 +103,10 @@ static void sched_activate(process_t *next)
     paging_activate(next->directory);
 }
 
-/* 主动让出：current 变 READY，切给下一个；没有别人就原地继续（续满时间片） */
+/* 主动让出：proc_current 变 READY，切给下一个；没有别人就原地继续（续满时间片） */
 static void sched_switch(void)
 {
-    process_t *prev = current;
+    process_t *prev = proc_current;
     process_t *next = sched_pick();
 
     if (next == NULL) {
@@ -156,10 +119,10 @@ static void sched_switch(void)
     switch_to(&prev->esp, next->esp);
 }
 
-/* current 已经不可运行（BLOCKED / EXITED）：必须切走，没有可运行的就是内核 bug */
+/* proc_current 已经不可运行（BLOCKED / EXITED）：必须切走，没有可运行的就是内核 bug */
 static void sched_switch_away(void)
 {
-    process_t *prev = current;
+    process_t *prev = proc_current;
     process_t *next = sched_pick();
 
     if (next == NULL) {
@@ -187,7 +150,7 @@ static void wake_shell(void)
  * 之间不能让中断插进来，否则会丢掉叫醒（经典的 lost wakeup）。 */
 static void block_current(void)
 {
-    current->state = PROC_BLOCKED;
+    proc_current->state = PROC_BLOCKED;
     sched_switch_away();
 }
 
@@ -240,7 +203,7 @@ void proc_init(void)
     table[0].slice = PROC_SLICE_TICKS;
     copy_text(table[0].name, "shell", PROC_NAME_MAX);
 
-    current = &table[0];
+    proc_current = &table[0];
     gdt_set_kernel_stack(KERNEL_STACK_TOP);
     table[0].directory = paging_kernel_directory();
     proc_started = 1;
@@ -455,7 +418,7 @@ int proc_reap_all(void)
 
 void proc_tick(registers_t *regs)
 {
-    process_t *p = current;
+    process_t *p = proc_current;
 
     if (!proc_started || !p->user) {
         return;
@@ -494,7 +457,7 @@ void proc_resched(void)
     }
     resched_needed = 0;
 
-    if (current->state == PROC_EXITED) {
+    if (proc_current->state == PROC_EXITED) {
         sched_switch_away();                /* 不返回 */
     }
     sched_switch();                         /* 没别人可运行就原地续时间片 */
@@ -507,7 +470,7 @@ void proc_idle(void)
     }
     /* 只有内核线程会"空闲"：有可运行的用户进程就把 CPU 借给它。
      * 键盘中断会把 pid 0 变回 READY，最迟在一个轮转周期后重新被调度。 */
-    if (current->pid != 0) {
+    if (proc_current->pid != 0) {
         return;
     }
     if (!sched_has_runnable()) {
@@ -518,9 +481,9 @@ void proc_idle(void)
 
 void proc_exit(int status)
 {
-    current->status = status;
-    current->state = PROC_EXITED;
-    if (current->pid != 0) {
+    proc_current->status = status;
+    proc_current->state = PROC_EXITED;
+    if (proc_current->pid != 0) {
         wake_shell();
     }
     sched_switch_away();                    /* 不返回 */
@@ -529,147 +492,17 @@ void proc_exit(int status)
     }
 }
 
+int proc_is_user(void)
+{
+    return (proc_current != NULL) && (proc_current->user != 0);
+}
+
 int proc_current_pid(void)
 {
-    return (current != NULL) ? current->pid : -1;
-}
-
-/* ------------------------------------------------------------ 文件表 */
-
-/* 所有 fd 操作都作用在 current 上：系统调用进来时 current 就是发起者。 */
-
-int proc_fd_open(const char *path)
-{
-    process_t *p = current;
-    fs_entry_t entry;
-    int slot = -1;
-
-    if (!proc_started || p == NULL || p->pid == 0) {
-        return FS_ERR_IO;                  /* 内核线程没有用户内存，也不该开文件 */
-    }
-    if (strlen(path) >= FS_PATH_MAX) {
-        return FS_ERR_BAD_NAME;
-    }
-
-    int result = fs_stat(path, &entry);
-    if (result != FS_OK) {
-        return result;
-    }
-    if ((entry.attr & FS_ATTR_DIR) != 0) {
-        return FS_ERR_IS_DIR;
-    }
-
-    for (int i = 0; i < PROC_MAX_FDS; i++) {
-        if (!p->fds[i].used) {
-            slot = i;
-            break;
-        }
-    }
-    if (slot < 0) {
-        return PROC_ERR_NO_FD;
-    }
-
-    p->fds[slot].used = 1;
-    p->fds[slot].offset = 0;
-    p->fds[slot].size = entry.size;
-    copy_text(p->fds[slot].path, path, FS_PATH_MAX);
-
-    return slot;
-}
-
-int proc_fd_read(int fd, void *buffer, uint32_t length)
-{
-    process_t *p = current;
-
-    if (!proc_started || p == NULL || fd < 0 || fd >= PROC_MAX_FDS) {
-        return FS_ERR_IO;
-    }
-    proc_file_t *file = &p->fds[fd];
-    if (!file->used) {
-        return PROC_ERR_NO_FD;
-    }
-    if (file->offset >= file->size) {
-        return 0;                          /* 到文件末尾了 */
-    }
-
-    uint32_t remaining = file->size - file->offset;
-    if (length > remaining) {
-        length = remaining;
-    }
-
-    int result = fs_read_at(file->path, file->offset, buffer, length);
-    if (result < 0) {
-        return result;
-    }
-    file->offset += (uint32_t)result;
-
-    return result;
-}
-
-int proc_fd_close(int fd)
-{
-    process_t *p = current;
-
-    if (!proc_started || p == NULL || fd < 0 || fd >= PROC_MAX_FDS) {
-        return FS_ERR_IO;
-    }
-    if (!p->fds[fd].used) {
-        return PROC_ERR_NO_FD;
-    }
-    memset(&p->fds[fd], 0, sizeof(p->fds[fd]));
-
-    return 0;
-}
-
-/* ------------------------------------------------------------ 堆 */
-
-int proc_brk(uint32_t address)
-{
-    process_t *p = current;
-
-    if (!proc_started || p == NULL || !p->user) {
-        return -1;
-    }
-    if (p->brk == 0) {
-        p->brk = PROC_HEAP_BASE;               /* 第一次问：堆从这里开始 */
-    }
-    if (address == 0) {
-        return (int)p->brk;                    /* 只查询 */
-    }
-    if (address < p->brk || address > PROC_HEAP_LIMIT) {
-        return -1;                             /* 不支持缩回，也不许越过上限 */
-    }
-
-    /* 把新覆盖的页逐页分配并映射。已经映射过的页不会再在这里出现，
-     * 因为 p->brk 只会往前推。 */
-    uint32_t page = (p->brk + PAGE_BYTES - 1u) & PAGE_FRAME_MASK;
-    uint32_t last = (address - 1u) & PAGE_FRAME_MASK;
-
-    for (; page <= last; page += PAGE_BYTES) {
-        uint32_t frame = frame_alloc();
-        if (frame == 0) {
-            return -1;                         /* 页框池空了，已映射的保留 */
-        }
-        memset((void *)(uintptr_t)frame, 0, PAGE_BYTES);
-        if (paging_map_user(page, frame) != 0) {
-            frame_free(frame);
-            return -1;
-        }
-    }
-
-    p->brk = address;
-    return (int)p->brk;
+    return (proc_current != NULL) ? proc_current->pid : -1;
 }
 
 /* ------------------------------------------------------------ ps */
-
-static void pad(const char *text, int width)
-{
-    console_write(text);
-    for (int i = (int)strlen(text); i < width; i++) {
-        console_putc(' ');
-    }
-}
 
 void proc_list(void)
 {
@@ -690,7 +523,7 @@ void proc_list(void)
         }
 
         kprintf("  %3d ", p->pid);
-        pad(state_text(p->state), 8);
+        console_write_padded(state_text(p->state), 8);
         kprintf("%6u ", p->cpu_ticks);
         if (p->state == PROC_EXITED) {
             kprintf("%6d ", p->status);

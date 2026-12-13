@@ -88,6 +88,11 @@ void idt_set_user_gate(uint8_t vector, void (*handler)(void))
     idt_set_gate(vector, handler, IDT_GATE_USER);
 }
 
+int idt_gate_is_interrupt(uint8_t vector)
+{
+    return (idt[vector].flags & 0x0F) == 0x0E;
+}
+
 void idt_init(void)
 {
     for (uint32_t vector = 0; vector < 48; vector++) {

@@ -28,6 +28,9 @@ void console_set_color(uint8_t fg, uint8_t bg);
 void console_putc(char c);
 void console_write(const char *text);
 
+/* 输出后再补空格到 width 列（至少补一个，避免两列粘在一起） */
+void console_write_padded(const char *text, int width);
+
 /* 滚屏回看：lines > 0 往回翻，< 0 往前翻（最后停在实时视图）。
  * 只影响显示；任何新的输出都会自动跳回实时视图。 */
 void console_scroll_view(int lines);

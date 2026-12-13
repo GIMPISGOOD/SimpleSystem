@@ -840,6 +840,31 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
   console 滚屏（那是显示，不该进字符流）。
 - 回归 103 → 117 项。
 
+### 阶段 11 — 代码整洁性与测试还债 ✅ 已完成
+
+评审之后按"先拆、再补测试、再显式化约定"的顺序做了一轮，**不改任何行为**：
+
+1. **拆 shell.c**（1003 行 / 33 KB → 426 行 / 15 KB）：核心（命令表、行编辑、
+   路径与分页工具）留在 `shell.c`，命令按依赖分到 `shell_fs.c`（文件系统）、
+   `shell_proc.c`（进程）、`shell_info.c`（信息/整机）。内部契约在
+   `shell_internal.h`；`current_dir` 变成 `shell_current_dir` 由 fs 命令共享。
+2. **主机侧单元测试**（`tools/unit_test.c` + `make unit`，41 条，< 1 秒）：
+   - 路径折叠抽成纯函数 `kernel/lib/path.c`（cwd 是参数，无全局状态）；
+   - PE 头解析抽成纯函数 `kernel/lib/pe.c`（`pe_parse` 吃一段内存，不碰磁盘），
+     测了 10 种畸形头部；
+   - 8.3 判定、LFN 校验和（与按规范独立实现的版本比对）、LFN 编码往返；
+   - `unit` 与 `lint` 一样是 `all` 的前置，失败即构建失败。
+3. **三份 pad 合并成 `console_write_padded()`**：shell/proc/paging 以前各有一份
+   一模一样的实现。
+4. **把"系统调用全程 IF=0"变成显式约定**：`idt_gate_is_interrupt()` + `syscall_init()`
+   自检 + 启动自检行 `int 0x80 (DPL 3, IF=0)`。全系统"不需要锁"的论证都建立在
+   这一条上，以前只写在注释里。
+5. **拆 proc.c**（608 行 → 476 行 + 115 行）：文件表与堆搬到 `proc_file.c`，
+   PCB 通过 `proc_internal.h` 共享（对外仍只有 `proc.h`）。
+
+结果：最大内核文件 476 行（`proc.c`）/ 16.5 KB，没有超过 20 KB 的源文件；
+回归 117/117 不变（说明拆分是纯移动）。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

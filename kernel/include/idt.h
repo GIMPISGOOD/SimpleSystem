@@ -39,6 +39,13 @@ void interrupt_register(uint8_t vector, isr_handler_t handler);
  * 目前只有系统调用需要它：其它向量都保持 DPL=0，用户态踩不到。 */
 void idt_set_user_gate(uint8_t vector, void (*handler)(void));
 
+/* 这一项是不是"32 位中断门"（0xE 型：CPU 进来自动清 IF）。
+ *
+ * 全系统"不需要锁"的论证就建立在它上面：系统调用在 IF=0 下执行，所以 FAT 与
+ * console 对定时器天然原子。哪天有人把 0x80 改成陷阱门（0xF，保留 IF），
+ * 竞态就会出现——而且不会崩，只会偶尔花屏或写坏目录。syscall_init() 会自检这一条。 */
+int idt_gate_is_interrupt(uint8_t vector);
+
 /* 打印完整现场并停机。内核态的异常不该被"恢复"，只能停下来把话说清楚；
  * 页错误处理函数诊断完之后也走这一条，所以它对其它模块可见。 */
 void exception_panic(const registers_t *regs) __attribute__((noreturn));

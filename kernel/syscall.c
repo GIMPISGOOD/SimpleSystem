@@ -132,9 +132,13 @@ static void syscall_dispatch(registers_t *regs)
     }
 }
 
-void syscall_init(void)
+int syscall_init(void)
 {
     /* 0x80 号向量必须是 DPL=3 的门，否则 ring 3 执行 int 0x80 会先吃一个 #GP。 */
     idt_set_user_gate(IDT_VECTOR_SYSCALL, isr_syscall);
     interrupt_register(IDT_VECTOR_SYSCALL, syscall_dispatch);
+
+    /* 自检：必须是**中断门**。系统调用全程 IF=0，这是"内核里没有锁也不会跟
+     * 定时器抢 FAT/console"的唯一依据（见 idt.h）。改成陷阱门就会静默出竞态。 */
+    return idt_gate_is_interrupt(IDT_VECTOR_SYSCALL) ? 0 : -1;
 }

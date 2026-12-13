@@ -79,9 +79,9 @@ LINK_OBJ := $(ENTRY_OBJ) $(ARCH_OBJ) $(KERNEL_OBJ)
 
 .DELETE_ON_ERROR:
 
-.PHONY: all lint clean run run16 font help FORCE
+.PHONY: all lint unit clean run run16 font help FORCE
 
-all: lint $(ISO) $(DISK_IMG) $(DISK16_IMG)
+all: lint unit $(ISO) $(DISK_IMG) $(DISK16_IMG)
 	@echo.
 	@echo 构建完成:
 	@echo   镜像   : $(ISO)
@@ -92,6 +92,21 @@ all: lint $(ISO) $(DISK_IMG) $(DISK16_IMG)
 # 这个目标每次构建都跑（0.1 秒），因为它不是产物，是一道门槛。
 lint:
 	@$(PYTHON) tools/check_ascii.py kernel programs
+
+# 主机侧单元测试：纯函数（路径折叠 / PE 头解析 / LFN 编码）直接在开发机上跑，
+# 不进 QEMU。这是最便宜的一层保险——端到端回归一轮要几分钟，这里不到一秒。
+UNIT_BIN := $(BUILD)/unit_test.exe
+
+unit: $(UNIT_BIN)
+	@$(UNIT_BIN)
+
+$(UNIT_BIN): tools/unit_test.c kernel/lib/path.c kernel/fs/name.c \
+             kernel/include/loader.h kernel/include/path.h kernel/fs/fs_internal.h | $(BUILD)
+	@echo   UNIT    tools/unit_test.c
+	@$(CC) -O2 -Wall -Wextra -fno-builtin -ffunction-sections -fdata-sections \
+	       -Ikernel/include -Ikernel/fs tools/unit_test.c kernel/lib/path.c \
+	       kernel/fs/name.c kernel/lib/string.c kernel/lib/pe.c \
+	       -Wl,--gc-sections -o $@
 
 # ---- 目录 ----
 $(BUILD) $(OBJDIR) $(PROGDIR):

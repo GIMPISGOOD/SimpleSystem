@@ -36,7 +36,9 @@
 /* 其余负数原样来自文件系统（FS_ERR_NOT_FOUND = -1 之类），用户只看 < 0 即可 */
 
 /* ---- 内核侧：安装 int 0x80 的门与处理函数 ---- */
-void syscall_init(void);
+/* 返回 0 = 门已装好且确认是中断门（系统调用在 IF=0 下执行）；
+ * -1 = 门类型不对——那意味着"无锁"的前提不成立，启动自检会把它报出来。 */
+int syscall_init(void);
 
 /* ---- 用户侧：程序直接调用这两个包装，编译器会内联成一条 int 0x80 ---- */
 static inline int sys_write(const char *buffer, uint32_t length)

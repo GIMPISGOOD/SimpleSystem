@@ -24,10 +24,6 @@
 #include "types.h"
 
 /* ---- 用到的 PE 常量 ---- */
-#define PE_LFANEW_OFFSET      0x3Cu
-#define PE_MACHINE_I386       0x014Cu
-#define PE_MAGIC_PE32         0x010Bu
-#define PE_CHAR_EXECUTABLE    0x0002u
 
 #define PE_MIN_HEADER_BYTES   64u
 #define PE_HEADER_BYTES       1024u      /* 够放 ld 产出的头 + 16 个节区表项 */
@@ -40,22 +36,19 @@ typedef struct {
     uint32_t section_count;
 } program_info_t;
 
-/* 头缓冲放 .bss：内核栈只有 44 KiB，而且这段数据在 load 期间要一直活着
- * （节区表在里面） */
-static uint8_t header[PE_HEADER_BYTES];
-
-static uint16_t read_u16(const uint8_t *at)
-{
-    return (uint16_t)((uint16_t)at[0] | ((uint16_t)at[1] << 8));
-}
-
+/* 读 16/32 位小端。pe.c 里也有一份——那边是纯解析，这边是拷节区时要读字段。
+ * 两个文件各留一份 static 版本，比为了共用而多一个头文件更直接。 */
 static uint32_t read_u32(const uint8_t *at)
 {
     return (uint32_t)at[0] | ((uint32_t)at[1] << 8) |
            ((uint32_t)at[2] << 16) | ((uint32_t)at[3] << 24);
 }
 
-/* 读头 + 校验 + 填 program_info_t。header[] 与 *st 都留给调用者用。 */
+/* 头缓冲放 .bss：内核栈只有 44 KiB，而且这段数据在 load 期间要一直活着
+ * （节区表在里面） */
+static uint8_t header[PE_HEADER_BYTES];
+
+/* 读头 + 校验，把结果填进 program_info_t。header[] 与 *st 留给调用者用。 */
 static int read_info(const char *path, fs_entry_t *st, program_info_t *info)
 {
     int result = fs_stat(path, st);
@@ -75,66 +68,17 @@ static int read_info(const char *path, fs_entry_t *st, program_info_t *info)
         return (got < 0) ? got : PROG_ERR_FORMAT;
     }
 
-    if (header[0] != 'M' || header[1] != 'Z') {
-        return PROG_ERR_FORMAT;
+    pe_info_t pe;
+    result = pe_parse(header, (uint32_t)got, st->size, &pe);
+    if (result != 0) {
+        return result;
     }
 
-    uint32_t pe = read_u32(header + PE_LFANEW_OFFSET);
-    if (pe + 24u > (uint32_t)got) {
-        return PROG_ERR_FORMAT;
-    }
-    if (header[pe] != 'P' || header[pe + 1] != 'E' ||
-        header[pe + 2] != 0 || header[pe + 3] != 0) {
-        return PROG_ERR_FORMAT;
-    }
-
-    uint16_t machine    = read_u16(header + pe + 4);
-    uint16_t nsec       = read_u16(header + pe + 6);
-    uint16_t opt_size   = read_u16(header + pe + 20);
-    uint16_t chars      = read_u16(header + pe + 22);
-
-    if (machine != PE_MACHINE_I386 || nsec == 0 || nsec > 16) {
-        return PROG_ERR_FORMAT;
-    }
-    if ((chars & PE_CHAR_EXECUTABLE) == 0 || opt_size < 96) {
-        return PROG_ERR_FORMAT;
-    }
-
-    uint32_t opt = pe + 24u;
-    if (opt + opt_size > (uint32_t)got) {
-        return PROG_ERR_FORMAT;
-    }
-    if (read_u16(header + opt) != PE_MAGIC_PE32) {
-        return PROG_ERR_FORMAT;
-    }
-
-    uint32_t entry_rva   = read_u32(header + opt + 16);
-    uint32_t image_base  = read_u32(header + opt + 28);
-    uint32_t size_image  = read_u32(header + opt + 56);
-
-    /* 程序是按 ImageBase 链接的，装到别处所有绝对地址都会错。不实现重定位，
-     * 所以这里直接要求它等于我们的窗口起点。 */
-    if (image_base != PROGRAM_BASE) {
-        return PROG_ERR_FORMAT;
-    }
-    if (size_image == 0 || size_image > PROGRAM_MAX_BYTES) {
-        return PROG_ERR_FORMAT;
-    }
-    if (entry_rva >= size_image) {
-        return PROG_ERR_FORMAT;
-    }
-
-    uint32_t table = opt + opt_size;
-    if (table + (uint32_t)nsec * 40u > (uint32_t)got) {
-        return PROG_ERR_FORMAT;
-    }
-
-    info->entry         = image_base + entry_rva;
-    info->image_size    = size_image;
+    info->entry         = pe.entry;
+    info->image_size    = pe.image_size;
     info->file_size     = st->size;
-    info->section_table = table;
-    info->section_count = nsec;
-
+    info->section_table = pe.section_table;
+    info->section_count = pe.section_count;
     return 0;
 }
 
