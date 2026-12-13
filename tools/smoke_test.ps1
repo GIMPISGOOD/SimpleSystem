@@ -30,7 +30,12 @@ param(
     # 只跑指定的用例（逗号分隔的 tag），完整矩阵太贵时用这个：
     #   -Only "run,run_ring3,run_exit"      几秒就完
     # 注意用例之间可能有状态依赖（cd/pwd、目录操作），只挑相对独立的跑。
-    [string]$Only = ""
+    [string]$Only = "",
+    # -Fast：日常回归用。跳过"每次开机都一模一样"的横幅检查（boot*）和满盘测试。
+    # 改过启动路径 / 满盘逻辑 / 定时器之后再跑不带它的全量。
+    [switch]$Fast,
+    # -Skip "tag1,tag2"：显式排除若干 tag（支持 * 通配），比 -Fast 更灵活
+    [string]$Skip = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -470,6 +475,22 @@ $cases = @(
     @{ tag = "fstest_256";   input = "fstest names";   expect = "256 chars rejected" },
     @{ tag = "fstest_usage"; input = "fstest bogus";   expect = "usage: fstest" }
 )
+
+if ($Fast) {
+    $FastSkip = "boot,boot_font,boot_paging,boot_pit,boot_proc,boot_frames"
+    $Skip = if ($Skip -ne "") { "$Skip,$FastSkip" } else { $FastSkip }
+    $SkipFill = $true
+}
+
+if ($Skip -ne "") {
+    $excluded = $Skip -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }
+    $before = $cases.Count
+    $cases = @($cases | Where-Object {
+        $tag = $_.tag
+        -not ($excluded | Where-Object { $tag -like $_ })
+    })
+    Write-Host ("跳过 {0} 项（{1}）" -f ($before - $cases.Count), ($excluded -join ", ")) -ForegroundColor DarkGray
+}
 
 if ($Only -ne "") {
     $wanted = $Only -split "," | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" }

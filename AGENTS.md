@@ -39,7 +39,18 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 ```
 
 一次完整验证 = 构建绿 + 两套盘各跑一遍回归。**但不要每改一处就跑全量**：一轮
-五分钟左右，用户明确说过太贵。日常用 `-Only` 只跑受影响的那几条（十几秒）：
+五分钟左右，用户明确说过太贵。三层粒度，按需选：
+
+| 场景 | 命令 | 耗时 |
+|------|------|------|
+| 改一处、只碰一条命令 | `-Only "tag,..."` | 十几秒 |
+| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（128 项） |
+| 阶段收尾（全量） | 不加参数 | ~6 分钟（136 项） |
+
+`-Fast` = 跳过 `boot*`（开机横幅每次开机都一样）+ 满盘测试（`-SkipFill`）。
+`-Skip "tag,*pattern"` 可以显式排除任意 tag（支持 `*`）。
+
+日常用 `-Only` 只跑受影响的那几条（十几秒）：
 
 ```powershell
 powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" -SkipFill
