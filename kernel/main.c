@@ -93,7 +93,12 @@ void kernel_main(void)
 
     /* 页框池要在分页之后、任何 proc_spawn 之前就位 */
     int frame_status = frame_init();
-    report("physical frames (3 MiB pool)", frame_status);
+    if (frame_status == 0) {
+        kprintf("[ ok ] physical frames: %u frames, %u MiB pool\n",
+                frame_total(), (frame_total() * FRAME_BYTES) / (1024u * 1024u));
+    } else {
+        kprintf("[fail] physical frames\n");
+    }
     if (frame_status != 0) {
         kprintf("       hint: E820 must describe at least 1 MiB of usable RAM above\n");
         kprintf("             1 MiB; without frames no process can be created.\n");

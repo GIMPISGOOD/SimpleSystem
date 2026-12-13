@@ -62,6 +62,12 @@ static inline void write_cr3(uint32_t value)
 static uint32_t page_directory[1024] __attribute__((aligned(4096)));
 static uint32_t kernel_table[1024] __attribute__((aligned(4096)));
 
+/* 高内存窗口的页表：所有地址空间共用（用户页目录会把这个 PDE 一起拷过去）。
+ * 放在 .bss 而不是从页框池拿：窗口是用来访问页框池的，不能自己依赖页框池。 */
+static uint32_t window_table[WINDOW_SLOTS] __attribute__((aligned(4096)));
+
+#define WINDOW_INDEX (WINDOW_BASE >> 22)
+
 static int paging_active;
 
 /* 编译期断言：程序窗口与用户栈必须同属 PD[1]（0x400000--0x7FFFFF）。
@@ -121,6 +127,11 @@ static void build_tables(void)
      * pid 0 自己**没有**用户窗口，每进程的页表由 paging_create_user_space() 建。
      * 其余 1022 项全为零 —— 任何别的地址都没有页表，访问即 #PF。 */
     page_directory[0] = (uint32_t)(uintptr_t)kernel_table | PAGE_PRESENT | PAGE_WRITE;
+
+    /* 高内存窗口：4 MiB 的 VA 对应 1024 个可换的物理页。初始全部不映射。 */
+    memset(window_table, 0, sizeof(window_table));
+    page_directory[WINDOW_INDEX] =
+        (uint32_t)(uintptr_t)window_table | PAGE_PRESENT | PAGE_WRITE;
 }
 
 /* 装载 CR3 之前先核一遍最容易写错的那几条。
@@ -252,6 +263,26 @@ static void invalidate_page(uint32_t address)
     __asm__ __volatile__("invlpg (%0)" : : "r"(address) : "memory");
 }
 
+void *paging_window_map(uint32_t slot, uint32_t frame)
+{
+    if (slot >= WINDOW_SLOTS) {
+        return 0;
+    }
+    window_table[slot] = (frame & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_WRITE;
+    invalidate_page(WINDOW_BASE + slot * PAGE_BYTES);
+
+    return (void *)(uintptr_t)(WINDOW_BASE + slot * PAGE_BYTES);
+}
+
+void paging_window_unmap(uint32_t slot)
+{
+    if (slot >= WINDOW_SLOTS) {
+        return;
+    }
+    window_table[slot] = 0;
+    invalidate_page(WINDOW_BASE + slot * PAGE_BYTES);
+}
+
 int paging_map_user(uint32_t address, uint32_t frame)
 {
     const uint32_t *pd = active_directory();
@@ -293,8 +324,9 @@ void paging_activate(uint32_t directory)
 int paging_create_user_space(uint32_t image_bytes, uint32_t *directory)
 {
     const uint32_t user = PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
-    uint32_t pd_phys = frame_alloc();
-    uint32_t pt_phys = frame_alloc();
+    /* 页目录与页表必须住在恒等映射区（< 4 MiB）：内核直接把它们当指针写 */
+    uint32_t pd_phys = frame_alloc_low();
+    uint32_t pt_phys = frame_alloc_low();
     uint32_t *pd;
     uint32_t *pt;
     uint32_t image_pages;
@@ -327,6 +359,7 @@ int paging_create_user_space(uint32_t image_bytes, uint32_t *directory)
     memset(pt, 0, PAGE_BYTES);
 
     pd[0] = page_directory[0];                 /* 内核区：与 pid 0 共用一个页表 */
+    pd[WINDOW_INDEX] = page_directory[WINDOW_INDEX];   /* 高内存窗口也共用 */
     pd[1] = pt_phys | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
 
     /* 程序镜像：只映射文件真正占用的页。窗口里其余部分保持未映射，
@@ -338,7 +371,7 @@ int paging_create_user_space(uint32_t image_bytes, uint32_t *directory)
             return -1;
         }
         pt[index] = frame | user;
-        memset((void *)(uintptr_t)frame, 0, PAGE_BYTES);
+        memset(paging_window_map(0, frame), 0, PAGE_BYTES);
     }
 
     /* 用户栈：16 页，独立于镜像；下面那一页不映射 = 栈溢出 guard */
@@ -349,8 +382,9 @@ int paging_create_user_space(uint32_t image_bytes, uint32_t *directory)
             return -1;
         }
         pt[index] = frame | user;
-        memset((void *)(uintptr_t)frame, 0, PAGE_BYTES);
+        memset(paging_window_map(0, frame), 0, PAGE_BYTES);
     }
+    paging_window_unmap(0);
 
     *directory = pd_phys;
     return 0;
@@ -476,6 +510,9 @@ void paging_report(void)
      * 这种"悄悄多映射了一段"的事必须说出来，而不是让它藏在扫描范围之外。 */
     uint32_t extra = 0;
     for (uint32_t index = PD_INDEX(limit); index < 1024u; index++) {
+        if (index == WINDOW_INDEX) {
+            continue;                          /* 高内存窗口是常驻的，不算异常 */
+        }
         if (page_directory[index] != 0) {
             extra++;
         }

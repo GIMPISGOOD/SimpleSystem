@@ -132,6 +132,77 @@ static int check_kernel_probes(void)
     return failures;
 }
 
+/* M7：确认池子真的变大了，而且窗口能把 4 MiB 以上的页框映射进来读写。
+ * 这一条是"内核能不能用上 >4 MiB 内存"的唯一直接证据。 */
+static int check_high_memory(void)
+{
+    int failures = 0;
+
+    if (frame_total() <= 768u) {
+        kprintf("  FAIL frame pool did not grow: %u frames\n", frame_total());
+        failures++;
+    }
+
+    /* 分配器永远从最低的空闲页框开始给，所以要先"占住"低池那一批，
+     * 才能拿到一个真正在 4 MiB 以上的页框——那才是恒等映射覆盖不到的地方。 */
+    static uint32_t held[900];
+    uint32_t held_count = 0;
+    uint32_t frame = 0;
+
+    for (uint32_t i = 0; i < 900u; i++) {
+        uint32_t candidate = frame_alloc();
+        if (candidate == 0) {
+            break;
+        }
+        if (candidate >= 0x00400000u) {
+            frame = candidate;
+            break;
+        }
+        held[held_count++] = candidate;
+    }
+
+    if (frame == 0) {
+        kprintf("  FAIL could not reach a frame above 4 MiB (pool %u frames)\n",
+                frame_total());
+        for (uint32_t i = 0; i < held_count; i++) {
+            frame_free(held[i]);
+        }
+        return failures + 1;
+    }
+
+    /* 经窗口写一个图案，解除映射后再映射一次读回来：证明窗口指向的确实是那一页 */
+    uint32_t *page = (uint32_t *)paging_window_map(0, frame);
+    if (page == 0) {
+        kprintf("  FAIL window map returned NULL\n");
+        frame_free(frame);
+        return failures + 1;
+    }
+    page[0] = 0x5A5A1234u;
+    page[1023] = 0xA5A54321u;
+    paging_window_unmap(0);
+
+    page = (uint32_t *)paging_window_map(0, frame);
+    if (page[0] != 0x5A5A1234u || page[1023] != 0xA5A54321u) {
+        kprintf("  FAIL window round-trip mismatch (0x%08x, 0x%08x)\n",
+                page[0], page[1023]);
+        failures++;
+    }
+    paging_window_unmap(0);
+
+    /* 解除映射之后，窗口内那一页必须回到"不可访问" */
+    uint32_t entry = 0;
+    if (paging_lookup(WINDOW_BASE, &entry)) {
+        kprintf("  FAIL the window slot is still mapped after unmap\n");
+        failures++;
+    }
+
+    frame_free(frame);
+    for (uint32_t i = 0; i < held_count; i++) {
+        frame_free(held[i]);
+    }
+    return failures;
+}
+
 static int check_user_space(void)
 {
     const uint32_t kernel_directory = paging_kernel_directory();
@@ -194,6 +265,7 @@ int paging_selftest(void)
 
     failures += check_state();
     failures += check_kernel_probes();
+    failures += check_high_memory();
     failures += check_user_space();
 
     kprintf("paging checks: %d passed, %d failed\n", total - failures, failures);

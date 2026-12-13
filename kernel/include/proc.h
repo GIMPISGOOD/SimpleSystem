@@ -22,14 +22,14 @@
 #include "idt.h"
 #include "types.h"
 
-#define PROC_MAX          8
+#define PROC_MAX          16   /* 8 -> 16（M7 之后页框池够大了） */
 #define PROC_MAX_FDS      4
 #define PROC_MAX_ARGS     8
 
 /* 堆：镜像窗口（0x400000--0x480000）之后、用户栈之前的一段，SYS_BRK 从这里往上推。
- * 上限 512 KiB —— 页框池只有 3 MiB，先给一个够 malloc 练手的量。 */
+ * 上限 0x7E0000（用户栈 guard 在 0x7EF000 之下），M7 之后页框池够大，堆也能大。 */
 #define PROC_HEAP_BASE    0x00480000u
-#define PROC_HEAP_LIMIT   0x00500000u
+#define PROC_HEAP_LIMIT   0x007E0000u     /* 3.4 MiB：页框池变大之后不再卡在 512 KiB */
 #define PROC_NAME_MAX     16
 #define PROC_STACK_BYTES  (4u * 1024u)
 

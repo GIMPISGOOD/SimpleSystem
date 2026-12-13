@@ -65,7 +65,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 0x07C00 stage1   0x07E00 stage2              0x09000 内核镜像（.text 起点）
 0x84000 内核栈 guard（不映射）               0x85000-0x90000 内核栈 44 KiB
 0xB8000 VGA 文本缓冲                         0xA0000 字形 plane 2 窗口
-0x100000-0x400000 物理页框池（768 × 4 KiB，恒等映射）
+0x100000-0x400000 低页框池（恒等映射，页表只能住这）
+0xF0000000-0xF0400000 高内存窗口（1024 槽，临时映射任意页框）
 0x400000 程序镜像（每进程 ≤512 KiB）         0x480000 以上不映射
 0x7EF000 用户栈 guard（不映射）              0x7F0000-0x800000 用户栈
 ```
@@ -74,16 +75,20 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 
 - 中断线：IRQ0 = PIT 100 Hz 节拍（`kernel/time.c` → `proc_tick`），IRQ1 = 键盘。
   其余 14 条仍然屏蔽；`PIC_IRQ_BASE` 是 0x20。
-- 进程：pid 0 = 内核线程（shell，栈是 0x90000 引导栈），pid 1–7 = 用户进程，各有
+- 进程：pid 0 = 内核线程（shell，栈是 0x90000 引导栈），pid 1–15 = 用户进程，各有
   4 KiB 内核栈（`.bss`）。切换 = `switch_to(&old->esp, new->esp)` +
   `gdt_set_kernel_stack` + `paging_activate`（`kernel/proc.c` 的 `sched_activate`）。
   100 ms 轮转；`run` 有 1 s 累计 CPU 预算（退出码 -100），`spawn` 没有。
 - 地址空间：内核区 0–4 MiB 在**所有**空间里恒等映射且共用一张内核页表；
   **程序窗口 0x400000 与用户栈 0x7F0000 是每进程的**（页目录 1 号项指向各自的
   用户页表）。pid 0 的空间里 0x400000 是空的——`paging` 自检的第一条断言。
-- 物理页框池：`kernel/mm/frame.c`，768 个 4 KiB 页框，范围 **1–4 MiB**
-  （上界 = 恒等映射尽头）。页表、页目录、镜像页、用户栈都从这里拿。
-  `info` 显示用量，`ps` 显示每进程占多少页框。
+- 物理页框池：`kernel/mm/frame.c`，**E820 里所有 1 MiB 以上的可用内存**（上限
+  256 MiB）。QEMU 默认 128 MiB 时约 32480 个页框。`info` 显示用量，`ps` 显示每
+  进程占多少页框。
+- **页表/页目录必须从低池拿**（`frame_alloc_low()`，只扫 1–4 MiB）：内核靠恒等
+  映射直接读写它们。数据页（镜像/栈/堆）可以住在 4 MiB 以上，但那样**不能当指针
+  用**——要 `paging_window_map(slot, frame)` 映射到 0xF0000000 的窗口再用，用完
+  `paging_window_unmap(slot)`。窗口页表在 `.bss` 里，所有地址空间共用。
 - 内核区是**恒等映射**；没有堆、没有按需分页——页框在创建进程时一次性分配完。
 - 终端：console 有两层——`shadow[25][80]`（屏幕上那 25 行）与
   `history[128][80]`（滚出去的行）；PageUp/PageDown 走 `console_scroll_view()`，

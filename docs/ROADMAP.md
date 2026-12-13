@@ -958,6 +958,22 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 - 单测里 12 组 `ULIB_ERR_* == FS_ERR_*` 的对拍保证不漂；
 - 回归 131 项全过（错误文案没变，只有数值变了）。
 
+### 阶段 17 — M7：高内存窗口与大页框池 ✅ 已完成
+
+- `frame.c` 重写：遍历 E820 收集**所有** 1 MiB 以上的可用段（跳过保留空洞），
+  上限 256 MiB；两张位图（usable / used）区分"属于池子"与"已分配"，
+  `frame_free` 才不会把不存在的地址当成空出来的页框。QEMU 128 MiB 下 32480 页框。
+- 高内存窗口：`0xF0000000` 起 4 MiB、1024 个槽位，
+  `paging_window_map(slot, frame)` / `paging_window_unmap(slot)`；窗口页表在
+  `.bss` 里、所有地址空间共用（用户页目录建时拷这一项）。
+- **页表与数据页分池**：页目录/页表必须来自 1–4 MiB（`frame_alloc_low()`），因为
+  内核直接拿页框号当指针写 PTE；镜像/栈/堆可以从任何地方分配，经窗口清零。
+- `PROC_MAX` 8 → 16，`PROC_HEAP_LIMIT` 512 KiB → 3.4 MiB。
+- 启动自检改成 `physical frames: 32480 frames, 127 MiB pool`；
+  `paging` 自检加到 26 项，新增"占住低池直到拿到 >4 MiB 的页框，窗口写入-解除-
+  重映射-读回"这条，是内核真的用上高内存的直接证据。
+- 回归 131 项全过（`info`/`ps`/帧计数的断言改成动态）。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

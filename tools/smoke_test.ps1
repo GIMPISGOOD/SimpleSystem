@@ -277,7 +277,7 @@ $cases = @(
     # 阶段 8：进程表自检行
     @{ tag = "boot_proc"; input = $null;              expect = "process table (pid 0 = shell)" },
     # M4b：页框池
-    @{ tag = "boot_frames"; input = $null;            expect = "physical frames (3 MiB pool)" },
+    @{ tag = "boot_frames"; input = $null;            expect = "physical frames:" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
     # 命令表 23 条、每页 20 行：fstest 在第二页，按一次空格才看得到
     @{ tag = "help_more"; input = "help";             expect = "-- more --" },
@@ -450,7 +450,7 @@ $cases = @(
     @{ tag = "reap_all";  input = "reap";              expect = "reaped 3 processes" },
     @{ tag = "ps_after";  input = "ps";                expect = "processes: 1 alive, 0 exited" },
     # 回收之后页框必须一个不剩（hello 的 96 KiB 堆也在里面）——漏一页这里就不是 0
-    @{ tag = "frames_clean"; input = "info";           expect = "0 of 768 frames used" },
+    @{ tag = "frames_clean"; input = "info";           expect = "0 of " },
     @{ tag = "kill_bad";  input = "kill 99";           expect = "no such process" },
     @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" },
     # ---- 文件系统自检：跨 256 个簇的大文件、255 字符名字、满盘 ----

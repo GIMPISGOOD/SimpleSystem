@@ -172,11 +172,14 @@ int proc_brk(uint32_t address)
         if (frame == 0) {
             return -1;                         /* 页框池空了，已映射的保留 */
         }
-        memset((void *)(uintptr_t)frame, 0, PAGE_BYTES);
+        /* 页框可能在 4 MiB 以上：经高内存窗口清零，不能当指针用 */
+        memset(paging_window_map(0, frame), 0, PAGE_BYTES);
         if (paging_map_user(page, frame) != 0) {
+            paging_window_unmap(0);
             frame_free(frame);
             return -1;
         }
+        paging_window_unmap(0);
     }
 
     p->brk = address;

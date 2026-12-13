@@ -918,6 +918,61 @@ program exited with status 0
 
 ---
 
+---
+
+## 大内存：高内存窗口与页框池（M7）
+
+M7 之前页框池只有 768 个（3 MiB），`PROC_MAX` 8，堆上限 512 KiB——因为内核只
+恒等映射了 0–4 MiB，而且 4–8 MiB 那 4 MiB 是每进程的程序窗口，不能拿来做恒等映射。
+
+### 池子扩到 E820 的全部（≤256 MiB）
+
+`frame_init()` 不再"找一段 1–4 MiB"，而是遍历 E820、把**所有** 1 MiB 以上的
+可用段都收进池（跳过 0xA0000 图形区、PCI 空洞这类保留段）。两张位图分别表示
+"这段属于可用内存"和"已经分配出去"——分开才能让 `frame_free()` 区分"还给池子"
+和"这地址根本不存在"。QEMU 默认 128 MiB 下：**32480 个页框**。
+
+### 高内存窗口
+
+4 MiB 以上的页框没有恒等映射，于是开了一个 4 MiB 的窗口：
+
+```
+0xF0000000 + slot*4096  ←→  任意物理页框（slot 0..1023）
+```
+
+`paging_window_map(slot, frame)` 改一项 PTE + `invlpg`，`paging_window_unmap()`
+抹掉。窗口的页表在内核 `.bss` 里（4 KiB，1024 项），**所有地址空间共用**——
+用户进程的页目录建的时候会把这一项一起拷过去。
+
+用法只有两句：
+
+```c
+uint32_t *page = paging_window_map(0, frame);
+memset(page, 0, PAGE_BYTES);
+paging_window_unmap(0);
+```
+
+### 一条不能越过的界线
+
+**页目录/页表必须从低池拿**（`frame_alloc_low()`，只扫 1–4 MiB）。原因很实在：
+内核是直接拿页框号当指针写 PTE 的（`pt[index] = frame | flags`），页表要是住在
+4 MiB 以上，这句就 #PF 了。数据页（程序镜像、用户栈、堆）可以住在任何地方，
+因为它们只通过窗口或用户映射访问。
+
+所以 `paging` 的自检里加了一条：**先占住低池，直到拿到一个 4 MiB 以上的页框**，
+然后在窗口里写图案、解除映射、再映射回来读——这是"内核真的用上了高内存"的唯一
+直接证据。
+
+### 顺带的三个上限
+
+| 项 | 之前 | 现在 |
+|----|------|------|
+| 页框池 | 768（3 MiB） | 32480（127 MiB，上限 256 MiB） |
+| 进程槽 | 8 | 16 |
+| 每进程堆 | 512 KiB | 3.4 MiB（`0x7E0000`，用户栈 guard 之下） |
+
+---
+
 ## 用户侧 libc（M6c 第一批）
 
 `userlib/` 不是"随便几个字符串函数"，而是按**能不能在主机上测**分层的。
@@ -1321,6 +1376,7 @@ Cluster Size = 2048     Label = SYSTEM
 | `10-scrollback.png` | PageUp 回看 128 行（状态条 + 隐藏光标） |
 | `11-mv-cp.png` | `mv` 改名 + `run cp.exe` 复制（程序侧写文件） |
 | `12-stream-copy.png` | `cp` 流式复制 2.9 KiB 文件 + `grep` 命中/未命中（退出码 0/1） |
+| `13-high-memory.png` | M7：`info` 显示 32480 个页框 / 127 MiB 池，`paging` 26 项自检全过 |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。

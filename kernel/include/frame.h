@@ -18,8 +18,11 @@
 #include "types.h"
 
 #define FRAME_BYTES      0x1000u
-#define FRAME_BASE       0x00100000u   /* 1 MiB */
-#define FRAME_LIMIT_MAX  0x00400000u   /* 4 MiB：恒等映射的上界 */
+#define FRAME_BASE       0x00100000u   /* 1 MiB：低 1 MiB 留给 BIOS 与引导器 */
+/* 池子上限。4 MiB 以下是恒等映射（页表必须住这），4 MiB 以上只能经窗口访问
+ * （见 paging_window_map）。256 MiB 是位图大小与实用性之间的折中：65536 个页框
+ * 的位图 16 KiB，已经远超 QEMU 默认的 128 MiB。 */
+#define FRAME_LIMIT_MAX  0x10000000u   /* 256 MiB */
 
 /* 按 E820 定出可用区间、清空位图。返回 0 = 至少拿到 256 个页框（1 MiB），
  * 否则返回 -1 —— 页框不够时进程根本创建不出来，启动自检就该报出来。 */
@@ -29,8 +32,13 @@ int frame_init(void);
  * free 容忍越界与重复释放（按"没这回事"处理），因为回收路径不该因为
  * 一个坏地址就把内核搞挂。 */
 uint32_t frame_alloc(void);
+
+/* 只从 1--4 MiB 分配：页目录/页表这种内核要直接读写的结构必须用它 */
+uint32_t frame_alloc_low(void);
 void frame_free(uint32_t address);
 
+/* 分配一个页框；失败返回 0（页框 0 永远不属于池子）。
+ * 返回的物理地址可能 > 4 MiB —— 直接当指针用会 #PF，要用 paging_window_map 访问。 */
 uint32_t frame_total(void);
 uint32_t frame_used(void);
 uint32_t frame_limit(void);

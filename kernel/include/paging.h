@@ -83,6 +83,25 @@ uint32_t paging_kernel_directory(void);
 /* 装载 CR3。相同值不重复写（写一次就冲一次 TLB，没必要） */
 void paging_activate(uint32_t directory);
 
+/* ---- 高内存窗口 ----
+ *
+ * 4 MiB 以上的物理页没有恒等映射（VA 0x400000--0x800000 是每进程的程序窗口，
+ * 不能拿来做恒等映射）。所以在这里开一个 4 MiB 的窗口：把任意物理页临时映射
+ * 到窗口的第 slot 页，用完解除。slot 0..1023，同一时刻有 1024 个可用槽位。
+ *
+ * 用法：
+ *     void *page = paging_window_map(0, frame);
+ *     memset(page, 0, PAGE_BYTES);
+ *     paging_window_unmap(0);
+ *
+ * 窗口的页表在内核 .bss 里、所有地址空间共用同一份（用户进程的页目录会把这个
+ * 页目录项一起拷过去）。 */
+#define WINDOW_BASE   0xF0000000u
+#define WINDOW_SLOTS  1024u
+
+void *paging_window_map(uint32_t slot, uint32_t frame);
+void  paging_window_unmap(uint32_t slot);
+
 /* 给用户进程建一个地址空间：一张页目录 + 一张用户页表，再按 image_bytes 映射
  * 镜像页、固定映射 16 页用户栈。所有页框来自 frame_alloc()。
  * 返回 0 = 成功（*directory 是 CR3 值），-1 = 页框不够。 */
