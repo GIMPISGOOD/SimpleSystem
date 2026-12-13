@@ -3,7 +3,7 @@
 #include "console.h"
 #include "io.h"
 #include "pic.h"
-#include "usermode.h"
+#include "proc.h"
 
 #define IDT_GATE_KERNEL  0x8E   /* 存在位 | DPL0 | 32 位中断门 */
 #define IDT_GATE_USER    0xEE   /* 存在位 | DPL3 | 32 位中断门（int 0x80 用） */
@@ -123,7 +123,8 @@ void exception_panic(const registers_t *regs)
 
 /* 从 ring 3 掉进来的异常：只终止那个程序，内核继续活着。
  *
- * 能做到这一点是因为 user_exit() 可以直接把栈恢复到 program_run 的调用点。
+ * M4 之后这件事由进程层完成：proc_exit() 把当前进程标成僵尸、叫醒可能在等它的
+ * shell，然后切到别的进程。异常帧留在它自己的内核栈上，随进程一起被 wait 回收。
  * 如果异常发生在内核里（cs 的 CPL=0），现场就没救了，只能停机。 */
 static void user_exception(registers_t *regs)
 {
@@ -132,7 +133,7 @@ static void user_exception(registers_t *regs)
             exception_names[regs->int_no], regs->int_no, regs->eip);
     console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
-    user_exit(-(int)regs->int_no - 1);
+    proc_exit(-(int)regs->int_no - 1);
 }
 
 /* isr.asm 的 isr_common 调用此函数 */
@@ -156,7 +157,10 @@ void isr_dispatch(registers_t *regs)
         if (handler != NULL) {
             handler(regs);
         }
+        /* EOI 必须在换栈之前发：处理函数可能"记下该换进程"，而真正的切换
+         * 发生在下面；切换之后这段代码不再属于那个进程，不会再被执行。 */
         pic_irq_ack((uint8_t)(regs->int_no - IDT_VECTOR_IRQ_BASE));
+        proc_resched();
         return;
     }
 

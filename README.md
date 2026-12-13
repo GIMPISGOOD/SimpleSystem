@@ -3,8 +3,8 @@
 从裸机引导到带交互式 shell 的 32 位内核：自带 FAT32/FAT16 文件系统驱动（含 MBR
 分区表、FSInfo、255 字符长名）、启动时上传的 VGA 8×16 字形（可一键退回 ROM 字形）、
 PS/2 键盘驱动、E820 内存布局查询、页表与用户地址空间（含两处 guard page）、
-PIT 100 Hz 定时器与用户程序时间片，以及一套"用户段 + TSS + `int 0x80`"的 ring 3
-执行环境。不用任何操作系统、libc 或运行时。
+PIT 100 Hz 定时器、进程表与时间片轮转调度，以及一套"用户段 + TSS + `int 0x80`"
+的 ring 3 执行环境。不用任何操作系统、libc 或运行时。
 
 ```
 [ ok ] GDT + TSS (ring 3 segments)
@@ -18,6 +18,7 @@ PIT 100 Hz 定时器与用户程序时间片，以及一套"用户段 + TSS + `i
 [ ok ] ATA disk
 [ ok ] FAT32 filesystem
 [ ok ] user program area (E820)
+[ ok ] process table (pid 0 = shell)
 
 Type 'help' for a list of commands.
 
@@ -167,7 +168,7 @@ kernel/
   arch/
     gdt.c           完整 GDT + TSS：用户段、esp0、无 I/O 位图
     gdt.asm         装载 GDT（含远跳转重载 cs）与 ltr
-    usermode.asm     user_enter/user_exit：ring 0 <-> ring 3 与栈/eflags 恢复
+    switch.asm       switch_to（换内核栈）+ proc_bootstrap（新进程第一次进 ring 3）
     isr.asm          48 个异常/IRQ 桩 + int 0x80 桩，统一栈帧
     idt.c            IDT 安装（含 DPL3 门）、中断分发、异常处理
     pic.c            8259A 重映射与屏蔽控制
@@ -175,7 +176,8 @@ kernel/
     paging.c         页目录 + 两张页表、恒等映射、用户区间检查、页表报告
     fault.c          #PF：打印 CR2 与错误码，用户态杀程序 / 内核态停机
     paging_test.c    24 条页表自检（哪些页该在、权限对不对、边界地址的答案）
-  time.c             PIT 100 Hz 节拍、时间片到点终止用户程序
+  time.c             PIT 100 Hz 节拍，每一拍交给 proc_tick
+  proc.c             进程表、轮转调度、spawn/kill/退出与回收
   drivers/
     console.c        VGA 文本控制台 + kprintf
     font.c           把 8x16 字形上传到 VGA 字符发生器（plane 2），可回退
@@ -225,7 +227,11 @@ docs/
 | `rmdir <目录>` | 删除空目录（非空会被拒） |
 | `df` | 容量与占用：总簇数 / 已用 / 空闲 |
 | `echo [文本...]` | 打印参数，便于一眼看出分词结果 |
-| `run <文件.bin>` | 在 ring 3 运行一个平铺二进制程序（1 秒时间片） |
+| `run <文件.bin>` | 前台运行一个平铺二进制程序（1 秒 CPU 预算），等它结束并打印退出码 |
+| `spawn <文件.bin>` | 后台运行，没有 CPU 预算，和 shell 一起被轮转 |
+| `ps` | 列出进程：pid、状态、CPU 节拍、退出码、名字 |
+| `kill <pid>` | 终止一个进程，退出码 `-101` |
+| `reap` | 回收已退出的进程（不阻塞；阻塞式等待只在 `run` 内部） |
 | `mem` | 打印 E820 内存表（64 位地址） |
 | `paging` | 打印页表实况（CR3/CR0、每段连续映射）并跑 24 条自检 |
 | `info` | 磁盘型号、容量、FAT 变体、簇大小、空闲簇 |
@@ -418,8 +424,9 @@ program exited with status -14
 system> ls
 ```
 
-内核只终止这一个程序，shell 继续可用：异常处理看到 `cs` 的 CPL=3，就把栈直接
-恢复到 `program_run` 的调用点，退出码是 `-(向量号 + 1)`。
+内核只终止这一个程序，shell 继续可用：异常处理看到 `cs` 的 CPL=3，就把当前进程
+标成僵尸（退出码 `-(向量号 + 1)`）再切到别的进程——M4 之前是"把栈恢复到 `program_run`
+的调用点"，现在走的是进程表。
 
 **这个阶段（M1）的边界**：`#GP` 挡的是"特权指令"，不是"内存"。M1 没有分页，
 ring 3 的指针仍然指向与内核同一份物理内存——只是因为"程序不去写"，`0x9000`
@@ -563,29 +570,30 @@ M3 只解决一件事：**死循环的用户程序不再挂死整机**。
 ```
 system> run spin.bin
 spinning forever in ring 3 (no syscalls)...
-[user] time slice expired after 100 ticks (1000 ms), terminating
-program exited with status -100 (time slice exhausted)
+[user] cpu budget exceeded (100 ticks), terminating pid 1
+program exited with status -100 (cpu budget exhausted)
 system> _
 ```
 
 PIT 通道 0 的输入是 1.193182 MHz，除以 11932 得到 100 Hz；它的输出直接接在
-8259A 的 IRQ0 上。进入 ring 3 前记一个 deadline（100 个节拍 = 1 秒），每次节拍
-检查一次，到点就 `user_exit(-100)`。
+8259A 的 IRQ0 上。M3 时的做法是"进入 ring 3 记一个 deadline，到点就 `user_exit`
+杀掉"。M4 加了进程表之后，同一个节拍改为：累计这个进程的 CPU 时间、轮转时间片；
+前台程序累计到 100 拍（1 秒）就终止（退出码 `-100`），后台程序没有预算。
 
-三个设计上的取舍：
+两个从 M3 留下来的取舍：
 
 **1. 只统计 ring 3 里的节拍。** 中断打断内核时（程序正在 `int 0x80` 里）直接跳过，
 所以永远不会在系统调用中途把内核的调用栈剪掉。代价是"一直在做系统调用的程序"
 能活得比 1 秒长——但它每次都在主动交还控制权，本来也不会挂死系统。
 
-**2. 到点必须在 `user_exit()` 之前自己发 EOI。** `user_exit()` 是直接 `ret` 回
-`program_run` 的，不会返回到 `isr_dispatch()` 里那句 `pic_irq_ack()`。漏了它，
-IRQ0 就一直压在"服务中"状态——而且故障是**静默的**：键盘（IRQ1）照样能用，
-只有时间不再前进。
+**2. 到点必须在换栈之前发 EOI。** 计时器处理函数只做标记（`proc_tick`），真正的
+切换在 `isr_dispatch()` 的 `pic_irq_ack()` 之后（`proc_resched`）。顺序反了或者
+漏了，IRQ0 就一直压在"服务中"状态——而且故障是**静默的**：键盘（IRQ1）照样能用，
+只有时间不再前进。M3 时是"在 `user_exit()` 之前自己发一次"，M4 改成"先 EOI 再切"，
+效果相同但不需要重复发 EOI。
 
-**3. 这一阶段不做上下文切换。** 时间片只会"杀掉"，不会"切到下一个"：没有保存/
-恢复现场，也没有第二个可跑的进程。真正的时间片轮转要等 M4 的 PCB 与每进程内核栈，
-那时 deadline 才变成"让出 CPU"。
+这一阶段本身**不做**上下文切换：M3 的时间片只会"杀掉"，不会"切到下一个"。
+轮转是下一节（M4）的事。
 
 自检仍然走"看得见"的路子：`time_init()` 写完之后会把通道 0 的计数器**读回来**
 （先锁存再读两字节），值必须落在 `1..11932`，否则自检行变红——这和字形上传那里
@@ -593,6 +601,91 @@ IRQ0 就一直压在"服务中"状态——而且故障是**静默的**：键盘
 
 另外，启动自检的顺序里 timer 排在 `sti` 之前：中断此刻还是关的，所以"挂上 IRQ0"
 与"时间开始走"是两件事，前者在初始化里验证，后者由 `run spin.bin` 端到端验证。
+
+---
+
+## 进程与调度（M4）
+
+M4 把"用户程序 = 一次嵌套函数调用"换成真正的进程表：
+
+| pid | 是什么 | 内核栈 |
+|-----|--------|--------|
+| 0 | 内核线程，就是 shell 自己（永不进 ring 3） | 引导栈 `0x90000`，44 KiB |
+| 1–7 | 用户进程，各一份 | 4 KiB，静态数组在 `.bss` |
+
+调度的全部机制是一个函数：
+
+```c
+switch_to(&old->esp, new->esp);   /* 只换内核栈指针 */
+```
+
+为什么只换 `esp` 就够：用户程序在 ring 3 被中断时，CPU 已经把 `eip/cs/eflags/
+esp/ss` 压在**它自己的**内核栈上（`TSS.esp0` 指过去），`isr_common` 又压了
+`pushad`。那一段栈就是完整现场。切走时把 `esp` 存进 PCB；切回来时换回去，
+代码接着从 `switch_to` 里出来，一路 `ret` 到 `popad` / `iretd`——现场自己就恢复了，
+不需要手工搬运任何寄存器。`switch_to` 额外保存 `eflags` 与被调用者保存寄存器
+（`ebx/esi/edi/ebp`），`eax/ecx/edx` 由 C 编译器负责。
+
+新进程第一次执行走另一条路：`proc_spawn()` 在它的内核栈上手工摆出一个
+"刚被 `switch_to` 切进来"的布局，`ret` 落到 `proc_bootstrap`，那里换上用户数据段
+再 `iretd`——见 `kernel/arch/switch.asm` 顶部的栈布局图。
+
+```
+system> spawn spin.bin
+spawned pid 1 in the background
+system> spinning forever in ring 3 (no syscalls)...
+spawn spin.bin
+spawned pid 2 in the background
+system> spinning forever in ring 3 (no syscalls)...
+ps
+  pid state    ticks status  name
+    0 running      0      -  shell
+    1 ready      190      -  spin.bin
+    2 ready       30      -  spin.bin
+processes: 3 alive, 0 exited
+system> _
+```
+
+这张表本身就是证据：两个死循环都还活着（`ready`，被时间片切下来），shell 仍然
+能拿到 CPU 敲命令，`ticks` 说明 CPU 确实被分给了它们。
+
+### 切走的三种情形
+
+| 情形 | 谁触发 | current 变成 |
+|------|--------|--------------|
+| 时间片用完 | IRQ0 每 10 拍（100 ms） | READY，轮转给下一个 |
+| 主动阻塞 | pid 0 等键盘 / 等子进程退出 | BLOCKED，被叫醒后从 `switch_to` 返回接着跑 |
+| 进程结束 | `sys_exit` / `#GP` / `#PF` / CPU 预算 / `kill` | EXITED（僵尸），留到 `reap` 回收 |
+
+节奏是两级：**轮转时间片 100 ms**（多进程时能看出交错），**前台 CPU 预算 1 秒**
+（`run` 的程序超了就终止，退出码 `-100`；后台 `spawn` 没有预算，靠 `kill` 收掉）。
+预算是**累计** CPU 时间，不会被"切出去又切回来"重置——否则两个死循环互相轮转就
+永远死不了。
+
+### 空闲即让出
+
+整个系统只有一个"空闲点"：`keyboard_getc()` 里那个等按键的循环。它在 `hlt` 之前
+调 `proc_idle()`——有可运行的用户进程就把 CPU 借给它，按键到了再轮转回来。所以
+"shell 在等输入"和"后台程序在跑"可以同时成立，不需要额外的 idle 线程。
+
+### 两个必须说清楚的限制
+
+**1. 所有用户进程共用 512 KiB 镜像窗口。** 分页是单张静态表、没有物理页分配器，
+所以 `0x400000` 只有一份。`spawn` 会拒绝加载与存活进程**不同**的文件：
+
+```
+system> spawn spin.bin
+spawned pid 1 in the background
+system> run hello.bin
+run: hello.bin: another program is loaded in the shared 512 KiB window
+```
+
+同一个文件可以并存（两个 `spin.bin` 共用一份代码，互不干扰因为它们只写自己的栈）。
+每进程地址空间要 PDE 分离 + 物理页分配器，属于 M4b。
+
+**2. 没有阻塞式 `wait` 命令。** 没有 Ctrl+C，阻塞式 `wait` 会被一个死循环子进程
+永久卡住、连 `kill` 都敲不进去。所以命令叫 `reap`（非阻塞回收），阻塞等待只发生在
+`run` 内部——它自己知道在等哪个 pid。
 
 ---
 
@@ -658,20 +751,25 @@ IRQ0 就一直压在"服务中"状态——而且故障是**静默的**：键盘
 **中断处理只做最少的事**。IRQ1 处理器只取出扫描码、翻译成字符、塞进环形缓冲，
 不碰控制台，避免在中断上下文里产生重入。shell 主循环用 `hlt` 睡眠等待。
 
-**用户程序就是一次嵌套调用**。没有调度器，`user_enter()` 用 `iret` 掉进 ring 3，
-`sys_exit` 把 `esp` 恢复到 `user_enter` 的调用点再 `ret`，于是 `program_run()`
-看到的就是一个普通函数调用，返回值就是退出码。这条路上有两个必须手工维护的细节：
+**"线程"就是一份内核栈**。M1–M3 用"嵌套函数调用"跑程序（`user_enter` 用 iret
+掉进 ring 3，`sys_exit` 把 esp 拔回调用点），那个模型只能有一个程序。M4 之后
+每个进程有自己的 4 KiB 内核栈，切换只是 `switch_to(&old->esp, new->esp)`；
+ring 3 的现场本来就在那块栈上，不需要搬运寄存器。这条路上踩过的两个坑没有消失，
+只是搬进了 `switch_to`：
 
-- **`eflags` 要自己恢复**：`int 0x80` 用的是中断门，CPU 进来时清掉 IF，平时靠
-  `iret` 恢复，但 `user_exit` 直接 `ret` 回去、不经过 `iret`。一开始没恢复，
-  结果第一个程序退出后内核就在关中断状态下跑，键盘彻底不响应（屏幕上什么都正常，
-  只有输入没了）。
-- **被调用者保存寄存器要备份**：`ebx/esi/edi/ebp` 在 C 调用约定里由被调用者保存，
-  而用户程序可以随便踩它们。
+- **`eflags` 必须跟着上下文走**。`int 0x80` 是中断门，CPU 进来时清 IF；直接 `ret`
+  回用户态的写法（M1）会让内核从此关着中断跑。现在 `switch_to` 保存/恢复 `eflags`，
+  恢复路径各自收尾（用户进程靠 `iretd`，pid 0 靠 `sti`）。
+- **被调用者保存寄存器要进上下文**：`ebx/esi/edi/ebp` 在 C 调用约定里由被调用者
+  保存，而用户程序可以随便踩它们。
 
-**用户态异常只杀程序**。异常处理先看 `cs` 的低两位：CPL=3 就打印一行诊断、把栈
-恢复到调用点、退出码设为 `-(向量号 + 1)`；CPL=0 才打印完整现场并停机。这样一个
-有 bug 的程序不会顺手带走整个系统。
+**EOI 必须在换栈之前发**。计时器处理函数只做标记（`proc_tick`），真正的切换在
+`isr_dispatch()` 的 `pic_irq_ack()` **之后**（`proc_resched`）。顺序反了或者漏了，
+IRQ0 会一直压在"服务中"，而且故障是静默的：键盘照常可用，只有时间不再前进。
+
+**用户态异常只杀程序**。异常处理先看 `cs` 的低两位：CPL=3 就打印一行诊断、
+把当前进程标成僵尸（退出码 `-(向量号 + 1)`）再切到别的进程；CPL=0 才打印完整
+现场并停机。这样一个有 bug 的程序不会顺手带走整个系统，也不会挡住 shell。
 
 **TSS 只在必要的地方用**。没有硬件任务切换（不 `ljmp` 到 TSS 选择子），TSS 只提供
 `ss0/esp0` 和"没有 I/O 位图"两件事——后者让 ring 3 的 `in`/`out` 一律 `#GP`，
@@ -760,10 +858,10 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 | 崩溃一致性 | 写到一半掉电可能留下孤儿簇，没有日志或双写 |
 | FAT12 / exFAT / 多卷 | 变体只有 FAT16 与 FAT32 两种；`g_fat` 是单卷的 |
 | 校验 FAT 非法字符（`* ? : < > \|`） | 这些名字 Windows 建不出来；真要互操作再补 |
-| 按需分页 / 换出 / 堆 | 分页只有一张静态表；物理页分配器与 `SYS_BRK` 留给 M4 |
-| 用户程序之间互相隔离 | 单任务：一次只有一个程序，地址空间是固定的一段 |
-| 抢占式多任务 | 时间片只会终止程序，不会切换；PCB 与上下文切换是 M4 |
-| 程序读写文件 | 只有 `exit` 和 `write` 两个系统调用，文件相关调用留给 M4 |
+| 按需分页 / 换出 / 堆 | 分页只有一张静态表；物理页分配器还没做 |
+| 每进程地址空间 | 所有用户进程共用 0x400000 那 512 KiB 窗口，只能并存同一个程序 |
+| 程序读写文件 | 只有 `exit` 和 `write` 两个系统调用；`SYS_READ`/`open` 跟着 libc（M5） |
+| 优先级与公平性 | 纯轮转，没有优先级、没有 sleep、没有 CPU 占用统计以外的策略 |
 | 64 位 | 按要求保持 32 位 |
 
 ---
@@ -771,42 +869,46 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
-然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 79 项：文件系统读写、
-只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、时间片终止、
-页表自检、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、`ls`/`cat` 分页、大文件、
-255 字符名、满盘。
+然后直接读 `0xB8000` 显存校验屏幕文字（不依赖截图）。共 93 项：文件系统读写、
+只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、CPU 预算终止、
+页表自检、进程表与后台程序、字形切换、`cd`/`pwd`/`df`、`help <cmd>`、`ls`/`cat`
+分页、大文件、255 字符名、满盘。
 
 脚本会**先自己解析镜像的分区表与 BPB**，判断这是 FAT32 还是 FAT16 盘，再据此
 决定"自检行该报 FAT32 还是 FAT16"，所以同一份用例可以跑两套盘：
 
 ```powershell
-.\tools\smoke_test.ps1                         # FAT32 + MBR，79 项
-.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，79 项
+.\tools\smoke_test.ps1                         # FAT32 + MBR，93 项
+.\tools\smoke_test.ps1 -Disk build\disk16.img  # FAT16 superfloppy，93 项
 ```
 
 ```
 测试盘: disk.img  FAT32, 126976 个簇 × 512 字节, 卷起点 LBA 2048
-[ 1/79] PASS  boot           包含 'FAT32 filesystem'
-[ 2/79] PASS  boot_font      包含 'VGA font ('
-[ 3/79] PASS  boot_paging    包含 'paging + guard pages'
-[ 4/79] PASS  boot_pit       包含 'PIT 100 Hz'
-[ 5/79] PASS  help           包含 'list all commands'
+[ 1/93] PASS  boot           包含 'FAT32 filesystem'
+[ 2/93] PASS  boot_font      包含 'VGA font ('
+[ 3/93] PASS  boot_paging    包含 'paging + guard pages'
+[ 4/93] PASS  boot_pit       包含 'PIT 100 Hz'
+[ 5/93] PASS  boot_proc      包含 'process table (pid 0 = shell)'
+[ 6/93] PASS  help           包含 'list all commands'
 ...
-[20/79] PASS  many           包含 'created 25 files'
-[21/79] PASS  ls_more        包含 '-- more --'
-[22/79] PASS  ls_page2       包含 '25 entries'
-[31/79] PASS  font_rom       包含 'font: VGA ROM 8x16'
+[21/93] PASS  ls_more        包含 '-- more --'
+[22/93] PASS  ls_page2       包含 '25 entries'
+[32/93] PASS  font_rom       包含 'font: VGA ROM 8x16'
 ...
-[58/79] PASS  run_pf_cr2     包含 'CR2=0x00009000'
-[62/79] PASS  run_guard_exit 包含 'program exited with status -15'
-[63/79] PASS  run_spin_kill  包含 'time slice expired'
-[64/79] PASS  run_spin_status 包含 'program exited with status -100'
-[65/79] PASS  alive          包含 'DOCS'
+[59/93] PASS  run_pf_cr2     包含 'CR2=0x00009000'
+[63/93] PASS  run_guard_exit 包含 'program exited with status -15'
+[64/93] PASS  run_spin_kill  包含 'cpu budget exceeded'
+[65/93] PASS  run_spin_status 包含 'program exited with status -100'
 ...
-[72/79] PASS  paging_fail    包含 ', 0 failed'
+[75/93] PASS  spawn1         包含 'spawned pid 1 in the background'
+[76/93] PASS  spawn2         包含 'spawned pid 2 in the background'
+[77/93] PASS  ps_two         包含 'processes: 3 alive, 0 exited'
+[78/93] PASS  busy           包含 'another program is loaded'
+[83/93] PASS  reap_two       包含 'reaped 2 processes'
+[86/93] PASS  paging_fail    包含 ', 0 failed'
 ...
-[78/79] PASS  fstest_fill    包含 'free clusters back to'
-[79/79] PASS  after_fill     包含 'DOCS'
+[92/93] PASS  fstest_fill    包含 'free clusters back to'
+[93/93] PASS  after_fill     包含 'DOCS'
 ```
 
 `run_ring3` 校验程序自己读出的 `cs`，`alive` 在三次"程序死掉"（`#GP`、两种 `#PF`、
@@ -889,11 +991,12 @@ Cluster Size = 2048     Label = SYSTEM
 
 ## 路线图
 
-M1 已经完成（ring 3 + `int 0x80`），阶段 0–7 也都已完成：构建增量化、文件系统结构
+M1 已经完成（ring 3 + `int 0x80`），阶段 0–8 也都已完成：构建增量化、文件系统结构
 重构、只读属性与目录、FAT32 + MBR、字体、命令补齐与分页、**分页与内存隔离（M2）**、
-**PIT 定时器与时间片（M3）**。接下来是进程（M4）、ELF32 与 libc（M5）——方案写在
-[docs/ROADMAP.md](docs/ROADMAP.md)：每个阶段都带设计、改动文件、验收标准和风险。
+**PIT 定时器与时间片（M3）**、**进程表与轮转调度（M4）**。剩下 ELF32 与最小 libc
+（M5）——方案写在 [docs/ROADMAP.md](docs/ROADMAP.md)：每个阶段都带设计、改动文件、
+验收标准和风险。
 
-下一个里程碑是 M4：PCB、每进程内核栈与上下文切换，把"时间片到点就杀"变成"切到下
-一个进程"，再补上 `spawn`/`ps`/`wait` 与程序读写文件的系统调用。
+M5 的硬前置是交叉工具链：当前的 `ld` 只有 `i386pe`，要做真正的 ELF32 得先有
+`i686-elf-gcc`（或 `clang --target=i686-elf`）。
 

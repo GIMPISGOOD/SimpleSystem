@@ -18,6 +18,7 @@
 #include "keyboard.h"
 #include "loader.h"
 #include "paging.h"
+#include "proc.h"
 #include "program.h"
 #include "selftest.h"
 #include "string.h"
@@ -54,6 +55,10 @@ static int cmd_df(int argc, char **argv);
 static int cmd_echo(int argc, char **argv);
 static int cmd_font(int argc, char **argv);
 static int cmd_run(int argc, char **argv);
+static int cmd_spawn(int argc, char **argv);
+static int cmd_ps(int argc, char **argv);
+static int cmd_kill(int argc, char **argv);
+static int cmd_reap(int argc, char **argv);
 static int cmd_mem(int argc, char **argv);
 static int cmd_paging(int argc, char **argv);
 static int cmd_info(int argc, char **argv);
@@ -80,8 +85,16 @@ static const command_t commands[] = {
     { "pwd",    "pwd",               "print the current directory", NULL, cmd_pwd },
     { "df",     "df",                "show filesystem usage", NULL, cmd_df },
     { "echo",   "echo [text...]",    "print the arguments", NULL, cmd_echo },
-    { "run",    "run <file.bin>",    "load and run a program in ring 3",
-      "flat binary at 0x400000, 1 s time slice; only sys_exit/sys_write", cmd_run },
+    { "run",    "run <file.bin>",    "run a program in the foreground",
+      "flat binary at 0x400000, 1 s cpu budget; only sys_exit/sys_write", cmd_run },
+    { "spawn",  "spawn <file.bin>",  "run a program in the background",
+      "no cpu budget: it runs until it exits or you kill it", cmd_spawn },
+    { "ps",     "ps",                "list processes",
+      "pid, state, cpu ticks, exit status, name", cmd_ps },
+    { "kill",   "kill <pid>",        "terminate a process",
+      "the exit status becomes -101 (killed)", cmd_kill },
+    { "reap",   "reap",              "reap exited processes",
+      "non-blocking: 'run' is the blocking one", cmd_reap },
     { "mem",    "mem",               "show the E820 memory map",
       "base and length are 64-bit; type 1 is usable RAM", cmd_mem },
     { "paging", "paging",            "show the page tables and check them",
@@ -295,11 +308,23 @@ static int cmd_help(int argc, char **argv)
         return 0;
     }
 
+    /* 命令表已经超过一屏，所以和 ls/cat 一样分页：每页 20 行，空格继续。
+     * 每页留出 5 行余量给提示行和下一屏的 header。 */
+    static const int per_page = 20;
+    int printed = 0;
+
     kprintf("Available commands:\n");
     for (unsigned i = 0; i < COMMAND_COUNT; i++) {
+        if (printed == per_page) {
+            if (!page_prompt()) {
+                return 0;
+            }
+            printed = 0;
+        }
         console_write("  ");
         print_padded(commands[i].usage, 24);
         kprintf("%s\n", commands[i].description);
+        printed++;
     }
     kprintf("Type 'help <command>' for more.\n");
     return 0;
@@ -647,9 +672,25 @@ static int cmd_font(int argc, char **argv)
     return 0;
 }
 
+/* spawn / run 共用的失败说明：process 层的错误码 + loader 透传的 FS 错误码 */
+static void report_spawn_error(const char *command, const char *name,
+                               int result, int load_error)
+{
+    if (result == PROC_ERR_LOAD) {
+        kprintf("%s: %s: %s\n", command, name, fs_error_text(load_error));
+    } else if (result == PROC_ERR_BUSY) {
+        kprintf("%s: %s: another program is loaded in the shared 512 KiB window\n",
+                command, name);
+    } else {
+        kprintf("%s: %s: no free process slot (max %d)\n", command, name, PROC_MAX);
+    }
+}
+
 static int cmd_run(int argc, char **argv)
 {
     char path[FS_PATH_MAX];
+    int status = 0;
+    int load_error = 0;
 
     if (argc < 2) {
         kprintf("usage: run <file.bin>\n");
@@ -659,17 +700,104 @@ static int cmd_run(int argc, char **argv)
         return 1;
     }
 
-    int status = 0;
-    int result = program_run(path, &status);
-    if (result != FS_OK) {
-        kprintf("run: %s: %s\n", argv[1], fs_error_text(result));
+    /* 前台：spawn 之后 pid 0 阻塞在这个调用里，CPU 交给子进程 */
+    int result = proc_run_file(path, &status, &load_error);
+    if (result != 0) {
+        report_spawn_error("run", argv[1], result, load_error);
         return 1;
     }
     kprintf("program exited with status %d", status);
     if (status == PROGRAM_STATUS_TIMEOUT) {
-        kprintf(" (time slice exhausted)");
+        kprintf(" (cpu budget exhausted)");
+    } else if (status == PROGRAM_STATUS_KILLED) {
+        kprintf(" (killed)");
     }
     kprintf("\n");
+    return 0;
+}
+
+static int cmd_spawn(int argc, char **argv)
+{
+    char path[FS_PATH_MAX];
+    int load_error = 0;
+
+    if (argc < 2) {
+        kprintf("usage: spawn <file.bin>\n");
+        return 1;
+    }
+    if (path_argument("spawn", argv[1], path) != FS_OK) {
+        return 1;
+    }
+
+    /* 后台：预算 0 = 不限。它和 shell 一起被轮转，靠 kill 收掉。 */
+    int pid = proc_spawn(path, 0, &load_error);
+    if (pid < 0) {
+        report_spawn_error("spawn", argv[1], pid, load_error);
+        return 1;
+    }
+    kprintf("spawned pid %d in the background\n", pid);
+    return 0;
+}
+
+static int cmd_ps(int argc, char **argv)
+{
+    UNUSED(argc);
+    UNUSED(argv);
+    proc_list();
+    return 0;
+}
+
+/* "12" -> 12；不是纯数字就返回 -1（没有 libc 的 strtol） */
+static int parse_pid(const char *text)
+{
+    int value = 0;
+
+    if (text[0] == '\0') {
+        return -1;
+    }
+    for (int i = 0; text[i] != '\0'; i++) {
+        if (text[i] < '0' || text[i] > '9') {
+            return -1;
+        }
+        value = value * 10 + (text[i] - '0');
+        if (value >= 1000) {
+            return -1;
+        }
+    }
+    return value;
+}
+
+static int cmd_kill(int argc, char **argv)
+{
+    if (argc < 2) {
+        kprintf("usage: kill <pid>\n");
+        return 1;
+    }
+
+    int pid = parse_pid(argv[1]);
+    if (pid < 0) {
+        kprintf("kill: %s: not a pid\n", argv[1]);
+        return 1;
+    }
+    if (proc_kill(pid) != 0) {
+        kprintf("kill: pid %d: no such process\n", pid);
+        return 1;
+    }
+    kprintf("killed pid %d\n", pid);
+    return 0;
+}
+
+static int cmd_reap(int argc, char **argv)
+{
+    UNUSED(argc);
+    UNUSED(argv);
+
+    int reaped = proc_reap_all();
+    if (reaped == 0) {
+        kprintf("reap: nothing to reap\n");
+    } else {
+        kprintf("reaped %d process%s\n", reaped, (reaped == 1) ? "" : "es");
+    }
     return 0;
 }
 

@@ -35,10 +35,12 @@ Time
   * it kills, it does not schedule: no context switch yet
 
 Processes
-  * user programs run in ring 3, entered through an iret frame
+  * 8 slots: pid 0 is the shell (kernel thread), 1..7 are ring 3
+  * 4 KiB kernel stack each; a switch is just swapping esp
+  * 100 ms round robin; run gets a 1 s cpu budget, spawn has none
   * system calls: int 0x80 with exit and write
   * syscall buffers are validated against the page tables, not a range
-  * one program at a time, no preemption (M4)
+  * one shared 512 KiB image window: only one program at a time
 
 Deliberate non-goals for now
   * context switch, processes, IPC    (M4)

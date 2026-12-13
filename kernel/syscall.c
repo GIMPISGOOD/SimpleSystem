@@ -8,8 +8,8 @@
 #include "console.h"
 #include "idt.h"
 #include "paging.h"
+#include "proc.h"
 #include "types.h"
-#include "usermode.h"
 
 /* 用户缓冲区必须整段落在 ring 3 可访问的页里（页表项的 U 位）。
  *
@@ -41,7 +41,7 @@ static void syscall_dispatch(registers_t *regs)
 {
     switch (regs->eax) {
     case SYS_EXIT:
-        user_exit((int)regs->ebx);             /* 不返回 */
+        proc_exit((int)regs->ebx);             /* 不返回：切到别的进程 */
         break;
     case SYS_WRITE:
         regs->eax = (uint32_t)handle_write(regs->ebx, regs->ecx);

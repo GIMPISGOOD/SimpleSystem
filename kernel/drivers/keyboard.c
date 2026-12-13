@@ -3,6 +3,7 @@
 #include "idt.h"
 #include "pic.h"
 #include "io.h"
+#include "proc.h"
 #include "types.h"
 
 #define KEYBOARD_DATA_PORT   0x60
@@ -129,6 +130,9 @@ char keyboard_getc(void)
         if (ch >= 0) {
             return (char)ch;
         }
+        /* 这是整个系统唯一的"空闲点"：有可运行的用户进程就把 CPU 借给它
+         * （见 proc_idle）。没有进程可跑时下面的 hlt 仍然让它睡到下一个中断。 */
+        proc_idle();
         cpu_hlt();                     /* 无事可做就让 CPU 睡到下一个中断 */
     }
 }

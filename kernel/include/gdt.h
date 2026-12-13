@@ -33,4 +33,8 @@
 /* 安装完整 GDT 并把 TSS 装载进任务寄存器。必须在 idt_init() 之前调用。 */
 void gdt_init(void);
 
+/* 设置 TSS.esp0：下一次从 ring 3 进内核时，CPU 压栈用的栈顶。
+ * 进程切换必须更新它，否则 A 程序的中断帧会压在 B 程序的栈上。 */
+void gdt_set_kernel_stack(uint32_t esp0);
+
 #endif /* KERNEL_GDT_H */

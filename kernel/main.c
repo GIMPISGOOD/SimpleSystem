@@ -13,6 +13,7 @@
  *               因为中断整体是关的（最后那句 sti 才开始走表）
  *   ata/fs   -> 驱动文件系统
  *   program  -> 用 E820 确认程序窗口与用户栈确实可用，并确认它们在页表里
+ *   proc     -> 把当前执行流登记成 pid 0（内核线程 = shell），后面才有"进程"可切
  *   sti      -> 最后才开中断，此时所有处理函数都已就绪
  */
 #include "ata.h"
@@ -26,6 +27,7 @@
 #include "loader.h"
 #include "paging.h"
 #include "pic.h"
+#include "proc.h"
 #include "shell.h"
 #include "syscall.h"
 #include "time.h"
@@ -129,6 +131,11 @@ void kernel_main(void)
         kprintf("       hint: the E820 map must cover the 512 KiB program window\n");
         kprintf("             at 0x400000 and the 64 KiB user stack at 0x7F0000.\n");
     }
+
+    /* 把当前执行流登记成 pid 0：从这一刻起 shell 是"进程表里的内核线程"，
+     * 能把自己阻塞在等键盘/等子进程上，把 CPU 让给 spawn 出去的程序。 */
+    proc_init();
+    report("process table (pid 0 = shell)", 0);
 
     cpu_sti();
     kprintf("\nType 'help' for a list of commands.\n\n");

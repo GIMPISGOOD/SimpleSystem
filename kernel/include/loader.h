@@ -9,14 +9,12 @@
  * 返回 0 表示可用；返回 -1 表示启动信息缺失或这两段内存不可用。 */
 int program_init(void);
 
-/* 把 path 指向的文件加载到 PROGRAM_BASE，然后切到 ring 3 执行。
+/* 把 path 指向的文件读进 PROGRAM_BASE（共享的 512 KiB 镜像窗口）。
+ * 不创建进程、不进 ring 3 —— 那是 kernel/proc.c 的事：
+ *   proc_spawn() 先 program_load()，再摆好内核栈等调度器。
  *
- * 返回值：FS_OK 表示“加载并执行完成”，此时 *status 是程序的退出码；
- *         其余为文件系统错误码（见 fat16.h）。
- *
- * 程序在 ring 3 崩溃（除零、非法指令、越界）不会带走内核：异常处理会把它
- * 终止，*status 变成 -(向量号 + 1)。死循环仍然会卡住整个系统——那要靠
- * M3 的定时器和抢占式调度。 */
-int program_run(const char *path, int *status);
+ * 返回值：0 = 成功；<0 = 文件系统错误码（见 fat16.h）。
+ * 窗口是共享的，所以"同时只能装一个程序"，这个约束由 proc_spawn() 检查。 */
+int program_load(const char *path);
 
 #endif /* KERNEL_LOADER_H */

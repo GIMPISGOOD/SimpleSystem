@@ -252,8 +252,12 @@ $cases = @(
     @{ tag = "boot_paging"; input = $null;            expect = "paging + guard pages" },
     # 阶段 7：PIT 自检行（读回的计数器不合理就变成 [fail]）
     @{ tag = "boot_pit"; input = $null;               expect = "PIT 100 Hz" },
+    # 阶段 8：进程表自检行
+    @{ tag = "boot_proc"; input = $null;              expect = "process table (pid 0 = shell)" },
     @{ tag = "help";      input = "help";             expect = "list all commands" },
-    @{ tag = "help_fstest"; input = "help";           expect = "filesystem self-tests" },
+    # 命令表 23 条、每页 20 行：fstest 在第二页，按一次空格才看得到
+    @{ tag = "help_more"; input = "help";             expect = "-- more --" },
+    @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
     @{ tag = "ls_count";  input = "ls";               expect = "6 entries" },
@@ -280,7 +284,8 @@ $cases = @(
     @{ tag = "many_clean";input = "fstest many clean"; expect = "removed 25 files" },
     # ---- 阶段 5：cat 分页（README 26 行、NOTES 29 行，都超过 22 行一页）----
     @{ tag = "cat_more";  input = "cat docs/readme.txt"; expect = "-- more --" },
-    @{ tag = "cat";       input = $null; keys = @("spc"); expect = "design notes" },
+    # README.TXT 现在 47 行（三页），所以要按两次空格才看到最后一行
+    @{ tag = "cat";       input = $null; keys = @("spc", "spc"); expect = "design notes" },
     @{ tag = "cat_nested_more"; input = "cat docs/notes.txt"; expect = "-- more --" },
     # NOTES.TXT 现在 48 行：两页之后还有第三页（8 行），所以要按两次空格
     @{ tag = "cat_nested"; input = $null; keys = @("spc", "spc"); expect = "orphaned clusters" },
@@ -332,7 +337,7 @@ $cases = @(
     @{ tag = "run_guard_exit";  input = "run guard.bin"; expect = "program exited with status -15" },
     # ---- 阶段 7：时间片。spin.bin 是死循环且不做系统调用，唯一的出路是 IRQ0。
     # 如果 PIT 没在走，这一条会一直等到 5 秒超时才失败 ----
-    @{ tag = "run_spin_kill";   input = "run spin.bin";  expect = "time slice expired" },
+    @{ tag = "run_spin_kill";   input = "run spin.bin";  expect = "cpu budget exceeded" },
     @{ tag = "run_spin_status"; input = "run spin.bin";  expect = "program exited with status -100" },
     @{ tag = "alive";      input = "ls";               expect = "DOCS" },
     @{ tag = "mem";        input = "mem";              expect = "E820 memory map" },
@@ -343,6 +348,20 @@ $cases = @(
     @{ tag = "paging_user"; input = "paging";          expect = "user rw" },
     @{ tag = "paging_pass"; input = "paging";          expect = "paging checks:" },
     @{ tag = "paging_fail"; input = "paging";          expect = ", 0 failed" },
+    # ---- 阶段 8：进程表、后台程序、回收。两个 spin 会让 CPU 在 3 个可运行实体
+    # 之间轮转（shell + 2 个进程），所以 shell 响应会慢一点，但必须仍然响应 ----
+    @{ tag = "ps_idle";   input = "ps";                expect = "processes: 1 alive, 0 exited" },
+    @{ tag = "spawn1";    input = "spawn spin.bin";    expect = "spawned pid 1 in the background" },
+    @{ tag = "spawn2";    input = "spawn spin.bin";    expect = "spawned pid 2 in the background" },
+    @{ tag = "ps_two";    input = "ps";                expect = "processes: 3 alive, 0 exited" },
+    @{ tag = "busy";      input = "run hello.bin";     expect = "another program is loaded" },
+    @{ tag = "reap_none"; input = "reap";              expect = "nothing to reap" },
+    @{ tag = "kill1";     input = "kill 1";            expect = "killed pid 1" },
+    @{ tag = "kill2";     input = "kill 2";            expect = "killed pid 2" },
+    @{ tag = "ps_zombie"; input = "ps";                expect = "processes: 1 alive, 2 exited" },
+    @{ tag = "reap_two";  input = "reap";              expect = "reaped 2 processes" },
+    @{ tag = "ps_after";  input = "ps";                expect = "processes: 1 alive, 0 exited" },
+    @{ tag = "kill_bad";  input = "kill 99";           expect = "no such process" },
     @{ tag = "bad";        input = "foo";              expect = "unknown command: foo" },
     # ---- 文件系统自检：跨 256 个簇的大文件、255 字符名字、满盘 ----
     @{ tag = "fstest_big";   input = "fstest big";     expect = "read back byte for byte" },

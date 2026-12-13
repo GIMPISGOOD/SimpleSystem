@@ -8,7 +8,8 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：阶段 0–7 完成（M1 + M1.5 + M2 分页 + M3 时间片），路线图见 `docs/ROADMAP.md`。
+当前进度：阶段 0–8 完成（M1 + M1.5 + M2 分页 + M3 时间片 + M4 进程），只剩 M5
+（ELF32 + 最小 libc）没做，它的硬前置是交叉工具链。路线图见 `docs/ROADMAP.md`。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
 - **功能与设计决定的说明**：`README.md`
@@ -55,8 +56,13 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 0x7EF000 用户栈 guard（不映射）              0x7F0000-0x800000 用户栈
 ```
 
-- 中断线：IRQ0 = PIT 100 Hz 节拍（`kernel/time.c`，时间片到点在中断里终止程序），
-  IRQ1 = 键盘。其余 14 条仍然屏蔽；`PIC_IRQ_BASE` 是 0x20。
+- 中断线：IRQ0 = PIT 100 Hz 节拍（`kernel/time.c` → `proc_tick`），IRQ1 = 键盘。
+  其余 14 条仍然屏蔽；`PIC_IRQ_BASE` 是 0x20。
+- 进程：pid 0 = 内核线程（shell，栈是 0x90000 引导栈），pid 1–7 = 用户进程，各有
+  4 KiB 内核栈（`.bss`）。切换只有 `switch_to(&old->esp, new->esp)`
+  （`kernel/arch/switch.asm`）——ring 3 现场本来就在那块栈上。
+  100 ms 轮转；`run` 有 1 s 累计 CPU 预算（退出码 -100），`spawn` 没有。
+  **所有用户进程共用 0x400000 那 512 KiB 窗口，所以同时只能跑同一个程序。**
 - 分页是**恒等映射**，页表搭一次不改；没有物理页分配器、没有堆、没有按需分页。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
   shell 的 `entries[]`、`cat` 的 `buffer[]`、`fstest` 的 `pattern_buffer` 都是这么做的。
@@ -97,6 +103,14 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 9. **`screendump` 写的是 PPM**（即使文件名是 .png），用 Pillow 转一下才能看。
 10. **改 `kernel/include/paging.h` 的 `KERNEL_STACK_GUARD`** 会让 `check_layout.py`
     重新断言镜像末端；镜像长大到压住 guard 页时会构建失败——这是有意的，别放宽。
+11. **新进程的内核栈布局是手工摆的**，必须和 `switch.asm` 顶部那行注释里的
+    `edi esi ebx ebp | eflags | ret | eip cs eflags esp ss` 完全一致；改一处就要
+    改两处。
+12. **切换必须在发完 EOI 之后**（`isr_dispatch` 里的 `proc_resched`）。在 IRQ 处理
+    函数里直接切走会绕过 `pic_irq_ack()`，IRQ0 永远压在服务中——而且键盘照常可用，
+    故障是静默的。
+13. **`TSS.esp0` 每次切换都要更新**（`sched_activate` 里的 `gdt_set_kernel_stack`），
+    否则 A 程序的中断帧会压在 B 程序的栈上。
 
 ## 7. 改哪里（recipe）
 
@@ -105,6 +119,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 加一条 shell 命令 | `kernel/shell.c`：写 `cmd_x()` + 在 `commands[]` 加一行（含 `detail`，`help <cmd>` 用它）+ 前置声明；`help` 表已接近一屏（20 行），别再加太多 |
 | 加系统调用 | `kernel/include/syscall.h` 加号，`kernel/syscall.c` 的 `syscall_dispatch()` 加 case，用户侧加 `static inline` 包装 |
 | 改映射/加一段内存 | `kernel/mm/paging.c` 的 `build_tables()`；同时在 `kernel/mm/paging_test.c` 的探针表里加断言，并更新本文件的 §4 |
+| 改调度 / 加进程状态 | `kernel/proc.c`：`proc_tick`（每拍策略）、`sched_pick`/`sched_switch`（选择与切换）、`proc_exit`（收场）；栈布局在 `kernel/arch/switch.asm` |
+| 改每拍要做的事 | `kernel/time.c` 的 `time_irq` 只加节拍，然后调 `proc_tick(regs)` |
 | 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |
 | 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |
 | 改盘内容 | `fsroot/`（文档）或 `programs/`（示例程序）；`mkdisk.py` 在构建时重新生成两套盘 |

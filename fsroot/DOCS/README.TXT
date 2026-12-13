@@ -13,7 +13,10 @@ PIO driver and exposes it in the shell.
     rmdir <dir>           remove an empty directory
     rm <file>             delete a file
     df                    show filesystem usage
-    run hello.bin         run a program in ring 3
+    run hello.bin         run a program in ring 3 (1 s cpu budget)
+    spawn spin.bin        run a program in the background
+    ps / kill <pid>       list processes / terminate one
+    reap                  collect exited processes
     info                  disk and filesystem details
     paging                page tables and 24 self checks
     font [rom|custom]     switch the 8x16 VGA font

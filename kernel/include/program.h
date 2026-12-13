@@ -22,11 +22,14 @@
 #define PROGRAM_BASE        0x400000u          /* 4 MiB：镜像加载地址 */
 #define PROGRAM_MAX_BYTES   (512u * 1024u)     /* 镜像含 .bss 的上限 */
 
-/* 用户程序的时间片（M3）。到点由 IRQ0 直接终止程序，退出码是
- * PROGRAM_STATUS_TIMEOUT。异常终止的退出码仍然是 -(向量号 + 1)，
- * 程序自己调用 sys_exit(status) 时就是 status，三者互不冲突。 */
-#define PROGRAM_TIMEOUT_MS  1000u
+/* 用户程序的退出码约定（proc_run_file / ps 里看到的数字）：
+ *   >= 0     程序自己调用 sys_exit(status)
+ *   -100     CPU 预算用尽被内核终止（前台 1 秒，见 PROC_FOREGROUND_TICKS）
+ *   -101     被 kill 命令终止
+ *   -(n+1)   第 n 号异常终止：-14 = #GP，-15 = #PF
+ *   其余负数 文件系统错误（加载失败时 run 直接打印，不产生进程） */
 #define PROGRAM_STATUS_TIMEOUT (-100)
+#define PROGRAM_STATUS_KILLED  (-101)
 
 /* 用户栈：64 KiB，栈顶在 8 MiB，向下生长。
  * 和镜像分开是有意的——程序把栈写穿时不会踩到自己的代码和数据。 */

@@ -96,3 +96,8 @@ void gdt_init(void)
     gdt_flush(&gdt_descriptor);
     tss_flush(GDT_SEL_TSS);
 }
+
+void gdt_set_kernel_stack(uint32_t esp0)
+{
+    tss.esp0 = esp0;
+}
