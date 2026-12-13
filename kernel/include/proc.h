@@ -73,6 +73,15 @@ int proc_brk(uint32_t address);
 
 /* 前台执行：spawn 然后用当前线程等它退出，*status 拿到退出码。
  * 返回 0 或 PROC_ERR_*（此时 *load_error 是 loader 透传的 FS 错误码）。 */
+/* 带管道的 spawn：pipe_in/pipe_out 是管道号（-1 = 不接）。
+ * 成功时管道的两端引用计数已经转交给子进程，失败由这里释放。 */
+int proc_spawn_piped(const char *path, int argc, char **argv, uint32_t budget,
+                     int pipe_in, int pipe_out, int *load_error);
+
+/* 当前进程接的管道号（-1 = 没有） */
+int proc_pipe_in(void);
+int proc_pipe_out(void);
+
 int proc_run_file(const char *path, int argc, char **argv, int *status,
                   int *load_error);
 

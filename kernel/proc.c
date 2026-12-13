@@ -16,6 +16,7 @@
  * proc_spawn() 会拒绝加载与存活进程不同的文件。每进程地址空间是 M4b 的事。
  */
 #include "proc.h"
+#include "pipe.h"
 #include "proc_internal.h"
 #include "console.h"
 #include "fat16.h"
@@ -167,6 +168,8 @@ static void release_slot(process_t *p)
     p->frames = 0;
     p->brk = 0;
     memset(p->fds, 0, sizeof(p->fds));
+    p->pipe_in = -1;
+    p->pipe_out = -1;
     p->state = PROC_FREE;
 }
 
@@ -193,6 +196,8 @@ void proc_init(void)
     for (int i = 0; i < PROC_MAX; i++) {
         table[i].pid = i;
         table[i].state = PROC_FREE;
+        table[i].pipe_in = -1;
+        table[i].pipe_out = -1;
     }
 
     /* pid 0：当前执行流（shell）登记成内核线程。它的 esp 会在第一次 switch_to
@@ -353,6 +358,8 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
     p->frames = frames_used;
     p->brk = 0;
     memset(p->fds, 0, sizeof(p->fds));
+    p->pipe_in = -1;
+    p->pipe_out = -1;
     p->state = PROC_READY;
     p->user = 1;
     p->status = 0;
@@ -362,6 +369,38 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
     copy_text(p->name, base, PROC_NAME_MAX);
 
     return pid;
+}
+
+int proc_spawn_piped(const char *path, int argc, char **argv, uint32_t budget,
+                     int pipe_in, int pipe_out, int *load_error)
+{
+    int pid = proc_spawn(path, argc, argv, budget, load_error);
+
+    if (pid < 0) {
+        /* 子进程没建成：把管道两端还回去，否则两个引用计数永远挂着 */
+        if (pipe_in >= 0) {
+            pipe_release_reader(pipe_in);
+        }
+        if (pipe_out >= 0) {
+            pipe_release_writer(pipe_out);
+        }
+        return pid;
+    }
+    /* 安全：shell 是 pid 0，定时器不会抢占它，proc_spawn 返回后到这几行之间
+     * 不会切到新进程。 */
+    table[pid].pipe_in = pipe_in;
+    table[pid].pipe_out = pipe_out;
+    return pid;
+}
+
+int proc_pipe_in(void)
+{
+    return (proc_current == NULL) ? -1 : proc_current->pipe_in;
+}
+
+int proc_pipe_out(void)
+{
+    return (proc_current == NULL) ? -1 : proc_current->pipe_out;
 }
 
 int proc_run_file(const char *path, int argc, char **argv, int *status,
@@ -483,6 +522,14 @@ void proc_exit(int status)
 {
     proc_current->status = status;
     proc_current->state = PROC_EXITED;
+    if (proc_current->pipe_in >= 0) {
+        pipe_release_reader(proc_current->pipe_in);
+        proc_current->pipe_in = -1;
+    }
+    if (proc_current->pipe_out >= 0) {
+        pipe_release_writer(proc_current->pipe_out);
+        proc_current->pipe_out = -1;
+    }
     if (proc_current->pid != 0) {
         wake_shell();
     }

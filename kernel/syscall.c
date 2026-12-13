@@ -9,6 +9,7 @@
 #include "fat16.h"
 #include "idt.h"
 #include "paging.h"
+#include "pipe.h"
 #include "proc.h"
 #include "program.h"
 #include "types.h"
@@ -63,6 +64,20 @@ static int handle_read(uint32_t fd, uint32_t buffer, uint32_t length)
         return SYS_ERR_FAULT;
     }
     return proc_fd_read((int)fd, (void *)(uintptr_t)buffer, length);
+}
+
+/* 从 stdin 管道读。0 = 暂时没数据（D1c 会在这里让出 CPU），-1 = EOF */
+static int handle_read_in(uint32_t buffer, uint32_t length)
+{
+    int id = proc_pipe_in();
+
+    if (id < 0) {
+        return -1;                       /* 没接 stdin */
+    }
+    if (!paging_user_range_ok(buffer, length, 1)) {
+        return SYS_ERR_FAULT;
+    }
+    return pipe_read(id, (void *)(uintptr_t)buffer, length);
 }
 
 /* 按 fd 写：缓冲来自用户空间，内核要读它 */
@@ -138,6 +153,20 @@ static int syscall_dispatch(registers_t *regs)
         break;
     case SYS_FWRITE:
         regs->eax = (uint32_t)handle_fwrite(regs->ebx, regs->ecx, regs->edx);
+        break;
+    case SYS_PIPE:
+        regs->eax = (uint32_t)pipe_create();
+        break;
+    case SYS_PIPE_CLOSE:
+        if ((int)regs->ecx == 0) {
+            pipe_release_reader((int)regs->ebx);
+        } else {
+            pipe_release_writer((int)regs->ebx);
+        }
+        regs->eax = 0;
+        break;
+    case SYS_READ_IN:
+        regs->eax = (uint32_t)handle_read_in(regs->ebx, regs->ecx);
         break;
     case SYS_PWRITE:
         regs->eax = (uint32_t)handle_pwrite(regs->ebx, regs->ecx, regs->edx);

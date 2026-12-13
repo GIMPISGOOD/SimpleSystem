@@ -29,6 +29,9 @@
 #define SYS_BRK    6       /* brk(address)：堆末尾推到 address，返回新的末尾（0 = 查询） */
 #define SYS_FWRITE 7       /* fwrite(path, buffer, length)：整文件覆盖写（<= 512 KiB） */
 #define SYS_PWRITE 8       /* pwrite(fd, buffer, length)：按 fd 的位置写（追加/覆盖） */
+#define SYS_PIPE     9     /* pipe()：新建一个管道，返回 0..3（-1 = 槽位满了） */
+#define SYS_PIPE_CLOSE 10  /* pipe_close(id, side)：side 0 = 读端，1 = 写端 */
+#define SYS_READ_IN  11    /* read_in(buffer, length)：从 stdin 管道读（0 = 暂无数据） */
 
 /* ---- 错误码 ---- */
 #define SYS_ERR_INVALID -201   /* 不认识的调用号 */
@@ -129,6 +132,39 @@ static inline int sys_pwrite(int fd, const void *buffer, uint32_t length)
     if (result < 0) {
         errno = result;
     }
+    return result;
+}
+
+static inline int sys_pipe(void);
+
+static inline int sys_pipe_close(int id, int side)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_PIPE_CLOSE), "b"(id), "c"(side)
+                         : "memory");
+    return result;
+}
+
+/* 从 stdin 管道读；0 = 暂时没数据，-1 = 对端已关闭 */
+static inline int sys_read_in(void *buffer, uint32_t length)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_READ_IN), "b"(buffer), "c"(length)
+                         : "memory");
+    return result;
+}
+
+static inline int sys_pipe(void)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(SYS_PIPE) : "memory");
     return result;
 }
 

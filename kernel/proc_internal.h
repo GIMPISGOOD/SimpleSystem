@@ -31,7 +31,9 @@ typedef struct {
     uint32_t stack_top;      /* TSS.esp0 用：中断从 ring 3 进来时压栈的位置 */
     uint32_t directory;      /* 这个进程的 CR3（pid 0 = 内核那份） */
     uint32_t frames;         /* 它为镜像与栈占了多少页框（ps 里显示） */
-    uint32_t brk;            /* 堆末尾（0 = 还没用过堆） */
+    uint32_t brk;
+    int      pipe_in;              /* 标准输入接的管道号；-1 = 没有 */
+    int      pipe_out;             /* 标准输出接的管道号；-1 = 控制台 */            /* 堆末尾（0 = 还没用过堆） */
     int      status;         /* 退出码（EXITED 时有效） */
     uint32_t cpu_ticks;      /* 累计用户态节拍 */
     uint32_t budget;         /* 0 = 不限；到点就终止 */
