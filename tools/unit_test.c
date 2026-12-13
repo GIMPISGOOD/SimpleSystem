@@ -18,6 +18,7 @@ extern int printf(const char *format, ...);
 #include "fs_internal.h"
 #include "userlib.h"
 #include "format.h"
+#include "alloc.h"
 #include "loader.h"
 #include "syscall.h"
 #include "path.h"
@@ -427,8 +428,12 @@ static void test_errors_lib(void)
 
     check(strcmp(strerror(ULIB_ERR_NOT_FOUND), "no such file or directory") == 0,
           "strerror for a missing file");
-    check(strcmp(strerror(1), "no such file or directory") == 0,
+    check(strcmp(strerror(101), "no such file or directory") == 0,
           "strerror accepts positive codes too");
+    check(strcmp(strerror(ULIB_ERR_INVALID), "invalid system call") == 0,
+          "system call errors have their own text");
+    check(strcmp(strerror(ULIB_ERR_NO_SLOT), "process table full") == 0,
+          "process errors have their own text");
     check(strcmp(strerror(0), "success") == 0, "strerror(0)");
     check(strcmp(strerror(-9999), "unknown error") == 0, "strerror falls back");
 
@@ -438,6 +443,61 @@ static void test_errors_lib(void)
 
     struct sample { int first; char second; };
     check(offsetof(struct sample, second) == sizeof(int), "offsetof");
+}
+
+
+/* ---------------------------------------------------------------- alloc */
+
+static void test_alloc_lib(void)
+{
+    /* 恰好装下三个 64 字节块、一点不剩：192 + 3 个块头。
+     * 用 sizeof(alloc_block_t) 算而不是写死 240 —— 主机是 64 位，块头 24 字节，
+     * 目标机是 32 位、块头 16 字节，写死的话两边只有一边能过。 */
+    static uint8_t arena[192 + 3 * sizeof(alloc_block_t)];
+    allocator_t heap;
+
+    alloc_init(&heap, arena, sizeof(arena));
+
+    void *a = alloc_alloc(&heap, 64);
+    void *b = alloc_alloc(&heap, 64);
+    void *c = alloc_alloc(&heap, 64);
+    check(a != NULL && b != NULL && c != NULL, "three allocations succeed");
+    check(((uint8_t *)a - arena) % ALLOC_ALIGN == 0, "payload is aligned");
+    check(a != b && b != c && a != c, "distinct blocks");
+    check(alloc_alloc(&heap, 8) == NULL, "the arena is full");
+
+    /* 只放掉两边：中间还占着，100 字节的请求必须失败（两个洞各只有 64） */
+    check(alloc_free(&heap, a) == 1 && alloc_free(&heap, c) == 1, "free the sides");
+    check(alloc_alloc(&heap, 100) == NULL, "two lone holes are not one big block");
+
+    /* 再放掉中间那块：三块相邻，应该合并成整块，200 字节才拿得到 */
+    check(alloc_free(&heap, b) == 1, "free the middle block");
+    void *big = alloc_alloc(&heap, 200);
+    check(big != NULL, "coalescing makes the room");
+    check(alloc_free(&heap, big) == 1, "free the big block");
+
+    check(alloc_free(&heap, big) == 0, "double free is rejected");
+
+    int local = 0;
+    check(alloc_free(&heap, &local) == 0, "a foreign pointer is rejected");
+
+    /* 统计口径 */
+    static uint8_t arena2[512];
+    allocator_t second;
+    alloc_init(&second, arena2, sizeof(arena2));
+    void *p = alloc_alloc(&second, 100);
+    check(p != NULL && alloc_used_bytes(&second) >= 100, "used bytes are counted");
+    size_t free_before = alloc_free_bytes(&second);
+    alloc_free(&second, p);
+    check(alloc_free_bytes(&second) > free_before, "freeing returns bytes");
+
+    /* 追加一段紧邻的内存 */
+    static uint8_t growth[512];
+    allocator_t growing;
+    alloc_init(&growing, growth, 256);
+    check(alloc_expand(&growing, growth + 256, 256) == 1, "expand appends");
+    check(alloc_expand(&growing, growth + 400, 100) == 0, "expand must be contiguous");
+    check(alloc_alloc(&growing, 400) != NULL, "the expanded region is usable");
 }
 
 int main(void)
@@ -450,6 +510,7 @@ int main(void)
     test_stdlib_lib();
     test_format_lib();
     test_errors_lib();
+    test_alloc_lib();
 
     if (failures != 0) {
         printf("unit: %d of %d checks FAILED\n", failures, checks);

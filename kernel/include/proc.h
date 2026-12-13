@@ -55,10 +55,10 @@ void proc_init(void);
  * 返回 pid；<0 是错误码（见下面的 PROC_ERR_*）。 */
 int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
                int *load_error);
-#define PROC_ERR_SLOT  (-1)     /* 进程表满了 */
-#define PROC_ERR_MEM   (-2)     /* 页框不够（3 MiB 池子用完） */
-#define PROC_ERR_LOAD  (-3)     /* 读文件失败：*load_error 是 FS 错误码 */
-#define PROC_ERR_NO_FD (-4)     /* 文件描述符用完了 */
+#define PROC_ERR_SLOT -301     /* 进程表满了 */
+#define PROC_ERR_MEM -302     /* 页框不够（3 MiB 池子用完） */
+#define PROC_ERR_LOAD -303     /* 读文件失败：*load_error 是 FS 错误码 */
+#define PROC_ERR_NO_FD -304     /* 文件描述符用完了 */
 
 /* ---- 进程内的文件表（SYS_OPEN / SYS_READ / SYS_CLOSE）----
  * 只支持"顺序读"：偏移由内核维护，seek 等以后需要再说。 */

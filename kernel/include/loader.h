@@ -14,7 +14,7 @@
 #include "types.h"
 
 /* 不是有效的 PE 程序。与文件系统错误码区分开，shell 好给出"not a PE image" */
-#define PROG_ERR_FORMAT (-20)
+#define PROG_ERR_FORMAT (-401)
 
 /* 检查 PROGRAM_BASE 的镜像窗口和用户栈是否真的落在 E820 报告的可用内存里。
  * 返回 0 表示可用；-1 表示启动信息缺失或这两段内存不可用。 */

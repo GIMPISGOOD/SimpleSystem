@@ -15,18 +15,32 @@ const char *strerror(int code)
     }
 
     switch (code) {
-    case 0:  return "success";
-    case 1:  return "no such file or directory";
-    case 2:  return "is a directory (or bad buffer address)";
-    case 3:  return "no space left (or no free file handle)";
-    case 4:  return "input/output error";
-    case 5:  return "invalid name";
-    case 6:  return "not mounted";
-    case 7:  return "permission denied (read-only)";
-    case 8:  return "already exists";
-    case 9:  return "directory not empty";
-    case 10: return "not a directory";
-    case 20: return "not a runnable program";
-    default: return "unknown error";
+    case 0:   return "success";
+
+    /* 文件系统 -101..-110 */
+    case 101: return "no such file or directory";
+    case 102: return "is a directory";
+    case 103: return "no space left on device";
+    case 104: return "input/output error";
+    case 105: return "invalid file name";
+    case 106: return "filesystem not mounted";
+    case 107: return "permission denied (read-only)";
+    case 108: return "already exists";
+    case 109: return "directory not empty";
+    case 110: return "not a directory";
+
+    /* 系统调用 -201..-203 */
+    case 201: return "invalid system call";
+    case 202: return "bad buffer address";
+    case 203: return "no free file handle";
+
+    /* 进程与程序加载 -301..-304、-401 */
+    case 301: return "process table full";
+    case 302: return "out of memory";
+    case 303: return "failed to load program";
+    case 304: return "no free file handle";
+    case 401: return "not a runnable program";
+
+    default:  return "unknown error";
     }
 }

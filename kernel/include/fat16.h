@@ -25,16 +25,19 @@
 
 /* 错误码：统一用负数，便于 shell 直接翻译成提示 */
 #define FS_OK              0
-#define FS_ERR_NOT_FOUND  (-1)
-#define FS_ERR_IS_DIR     (-2)
-#define FS_ERR_NO_SPACE   (-3)
-#define FS_ERR_IO         (-4)
-#define FS_ERR_BAD_NAME   (-5)
-#define FS_ERR_NOT_MOUNTED (-6)
-#define FS_ERR_ACCESS     (-7)   /* 只读文件：拒绝写入或删除 */
-#define FS_ERR_EXISTS     (-8)   /* 目标已存在（mkdir 用） */
-#define FS_ERR_NOT_EMPTY  (-9)   /* 目录里还有东西（rmdir 用） */
-#define FS_ERR_NOT_DIR    (-10)  /* 不是目录（rmdir 用） */
+/* 错误码分段：文件系统 -101..-110、系统调用 -201..-203、
+ * 进程 -301..-304、程序加载 -401。各段互不重叠，用户侧 strerror 才能
+ * 无歧义地翻译（以前 -1 同时是 NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT）。 */
+#define FS_ERR_NOT_FOUND -101
+#define FS_ERR_IS_DIR -102
+#define FS_ERR_NO_SPACE -103
+#define FS_ERR_IO -104
+#define FS_ERR_BAD_NAME -105
+#define FS_ERR_NOT_MOUNTED -106
+#define FS_ERR_ACCESS -107   /* 只读文件：拒绝写入或删除 */
+#define FS_ERR_EXISTS -108   /* 目标已存在（mkdir 用） */
+#define FS_ERR_NOT_EMPTY -109   /* 目录里还有东西（rmdir 用） */
+#define FS_ERR_NOT_DIR -110  /* 不是目录（rmdir 用） */
 
 typedef struct {
     char     name[FS_NAME_MAX];   /* 优先长名，没有 LFN 时就是 8.3 短名 */

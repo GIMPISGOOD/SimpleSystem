@@ -935,6 +935,29 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 - 程序侧示范：`cp.exe`/`grep.exe` 的错误信息改成 "%s: %s" + `strerror()`。
 - 单测 95 → 114 条；回归 129 → 130 项。
 
+### 阶段 16 — malloc 升级成 free list + 错误码分段 ✅ 已完成
+
+**A4：分配器**。`malloc` 原来是 bump 分配器、`free` 是空操作——反复 open/close 或
+长跑程序会让堆单调上涨。现在：
+
+- `userlib/alloc.c` 是**纯函数**的区域分配器：物理有序双向链表、首次适配、
+  剩余够一个块头 + 16 字节就切分、释放时与左右邻居合并、`magic` + 范围检查抓
+  野指针与重复释放。块头 16 字节（32 位下 magic/size/prev/next），空闲位记在
+  size 最低位（载荷按 8 字节对齐）。
+- `malloc.c` 只在不够时 `sys_brk` 扩一段（首次 32 KiB，之后按需），再
+  `alloc_expand()` 接到分配器尾部；`alloc_expand` 要求新段**紧邻**，否则拒绝
+  （块的"物理相邻"假设不能被断开）。
+- 单测 16 条：对齐、切分、两侧合并、洞不是大块、重复释放、野指针、统计口径、
+  追加区域。`hello.exe` 里加了 `free reuse: yes` 的端到端验证。
+
+**技术债：错误码分段**。以前各模块都从 -1 开始编号，`-1` 同时是
+FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。现在：
+
+- 文件系统 -101..-110、系统调用 -201..-203、进程 -301..-304、程序加载 -401；
+- `userlib/errors.h` 镜像同步，`strerror()` 一对一翻译；
+- 单测里 12 组 `ULIB_ERR_* == FS_ERR_*` 的对拍保证不漂；
+- 回归 131 项全过（错误文案没变，只有数值变了）。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

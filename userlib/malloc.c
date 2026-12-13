@@ -1,48 +1,79 @@
-/* malloc.c — 建立在 SYS_BRK 之上的 bump 分配器
+/* malloc.c — 建在 SYS_BRK 上的堆（free list，见 alloc.c）
  *
- * 内核在 `0x480000` 起给每个进程留了一段堆（镜像窗口之后、用户栈之前），
- * `sys_brk(n)` 把"已提交的末尾"推到 n，并把新覆盖的页从页框池里分配、映射进来。
- * 所以第一次写 malloc 拿到的内存时，页已经在了。
+ * 堆从 0x480000 起（内核的 PROC_HEAP_BASE），每次要更多内存就 sys_brk 推一段、
+ * 再把新段 alloc_expand 接到分配器尾部。分配器本身是纯函数，主机侧有单测。
  *
- * 这里刻意只做 bump：malloc 把指针往后推，free 什么也不做。对"跑一会儿就退出"
- * 的用户程序足够；真要做通用分配器，得先有 free 链表，那是另一个话题。
+ * 打包的节奏：首次 32 KiB，之后不够就按需扩（至少 32 KiB，或比请求多一点）。
+ * 这样 hello 这种"临时要 96 KiB"的程序只会在真正用到时才占页框。
  */
-#include "userlib.h"
+#include "alloc.h"
 #include "syscall.h"
+#include "userlib.h"
 
-static uint32_t heap_start;
-static uint32_t heap_end;
+#define HEAP_CHUNK   (32u * 1024u)
+#define HEAP_LIMIT   0x00500000u        /* 与内核的 PROC_HEAP_LIMIT 一致 */
+
+static allocator_t heap;
+static int heap_ready;
+
+/* 把堆尾往前推 want 字节（成功返回新的 brk，失败 -1） */
+static int heap_extend(size_t want)
+{
+    int current = sys_brk(0);                   /* 0 = 查询当前末尾 */
+
+    if (current <= 0) {
+        return -1;
+    }
+    if ((size_t)current + want > HEAP_LIMIT) {
+        want = (size_t)(HEAP_LIMIT - (uint32_t)current);
+    }
+    if (want < sizeof(alloc_block_t) + ALLOC_ALIGN) {
+        return -1;
+    }
+    if (sys_brk((uint32_t)current + (uint32_t)want) < 0) {
+        return -1;
+    }
+    return current;
+}
 
 void *malloc(size_t size)
 {
-    if (size == 0) {
-        return 0;
-    }
-    if (heap_start == 0) {
-        int base = sys_brk(0);              /* 第一次：问内核堆从哪里开始 */
+    if (!heap_ready) {
+        int base = heap_extend(HEAP_CHUNK);
         if (base < 0) {
-            return 0;
+            return NULL;
         }
-        heap_start = (uint32_t)base;
-        heap_end = heap_start;
+        int after = sys_brk(0);
+        alloc_init(&heap, (void *)(uintptr_t)base, (size_t)(after - base));
+        heap_ready = 1;
     }
 
-    uint32_t end = (heap_end + (uint32_t)size + 15u) & ~15u;
-    if (end < heap_end) {
-        return 0;                           /* 32 位回绕 */
-    }
-    if (sys_brk(end) < 0) {
-        return 0;                           /* 页框不够，或者越过了堆的上界 */
+    void *result = alloc_alloc(&heap, size);
+    if (result != NULL) {
+        return result;
     }
 
-    void *result = (void *)heap_end;
-    heap_end = end;
-    return result;
+    /* 没找到合适的块：扩一段再试。要按"请求 + 块头"来扩，否则永远差一点 */
+    size_t want = HEAP_CHUNK;
+    if (want < size + 2u * sizeof(alloc_block_t) + ALLOC_ALIGN) {
+        want = size + 2u * sizeof(alloc_block_t) + ALLOC_ALIGN;
+    }
+    int base = heap_extend(want);
+    if (base < 0) {
+        return NULL;
+    }
+    int after = sys_brk(0);
+    if (!alloc_expand(&heap, (void *)(uintptr_t)base, (size_t)(after - base))) {
+        return NULL;
+    }
+    return alloc_alloc(&heap, size);
 }
 
 void free(void *pointer)
 {
-    (void)pointer;                          /* bump 分配器：不回收 */
+    if (heap_ready) {
+        alloc_free(&heap, pointer);
+    }
 }
 
 /* strdup 要堆，所以放在这里而不是 string.c —— 这样 string.c 保持"纯函数"，

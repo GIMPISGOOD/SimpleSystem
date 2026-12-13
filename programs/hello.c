@@ -68,6 +68,11 @@ int main(int argc, char **argv)
     printf("malloc: %u bytes at 0x%08x, verify %s\n",
            heap_bytes, (uint32_t)(uintptr_t)block, ok ? "ok" : "FAILED");
 
+    /* free 之后同样大小的请求应该复用刚才那块（free list + 首次适配） */
+    free(block);
+    void *again = malloc(heap_bytes);
+    printf("free reuse: %s\n", (again == block) ? "yes" : "no");
+
     printf("returning 0 from main\n");
     /* snprintf：格式化到内存（M6c 第二批）。纯函数，主机侧单测覆盖。 */
     char summary[64];

@@ -31,9 +31,9 @@
 #define SYS_PWRITE 8       /* pwrite(fd, buffer, length)：按 fd 的位置写（追加/覆盖） */
 
 /* ---- 错误码 ---- */
-#define SYS_ERR_INVALID  (-1)   /* 不认识的调用号 */
-#define SYS_ERR_FAULT    (-2)   /* 缓冲区不在程序自己的地址范围里 */
-#define SYS_ERR_NO_FD    (-3)   /* fd 无效或进程的文件表满了 */
+#define SYS_ERR_INVALID -201   /* 不认识的调用号 */
+#define SYS_ERR_FAULT -202   /* 缓冲区不在程序自己的地址范围里 */
+#define SYS_ERR_NO_FD -203   /* fd 无效或进程的文件表满了 */
 /* 其余负数原样来自文件系统（FS_ERR_NOT_FOUND = -1 之类），用户只看 < 0 即可 */
 
 /* ---- 内核侧：安装 int 0x80 的门与处理函数 ---- */

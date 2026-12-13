@@ -86,7 +86,7 @@ int vsnprintf(char *buffer, size_t capacity, const char *format, va_list args);
 int snprintf(char *buffer, size_t capacity, const char *format, ...);
 int sprintf(char *buffer, const char *format, ...);
 
-/* ---- malloc.c（要 SYS_BRK，主机侧不测）---- */
+/* ---- malloc.c（建在 SYS_BRK 上；分配器内核 alloc.c 是纯函数，主机侧有单测）---- */
 void *malloc(size_t size);
 void  free(void *pointer);
 char *strdup(const char *text);
