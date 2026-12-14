@@ -42,6 +42,11 @@ const char *strerror(int code)
     case 304: return "no free file handle";
     case 401: return "not a runnable program";
 
+    /* libc 层 -501..-503 */
+    case 501: return "invalid argument";
+    case 502: return "result out of range";
+    case 503: return "argument out of domain";
+
     default:  return "unknown error";
     }
 }

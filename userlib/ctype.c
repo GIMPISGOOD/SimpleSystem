@@ -53,6 +53,31 @@ int ispunct(int ch)
     return isprint(ch) && !isalnum(ch) && ch != ' ';
 }
 
+int iscntrl(int ch)
+{
+    return (ch >= 0x00 && ch <= 0x1F) || ch == 0x7F;
+}
+
+int isgraph(int ch)
+{
+    return ch >= 0x21 && ch <= 0x7E;
+}
+
+int isblank(int ch)
+{
+    return ch == ' ' || ch == '\t';
+}
+
+int isascii(int ch)
+{
+    return ch >= 0 && ch <= 0x7F;
+}
+
+int toascii(int ch)
+{
+    return ch & 0x7F;
+}
+
 int toupper(int ch)
 {
     return islower(ch) ? (ch - 'a' + 'A') : ch;

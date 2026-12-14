@@ -60,12 +60,32 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
 #define PROC_ERR_LOAD -303     /* 读文件失败：*load_error 是 FS 错误码 */
 #define PROC_ERR_NO_FD -304     /* 文件描述符用完了 */
 
-/* ---- 进程内的文件表（SYS_OPEN / SYS_READ / SYS_CLOSE）----
- * 只支持"顺序读"：偏移由内核维护，seek 等以后需要再说。 */
-int proc_fd_open(const char *path);              /* 只读打开 */
-int proc_fd_open_mode(const char *path, int writable);  /* writable = 新建/清空后写 */
-int proc_fd_write(int fd, const void *buffer, uint32_t length);                        /* 返回 fd，<0 = 错误 */
-int proc_fd_read(int fd, void *buffer, uint32_t length);   /* 返回读到的字节数 */
+/* ---- 进程内的文件表（SYS_OPEN / SYS_READ / SYS_CLOSE / SYS_SEEK）----
+ * fd 是本进程 fds[] 的下标（0..PROC_MAX_FDS-1）；偏移由内核维护，可用
+ * proc_fd_seek 移动（顺序读不再是唯一方式）。
+ *
+ * 错误码约定（-201..-203 是 SYS_ERR_*，-101..-111 是 FS_ERR_*，-304 是
+ * PROC_ERR_NO_FD；syscall.c 原样返回给用户）：
+ *   proc_fd_open_flags / proc_fd_open_mode / proc_fd_open：
+ *       成功 = fd；路径/文件系统错误原样返回 FS_ERR_*（-101..-111），
+ *       fd 表满 = PROC_ERR_NO_FD(-304)。
+ *   proc_fd_read / proc_fd_write：
+ *       fd 越界或无当前进程 = FS_ERR_IO(-104)，槽位未打开 = PROC_ERR_NO_FD(-304)
+ *       （历史行为，保持不变）；方向不对 = FS_ERR_ACCESS(-107)；成功 = 字节数。
+ *   proc_fd_seek：
+ *       成功 = 新位置（>= 0，允许越过 size）；fd 无效（越界/未打开/无当前进程）
+ *       = SYS_ERR_NO_FD(-203)；未知 whence 或结果为负/溢出 = SYS_ERR_INVALID(-201)。
+ *   proc_fd_close：
+ *       fd 越界 = FS_ERR_IO(-104)，未打开 = PROC_ERR_NO_FD(-304)；成功 = 0。 */
+int proc_fd_open(const char *path);              /* 只读打开（= open_mode(path, 0)） */
+int proc_fd_open_mode(const char *path, int writable);  /* writable = 新建/清空后写，兼容旧接口 */
+/* 完整 SYS_OPEN flags（SYS_O_* 语义见 kernel/include/syscall.h）：access 位决定
+ * readable/writable，CREAT/TRUNC/APPEND 是动作位；flags 恰为 1 时兼容旧语义
+ * （WRONLY|CREAT|TRUNC）。返回 fd，<0 = 错误。 */
+int proc_fd_open_flags(const char *path, uint32_t flags);
+int proc_fd_write(int fd, const void *buffer, uint32_t length);  /* 返回写入字节数，<0 = 错误 */
+int proc_fd_read(int fd, void *buffer, uint32_t length);         /* 返回读到的字节数 */
+int proc_fd_seek(int fd, int32_t offset, int whence);            /* 见上面的返回值约定 */
 int proc_fd_close(int fd);
 
 /* 堆末尾（SYS_BRK）：address == 0 时只查询。返回新的末尾，<0 表示失败。 */

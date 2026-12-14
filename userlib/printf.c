@@ -1,58 +1,145 @@
-/* printf.c — 流式 printf（攒够一块就 sys_write）
+/* printf.c — printf/fprintf/vfprintf、puts/putchar 与 perror
  *
- * 格式化逻辑完全在 format.c（纯函数、主机侧可测）；这里只负责"把输出送到
- * 控制台"：攒满 512 字节就调一次 SYS_WRITE，所以再长的输出也不会被截断。
+ * 格式化本体在 format.c（纯函数，主机单测也链它）；这里只负责把 format_run
+ * 产生的字节接到 FILE 流：先攒进 512 字节栈缓冲，再用 fwrite 交给流，输出
+ * 长度不受缓冲大小限制（超了就分段写）。
+ *
+ * stdout 默认 _IOLBF；printf/fprintf(stdout)/vfprintf(stdout)、puts、putchar
+ * 结束时调 file.c 的 __stdio_line_flush() 把行缓冲里剩下的字节刷掉
+ * （fprintf 到普通文件/其他流不调，保持标准缓冲语义）。原因：旧 libc 的
+ * printf 是直接 sys_write，`printf("name? ")` 这种不带换行的提示必须立即可见，
+ * 只靠"遇 '\n' 才 flush"会让它卡到下一行。用户 setvbuf(_IOFBF) 后该函数不做事，
+ * 就是真正的全缓冲；stderr 默认 _IONBF，perror 立刻出。
+ *
+ * 返回约定：printf/fprintf/vfprintf 返回写出的字节数，出错返回负数（-1）；
+ * puts 成功返回非负数（0），失败返回 EOF；putchar 是 void（按 userlib.h）。
  */
 #include "format.h"
-#include "syscall.h"
 #include "userlib.h"
 
 #define PRINTF_BUFFER 512
 
+/* file.c 内部接口：行缓冲流有未刷字节时刷出去（见 file.c 末尾注释） */
+extern int __stdio_line_flush(FILE *file);
+
 typedef struct {
-    char buffer[PRINTF_BUFFER];
+    FILE  *file;
+    char   buffer[PRINTF_BUFFER];
     size_t used;
-} console_sink_t;
+    int    failed;
+} format_sink_t;
 
-static void console_write(void *context, const char *data, size_t length)
+/* format_run 的输出回调：攒满 512 字节或收尾时 fwrite 到流。 */
+static void sink_write(void *context, const char *data, size_t length)
 {
-    console_sink_t *sink = (console_sink_t *)context;
+    format_sink_t *sink = (format_sink_t *)context;
+    size_t i;
 
-    for (size_t i = 0; i < length; i++) {
+    for (i = 0; i < length; i++) {
         if (sink->used == PRINTF_BUFFER) {
-            sys_write(sink->buffer, sink->used);
+            if (fwrite(sink->buffer, 1, sink->used, sink->file) != sink->used) {
+                sink->failed = 1;
+            }
             sink->used = 0;
         }
         sink->buffer[sink->used++] = data[i];
     }
 }
 
-int printf(const char *format, ...)
+/* 格式化到一个 FILE 流；返回写出的字节数，或 -1（errno 已由底层置）。 */
+int vfprintf(FILE *file, const char *format, va_list args)
 {
-    console_sink_t sink;
-    va_list args;
+    format_sink_t sink;
     size_t total;
 
-    sink.used = 0;
-    __builtin_va_start(args, format);
-    total = format_run(console_write, &sink, format, args);
-    __builtin_va_end(args);
-
-    if (sink.used > 0) {
-        sys_write(sink.buffer, sink.used);
+    if (file == NULL || format == NULL) {
+        errno = EINVAL;
+        return -1;
     }
-    return (int)total;
+    sink.file = file;
+    sink.used = 0;
+    sink.failed = 0;
+    total = format_run(sink_write, &sink, format, args);
+    if (sink.used > 0) {
+        if (fwrite(sink.buffer, 1, sink.used, file) != sink.used) {
+            sink.failed = 1;
+        }
+        sink.used = 0;
+    }
+    /* fprintf(stdout, "prompt: ") / vfprintf(stdout, ...) 与 printf 同样处理：
+     * 控制台行缓冲里没换行的部分也要立刻可见（_IOFBF 时该调用不做事）。 */
+    if (file == stdout && __stdio_line_flush(stdout) == EOF) {
+        sink.failed = 1;
+    }
+    return sink.failed ? -1 : (int)total;
 }
 
-void putchar(int ch)
+int fprintf(FILE *file, const char *format, ...)
 {
-    char byte = (char)ch;
+    va_list args;
+    int result;
 
-    sys_write(&byte, 1);
+    va_start(args, format);
+    result = vfprintf(file, format, args);
+    va_end(args);
+    return result;
 }
 
+/* printf：写 stdout；结束时把行缓冲里没换行的部分刷出去（见文件头注释）。 */
+int printf(const char *format, ...)
+{
+    va_list args;
+    int result;
+
+    va_start(args, format);
+    result = vfprintf(stdout, format, args);
+    va_end(args);
+    if (__stdio_line_flush(stdout) == EOF) {
+        result = -1;
+    }
+    return result;
+}
+
+/* puts：写字符串 + '\n'，成功返回 0，失败返回 EOF。行缓冲在 '\n' 处已刷，
+ * __stdio_line_flush 兜底（改过 setvbuf 后也安全）。 */
 int puts(const char *text)
 {
-    printf("%s\n", text);
+    if (text == NULL) {
+        errno = EINVAL;
+        return EOF;
+    }
+    if (fputs(text, stdout) == EOF) {
+        return EOF;
+    }
+    if (fputc('\n', stdout) == EOF) {
+        return EOF;
+    }
+    if (__stdio_line_flush(stdout) == EOF) {
+        return EOF;
+    }
     return 0;
+}
+
+/* putchar：写一个字节到 stdout（void，按 userlib.h）；行缓冲提示立即可见。 */
+void putchar(int ch)
+{
+    (void)fputc(ch, stdout);
+    (void)__stdio_line_flush(stdout);
+}
+
+/* perror：按 errno 打印一行到 stderr（无缓冲，立刻出）。
+ * s 非空：`s: strerror(errno)\n`；s 为 NULL 或空串：`strerror(errno)\n`。
+ * errno 是负数错误码，strerror 正负都认；打印前后保存/恢复 errno，避免
+ * 调用者紧接着再查 errno 时被 perror 自己改掉。 */
+void perror(const char *text)
+{
+    int saved = errno;
+    const char *message = strerror(errno);
+
+    if (text != NULL && text[0] != '\0') {
+        (void)fprintf(stderr, "%s: %s\n", text, message);
+    } else {
+        (void)fprintf(stderr, "%s\n", message);
+    }
+    errno = saved;
 }

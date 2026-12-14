@@ -427,6 +427,12 @@ $cases = @(
     @{ tag = "libc_snprintf"; input = "run hello.exe";  expect = "snprintf: ok 00042 beef" },
     # free list：同样大小的请求要复用刚释放的块（bump 分配器时代不可能）
     @{ tag = "libc_free";     input = "run hello.exe alpha beta"; expect = "free reuse: yes" },
+    # ---- 阶段 25：补全 libc（stdio/time/math/signal + SYS_SEEK/DELETE/RENAME/TIME/TICKS）----
+    @{ tag = "libctest_run";    input = "run libctest"; expect = "libc failures: 0" },
+    @{ tag = "libctest_exit";   input = "run libctest"; expect = "program exited with status 42" },
+    @{ tag = "libctest_atexit"; input = "run libctest"; expect = "atexit ran" },
+    @{ tag = "libctest_time";   input = "run libctest"; expect = "time and gmtime: ok" },
+    @{ tag = "libctest_math";   input = "run libctest"; expect = "math: ok" },
     # strerror：系统调用的负错误码要翻成人话
     # libc 文件流：fopen/fread/ftell 的端到端例子
     # 管道：D1 的端到端验证（cat 读文件 -> grep 从 stdin 过滤）
@@ -466,7 +472,7 @@ $cases = @(
     # 回看时后台输出不抢屏：tick 每 30 ms 打一行，翻回去之后状态条必须留下 "(+N new)"
     @{ tag = "scroll_sticky"; input = "tick 200"; keys = @("pgup"); expect = "new)" },
     # End 直接回实时视图：状态条必须消失
-    @{ tag = "scroll_live"; input = $null; keys = @("end"); expect = "system>"; absent = "scrollback:" },
+    @{ tag = "scroll_live"; input = $null; keys = @("end"); expect = "system>"; absent = "scrollback:"; timeout = 12000 },
     # ---- M5a：PE 加载器。乱写的文件必须被拒绝，而不是"跳到第一个字节" ----
     @{ tag = "write_bad";  input = "write bad.exe hi";  expect = "wrote 3 bytes to bad.exe" },
     # 裸名走 PATH（/BIN），根目录里的文件要写路径
@@ -581,8 +587,9 @@ foreach ($case in $cases) {
             Start-Sleep -Milliseconds 120
         }
     }
-    # fstest fill 要写满 64 MiB 再删干净，给它更长的超时
-    $timeout = if ($case.tag -eq "fstest_fill") { 120000 } else { 5000 }
+    # fstest fill 要写满 64 MiB 再删干净，给它更长的超时；scroll_live 要等
+    # tick 200（约 6 s）打完并回到提示符，5 s 默认超时在临界点上，单独放宽。
+    $timeout = if ($case.timeout) { $case.timeout } elseif ($case.tag -eq "fstest_fill") { 120000 } else { 5000 }
     $screen = Wait-ForText $case.expect $case.tag $timeout
     $absent_ok = $true
     if ($case.absent -and (Test-Contains $screen $case.absent)) { $absent_ok = $false }

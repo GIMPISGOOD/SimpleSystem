@@ -78,3 +78,66 @@ int rtc_init(void)
 
     return rtc_read(&now);
 }
+
+/* 公历闰年（格里高利历）：4 年一闰，整百不闰，400 年再闰。2000..2099 里
+ * 只有 2000 是整百（能被 400 整除，是闰年），所以这条通用规则够用。 */
+static int is_leap_year(int year)
+{
+    return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+}
+
+/* 见 rtc.h：字段当 UTC 转 Unix 秒，校验日历合法性，结果必须落在 32 位有符号
+ * time_t 里（<= 2038-01-19 03:14:07 UTC），否则返回 -1。 */
+int rtc_unix_time(const rtc_time_t *time, int32_t *out)
+{
+    static const uint8_t month_days[12] = {
+        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+    };
+    uint32_t days = 0;
+    uint32_t seconds;
+    int limit;
+
+    if (time == NULL || out == NULL) {
+        return -1;
+    }
+    /* RTC 的两位年份在 rtc_read 里展开成 2000..2099，这里就只收这一段：
+     * 超出这个范围不是 RTC 能给出的时间，按非法字段处理。 */
+    if (time->year < 2000 || time->year > 2099) {
+        return -1;
+    }
+    if (time->month < 1 || time->month > 12) {
+        return -1;
+    }
+    if (time->hour > 23 || time->minute > 59 || time->second > 59) {
+        return -1;
+    }
+    limit = month_days[time->month - 1];
+    if (time->month == 2 && is_leap_year(time->year)) {
+        limit = 29;                          /* 2000/2004/... 的 2 月有 29 天 */
+    }
+    if (time->day < 1 || time->day > limit) {
+        return -1;
+    }
+
+    for (int year = 1970; year < time->year; year++) {
+        days += is_leap_year(year) ? 366u : 365u;
+    }
+    for (int month = 1; month < time->month; month++) {
+        days += month_days[month - 1];
+        if (month == 2 && is_leap_year(time->year)) {
+            days += 1u;
+        }
+    }
+    days += (uint32_t)(time->day - 1);
+
+    /* 2000..2099 的秒数最大约 4.10e9，uint32 装得下（2106 年才会溢出）。
+     * 但 SYS_TIME 返回的是 32 位有符号 int：2038-01-19 03:14:07 之后放不下，
+     * 按失败返回 -1，不让用户拿到一个负数再当成错误码。 */
+    seconds = days * 86400u + (uint32_t)time->hour * 3600u
+            + (uint32_t)time->minute * 60u + (uint32_t)time->second;
+    if (seconds > 0x7FFFFFFFu) {
+        return -1;
+    }
+    *out = (int32_t)seconds;
+    return 0;
+}

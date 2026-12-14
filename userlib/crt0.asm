@@ -22,8 +22,7 @@
 
 global _program_entry
 extern _main
-
-SYS_EXIT equ 1
+extern _exit
 
 section .text
 
@@ -36,11 +35,10 @@ _program_entry:
     call _main
     add esp, 8
 
-    ; sys_exit(main 的返回值)
-    mov ebx, eax
-    mov eax, SYS_EXIT
-    int 0x80
+    ; exit(main 的返回值)：走 atexit 处理器、冲刷 stdio，再 SYS_EXIT
+    push eax
+    call _exit
 
-    ; 正常不会到这里：SYS_EXIT 不会返回。真到了就原地停住，别让 CPU 跑飞。
+    ; 正常不会到这里：exit() 不会返回。真到了就原地停住，别让 CPU 跑飞。
 .halt:
     jmp .halt

@@ -51,18 +51,21 @@ Time
 Userland
   * programs are PE32 images loaded at ImageBase 0x400000, found in
     /BIN (or the directories set by the shell 'path' command)
-  * userlib provides crt0 (main/argv), printf, string, malloc, FILE
-    streams and error strings
-  * malloc is a bump allocator on SYS_BRK (heap at 0x480000, 512 KiB)
-  * int main(int argc, char **argv) and return; crt0 calls sys_exit
+  * userlib provides crt0 (main/argv), printf, string, ctype, stdlib,
+    stdio streams, time, math (x87), signal and errno macros
+  * malloc is a free-list allocator on SYS_BRK (heap at 0x480000, 512 KiB)
+  * int main(int argc, char **argv) and return; crt0 calls _exit, which
+    runs atexit handlers
   * pipes: 'a.exe | b.exe' connects a 512-byte ring buffer
   * stdin reads the keyboard (and echoes); stdout is the console
 
 Processes
   * 16 slots: pid 0 is the shell (kernel thread), 1..15 are ring 3
   * 4 KiB kernel stack each; a switch swaps esp, CR3 and TSS.esp0
-  * system calls: exit, write, open, read, close, brk, write-file,
-    partial write, read-stdin; 4 fds per process
+  * system calls: exit, write, open, read, close, brk, fwrite, pwrite,
+    pipe, pipe_close, read_in, seek, delete, rename, time, ticks;
+    4 fds per process, with read/write modes
+  * x87 state is saved per process on every switch (fnsave/frstor)
   * syscall buffers are validated against the page tables, not a range
   * each process has its own window, so different programs coexist
 

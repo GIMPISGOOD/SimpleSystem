@@ -76,6 +76,47 @@ void free(void *pointer)
     }
 }
 
+/* calloc：乘出总长前先检查溢出；清零后返回 */
+void *calloc(size_t count, size_t size)
+{
+    if (size != 0 && count > (size_t)-1 / size) {
+        errno = ULIB_ERR_RANGE;
+        return NULL;
+    }
+    size_t total = count * size;
+    void *memory = malloc(total);
+
+    if (memory != NULL) {
+        memset(memory, 0, total);
+    }
+    return memory;
+}
+
+/* realloc：没有原地缩/扩（改成新块 + 拷贝 + 释放旧块，语义等价）。
+ * 旧块大小来自分配器的块头；指针非法时返回 NULL 且不动 errno（标准没规定）。 */
+void *realloc(void *pointer, size_t size)
+{
+    if (pointer == NULL) {
+        return malloc(size);
+    }
+    if (size == 0) {
+        free(pointer);
+        return NULL;
+    }
+
+    size_t old_size = 0;
+    if (!heap_ready || !alloc_size(&heap, pointer, &old_size)) {
+        return NULL;
+    }
+    void *fresh = malloc(size);
+    if (fresh == NULL) {
+        return NULL;
+    }
+    memcpy(fresh, pointer, (old_size < size) ? old_size : size);
+    free(pointer);
+    return fresh;
+}
+
 /* strdup 要堆，所以放在这里而不是 string.c —— 这样 string.c 保持"纯函数"，
  * 能在主机侧单元测试里直接链接。 */
 char *strdup(const char *text)

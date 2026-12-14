@@ -43,6 +43,11 @@
 #define ULIB_ERR_PROC_NO_FD  (-304)
 #define ULIB_ERR_FORMAT      (-401)
 
+/* ---- libc 自己产生的错误（userlib）：-501..-503 ---- */
+#define ULIB_ERR_INVAL       (-501)     /* EINVAL：参数不合法 */
+#define ULIB_ERR_RANGE       (-502)     /* ERANGE：结果超出范围 */
+#define ULIB_ERR_DOMAIN      (-503)     /* EDOM：数学定义域错误 */
+
 /* 最近一次失败的系统调用留下的码（负数；成功时不动它）。 */
 extern int errno;
 

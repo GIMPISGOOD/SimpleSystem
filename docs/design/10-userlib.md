@@ -1,34 +1,49 @@
-# 用户侧 libc 与文件写入（M6a / M6b / M6c）
+# 用户侧 libc 与文件写入（M6a / M6b / M6c / 阶段 25）
 
 > 这一篇讲 `userlib/` 为什么按"能不能在主机上测"分层、`printf`/`malloc` 怎样接到
-> 系统调用上，以及文件写入从整文件覆盖到流式 `pwrite` 的演进。要加用户侧函数、
-> 改 `FILE` 流，或排查 `cp`/`grep` 的行为时读它。
+> 系统调用上、文件写入从整文件覆盖到流式 `pwrite` 的演进，以及阶段 25 补全的
+> stdio/time/math/signal。要加用户侧函数、改 `FILE` 流，或排查 `cp`/`grep` 的行为时读它。
 
-## 用户侧 libc（M6c 第一批）
+## 用户侧 libc：分层
 
 `userlib/` 不是"随便几个字符串函数"，而是按**能不能在主机上测**分层的。
-格式化核心（`format.c`）是个纯函数：它只认一个"输出回调"，`printf` 传的是
-"攒够一块就 sys_write"，`snprintf` 传的是"塞进定长数组并按标准截断"。
+纯函数（不 include `syscall.h`、不碰盘）会被 `tools/unit_test.c` 直接链接进去测；
+建在 `int 0x80` 上的只能靠 QEMU 端到端验证。写新函数时先问"能不能写成纯函数"。
 
 | 文件 | 内容 | 主机侧单测 |
 |------|------|------------|
-| `string.c` | `memset/memcpy/memcmp`、`strlen/strnlen`、`strcmp/strncmp/strcasecmp/strncasecmp`、`strcpy/strncpy/strcat/strncat`、`strchr/strrchr/strstr`、`strtok` | ✅ |
-| `ctype.c` | `isdigit/isspace/isalpha/isalnum/isupper/islower/isprint/isxdigit/ispunct`、`toupper/tolower` | ✅ |
-| `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch` | ✅ |
-| `format.c` | 格式化核心（`%d %i %u %x %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），`vsnprintf/snprintf/sprintf` | ✅ |
-| `printf.c` | `printf/puts/putchar`：把格式化核心接到 `SYS_WRITE` 上（512 字节一块，流式不截断） | ❌ 要 QEMU |
+| `string.c` | `memset/memcpy/memmove/memcmp`、`memchr`、`strlen/strnlen`、`strcmp/strncmp/strcasecmp/strncasecmp`、`strcpy/strncpy/strcat/strncat`、`strchr/strrchr/strstr`、`strpbrk/strspn/strcspn/strtok/strtok_r` | ✅ |
+| `ctype.c` | `isdigit/isspace/isalpha/isalnum/isupper/islower/isprint/isxdigit/ispunct`、`iscntrl/isgraph/isblank/isascii/toascii`、`toupper/tolower` | ✅ |
+| `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch`、`rand/srand`（15 位 LCG，`RAND_MAX=0x7FFF`） | ✅ |
+| `format.c` | 格式化核心（`%d %i %u %x %X %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），回调式 `format_run()`，`vsnprintf/snprintf/sprintf` | ✅ |
+| `printf.c` | `printf/fprintf/vfprintf/puts/putchar/perror`：接到 `SYS_WRITE`（512 字节一块，流式不截断） | ❌ 要 QEMU |
 | `errors.c` | `errno`、`strerror()`（内核负错误码 → 一句话） | ✅ |
-| `file.c` | 带缓冲的文件流：`fopen/fclose/fgets/fputs/fgetc/fputc/fread/fwrite/fflush/ftell/feof/ferror`、`stdout/stderr` | ❌ 要系统调用 |
-| `process.c` | `exit()`、`abort()`（134） | ❌ 要 `SYS_EXIT` |
+| `errno.h` | `E*` 宏，映射到负的 `ULIB_ERR_*`（`EINVAL`/`EPERM`/`ENOENT`/`ESRCH`/`EIO`/`ENOMEM`/`ERANGE`/`EDOM`/`ENOSYS`…） | ✅ |
+| `file.c` | `FILE` 流：`fopen/fclose/fflush/fread/fwrite/fgets/fputs/fgetc/fputc/getc/putc/ungetc/fseek/rewind/fgetpos/fsetpos/ftell/feof/ferror/clearerr/setvbuf/remove/rename/tmpfile`、`stdin/stdout/stderr` | ❌ 要系统调用 |
+| `time.c` | 纯日期转换：`gmtime/localtime/mktime/asctime/ctime/difftime/strftime`（UTC，1970..2100） | ✅ |
+| `timesys.c` | `time()`（`SYS_TIME`）、`clock()`（`SYS_TICKS`，`CLOCKS_PER_SEC=100`） | ❌ 要系统调用 |
+| `math.c` | x87 实现的 double（27 个）与 float 子集（11 个）：`sqrt/floor/ceil/trunc/round/fmod/modf/frexp/ldexp/sin/cos/tan/asin/acos/atan/atan2/sinh/cosh/tanh/exp/log/log10/pow/hypot/fabs/fmin/fmax` | ❌ x87 |
+| `signal.c` | 同步 `signal()/raise()`（`SIG_DFL` 以 128+n 退出、`SIG_IGN` 忽略、`SIG_ERR` 非法） | ❌ 要 `SYS_EXIT` |
+| `process.c` | `_exit()/exit()/abort()`、`atexit()`（32 槽，`exit` 逆序跑）、`getenv()`（恒 NULL）、`system()`（恒 -1） | ❌ 要系统调用 |
 | `limits.h` / `stddef.h` | 数值边界、`offsetof`、把 `types.h` 转出来 | ✅ |
-| `alloc.c` | 区域分配器：首次适配 + 切分 + 相邻合并 + 重复释放检测 | ✅ |
-| `malloc.c` | 把 `alloc.c` 接到 `SYS_BRK` 上（按 32 KiB 扩堆）、`strdup` | ❌ 要 `SYS_BRK` |
+| `alloc.c` | 区域分配器：首次适配 + 切分 + 相邻合并 + 重复释放检测、`alloc_size()` | ✅ |
+| `malloc.c` | 把 `alloc.c` 接到 `SYS_BRK` 上（按 32 KiB 扩堆）、`malloc/calloc/realloc/free/strdup` | ❌ 要 `SYS_BRK` |
 
-前三个文件刻意不 include `syscall.h`——它们是纯函数，`tools/unit_test.c` 直接链接
-进去测（现在一共 133 条断言）。这条界线也是写新函数的规矩：**能用纯函数写的就别碰
-系统调用**，否则只能靠几分钟一轮的端到端回归。
+**阶段 25 补全的边界**（这些是刻意不做或做不到的，不是遗漏）：
 
-### 程序体积
+- 没有线程、`fork`/`exec`、socket、异步信号投递——都要内核改（共享地址空间、
+  进程复制、网络协议栈），用户侧 stub 只会骗人；
+- `tmpfile` 在根目录建 `TMPnnnn.TMP`，**不会在 `fclose` 时自动删除**（要手动 `remove`）；
+  `fopen` 支持 `r/w/a/r+/w+/a+`（`b` 忽略），只读文件以写模式打开返回 `EACCES`；
+- `time_t` 是 32 位，`time()` 在 2038-01-19 之后返回 -1；`clock()` 是系统 uptime
+  节拍而不是进程 CPU 时间；`system()` 没有子 shell；
+- `math.c` 没有 libm/libgcc 依赖，精度 0–2 ulp；大参数三角只做 80 位 `2π` 的
+  `fprem1` 归约（无 Payne–Hanek），`|x|>1e9` 开始丢有效位；不设 `errno`；
+- printf 没有浮点格式（`%f/%e/%g`）；
+- `FILE` 只有 4 个槽（静态池，不是 malloc），`stdin` 在管道模式下读管道、否则读键盘
+  （`SYS_READ_IN`）；后台进程不要读 stdin。
+
+## 程序体积
 
 libc 是整份静态链接进每个 PE 的。开 `-ffunction-sections` + `--gc-sections` 之后
 只保留真正用到的函数：`cat.exe` 8.7 KiB、`hello.exe` 11.7 KiB、`grep.exe` 9.8 KiB
@@ -67,11 +82,16 @@ FAT 没有 sparse，中间的空洞得真的分配簇写零，所以这里直接
 
 ### fd 的读写位
 
-`SYS_OPEN` 的 `flags` 现在有意义了：**bit0 = 写**。写模式打开时会先
-`fs_create()` 把目标清空——这样"写程序"永远从空文件开始，不会读到上一次留下的
-尾巴。写模式打开的文件才能 `SYS_PWRITE`，只读打开的会返回负错误码（不是静默失败）。
+`SYS_OPEN` 的 `flags` 阶段 25 之后是位组合：`SYS_O_RDONLY=0`、`SYS_O_WRONLY=1`、
+`SYS_O_RDWR=2`、`SYS_O_CREAT=4`、`SYS_O_TRUNC=8`、`SYS_O_APPEND=16`；`fopen` 把
+`r/w/a/r+/w+/a+` 映射到它们（`w/r+/w+` 带 `CREAT|TRUNC`，`a/a+` 带 `APPEND`，打开后
+位置在文件尾）。**兼容坑**：旧代码用裸 `1` 表示"新建/清空后写"，所以内核把
+`flags == SYS_O_WRONLY` 特判成 WRONLY|CREAT|TRUNC。fd 记录读/写方向，方向不对的
+`SYS_READ`/`SYS_PWRITE` 返回 `FS_ERR_ACCESS(-107)`。
 
-`SYS_PWRITE(fd, buf, len)` 按 fd 记录的位置写，写完把位置和大小一起往前推。
+`SYS_PWRITE(fd, buf, len)` 按 fd 记录的位置写，写完把位置和大小一起往前推；
+`SYS_SEEK(fd, offset, whence)`（0 SET / 1 CUR / 2 END）改位置，不越界也不清缓冲
+（用户侧的 `FILE` 负责先 flush/丢读缓冲）。
 
 ### 两个程序
 
@@ -93,8 +113,40 @@ grep: 1 line matched
 文件到旧文件上，旧内容的尾巴还在——`trunc_cp`/`trunc_size` 两条用例就是盯这个的
 （300 字节的文件被 3 字节覆盖后，`ls` 必须是 `3 bytes`）。
 
+## 阶段 25：stdio / time / math / signal
+
+### 新的内核支撑
+
+| 调用 | 号 | 用途 |
+|------|----|------|
+| `SYS_SEEK` | 12 | `fseek/rewind/ftell`：`whence` 0 SET / 1 CUR / 2 END，越界返回负错误码 |
+| `SYS_DELETE` | 13 | `remove()` → `fs_delete()` |
+| `SYS_RENAME` | 14 | `rename()` → `fs_rename()`（同路径 no-op） |
+| `SYS_TIME` | 15 | `time()`：`rtc_unix_time()`，RTC 当 UTC，年份 2000..2099，>2038-01-19 返回 -1 |
+| `SYS_TICKS` | 16 | `clock()`：PIT 节拍（100 Hz） |
+
+内核对 fd 增加了 `readable` 标记（原来只管写了）；`SYS_OPEN` 的 flags 见上一节。
+
+### x87 与每进程 FPU 状态
+
+`math.c` 直接用 x87（`fsqrt/fprem1/fsin/fptan/fpatan/fyl2x/f2xm1/fscale/...`），
+没有 libm，也不用 libgcc 的双精度辅助函数（`nm -u` 为空）。代价是**FPU 状态必须
+按进程保存**：`process_t.fpu_state[112]` 存 `fnsave` 的 108 字节，`switch.asm` 的
+`fpu_save/fpu_restore/fpu_init_state` 在 `sched_switch_to()` 里每次切换做；
+`main.c` 在启动用户态前清 `CR0.EM/TS`、置 `MP`（`0x80010011 → 0x80010013`）。
+内核自己编译时加 `-mno-80387`（只加内核，用户程序仍须能用 x87），免得内核代码
+悄悄改掉用户的状态。`math.c` 的每个 helper 进入时保存控制字 → 置 `0x037F`（就近
+舍入、64 位精度、异常屏蔽）→ 退出恢复，所以用户自己的浮点代码不受影响。
+
+### signal
+
+只有同步 `raise()`：在**本进程**调用 `signal()` 注册的处理器（`SIG_DFL` 以
+`128+n` 退出，`SIG_IGN` 忽略，非法信号/无处理器返回 `SIG_ERR`）。没有内核态
+异步信号投递（没有 `kill` 注入、没有信号栈）。
+
 ---
 
 相关：PE32 与 `crt0`/`argv`/`SYS_BRK` 的起点见 [07-pe32.md](07-pe32.md)；系统调用
 入口与用户指针检查见 [03-user-mode-syscalls.md](03-user-mode-syscalls.md)；文件流
-用例见 [13-testing.md](13-testing.md)。
+用例见 [13-testing.md](13-testing.md)；阶段 25 的实现结果在
+[../ROADMAP.md](../ROADMAP.md) 阶段 25。

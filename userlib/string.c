@@ -193,14 +193,88 @@ int strncasecmp(const char *a, const char *b, size_t count)
     return 0;
 }
 
+void *memmove(void *dst, const void *src, size_t count)
+{
+    uint8_t *out = (uint8_t *)dst;
+    const uint8_t *in = (const uint8_t *)src;
+
+    if (out == in || count == 0) {
+        return dst;
+    }
+    if (out < in) {
+        for (size_t i = 0; i < count; i++) {
+            out[i] = in[i];
+        }
+    } else {
+        for (size_t i = count; i > 0; i--) {
+            out[i - 1] = in[i - 1];
+        }
+    }
+    return dst;
+}
+
+void *memchr(const void *memory, int ch, size_t count)
+{
+    const uint8_t *bytes = (const uint8_t *)memory;
+
+    for (size_t i = 0; i < count; i++) {
+        if (bytes[i] == (uint8_t)ch) {
+            return (void *)(bytes + i);
+        }
+    }
+    return NULL;
+}
+
+/* 在 text 里找第一个属于 accept 的字节；找不到返回 NULL */
+char *strpbrk(const char *text, const char *accept)
+{
+    for (; *text != '\0'; text++) {
+        if (strchr(accept, *text) != NULL) {
+            return (char *)text;
+        }
+    }
+    return NULL;
+}
+
+/* 开头连续属于 accept 的字节数 */
+size_t strspn(const char *text, const char *accept)
+{
+    size_t length = 0;
+
+    while (text[length] != '\0' && strchr(accept, text[length]) != NULL) {
+        length++;
+    }
+    return length;
+}
+
+/* 开头连续不属于 accept 的字节数 */
+size_t strcspn(const char *text, const char *reject)
+{
+    size_t length = 0;
+
+    while (text[length] != '\0' && strchr(reject, text[length]) == NULL) {
+        length++;
+    }
+    return length;
+}
+
 /* 用静态指针保存"上一次切到哪"：标准库就是这么做的，多线程程序才需要 strtok_r */
 char *strtok(char *text, const char *delimiters)
 {
     static char *cursor;
 
-    if (text != NULL) {
-        cursor = text;
+    return strtok_r(text, delimiters, &cursor);
+}
+
+/* 可重入版：状态全在 *save 里，两个 tokenizer 可以交替用 */
+char *strtok_r(char *text, const char *delimiters, char **save)
+{
+    char *cursor;
+
+    if (save == NULL) {
+        return NULL;
     }
+    cursor = (text != NULL) ? text : *save;
     if (cursor == NULL) {
         return NULL;
     }
@@ -209,6 +283,7 @@ char *strtok(char *text, const char *delimiters)
         cursor++;
     }
     if (*cursor == '\0') {
+        *save = cursor;
         return NULL;
     }
 
@@ -220,5 +295,6 @@ char *strtok(char *text, const char *delimiters)
         *cursor = '\0';
         cursor++;
     }
+    *save = cursor;
     return token;
 }

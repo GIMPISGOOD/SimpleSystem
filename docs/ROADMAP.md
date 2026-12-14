@@ -1226,6 +1226,75 @@ path_show/path_bad/path_rel/cmd_case/bin_bare/bin_bare_arg/bin_run/pipe_bare/
 pipe_bare_status/pipe_noleft/pipe_noright/pipe_two`，`ls_count` 期望改成
 `2 entries`（根目录现在 DOCS + BIN）。
 
+### 阶段 25 — 补全用户侧 libc（已完成）
+
+**做了什么**
+
+1. **纯用户侧**：`string.c` 补 `memmove/memchr/strpbrk/strspn/strcspn/strtok_r`；
+   `ctype.c` 补 `iscntrl/isgraph/isblank/isascii/toascii`；`stdlib.c` 补
+   `rand/srand`（15 位 LCG，`RAND_MAX=0x7FFF`）；新增 `userlib/errno.h`——`E*`
+   宏直接映射到负的 `ULIB_ERR_*`（**errno 变量本身早就有**，在 `errors.c`），
+   并加 `ULIB_ERR_INVAL/RANGE/DOMAIN`（-501..-503）；`alloc.c` 加 `alloc_size()`，
+   `malloc.c` 加 `calloc()`（溢出检查）与 `realloc()`（新块 + 拷贝 + 释放）；
+   `process.c` 加 `atexit()`（32 个槽）、`getenv()`（恒 NULL）、`system()`（恒 -1，
+   errno=INVAL；NULL 返回 0）、`abort()` 直接 `sys_exit(134)`；`crt0.asm` 改成
+   `_exit(main(...))`，这样 main 返回也会跑 `atexit`。
+2. **stdio 重写**（`userlib/file.c`，971 行）：`fopen` 支持 `r/w/a/r+/w+/a+`（`b`
+   忽略，映射到 `SYS_O_*`）；`stdin/stdout/stderr` 是真正的 `FILE*`（stdin 走
+   `sys_read_in` 回显，stdout 行缓冲、stderr 不缓冲）；`fseek/rewind/fgetpos/
+   fsetpos/ftell`（`SEEK_SET/CUR/END`，走 `SYS_SEEK`）；`ungetc`；`setvbuf`
+   （`_IOFBF/_IOLBF/_IONBF`）；`remove`/`rename`（`SYS_DELETE`/`SYS_RENAME`）；
+   `tmpfile`（根目录 `TMPnnnn.TMP`，**不自动删除**）；`fread/fwrite` 的
+   `size*count` 语义与溢出检查；`feof/ferror/clearerr`；`getc/putc` 是函数
+   （`userlib.h` 里声明）。`printf.c` 加 `fprintf/vfprintf/perror`；`format.c`
+   抽出回调式 `format_run()`，修 `%X` 大小写与 `INT_MIN` 取负。
+3. **内核新系统调用**：`SYS_SEEK=12`、`SYS_DELETE=13`、`SYS_RENAME=14`、
+   `SYS_TIME=15`、`SYS_TICKS=16`。`SYS_OPEN` 的 flags 变成
+   `SYS_O_RDONLY/WRONLY/RDWR/ACCESS/CREAT/TRUNC/APPEND` 位组合（旧值 `1` 特判成
+   WRONLY|CREAT|TRUNC 保持兼容）；`proc_file_t` 加 `readable`；
+   `proc_fd_open_flags()`/`proc_fd_seek()`；读写按打开方向返回 `FS_ERR_ACCESS`。
+   `rtc_unix_time()` 把 RTC 当 UTC（年份 2000..2099，>2038-01-19 返回 -1）。
+4. **time**：`userlib/time.c`（纯函数：`difftime/gmtime/localtime/mktime/asctime/
+   ctime/strftime`，1970..2100 UTC，无时区/DST）与 `timesys.c`（`time()`=`SYS_TIME`，
+   `clock()`=`SYS_TICKS`，`CLOCKS_PER_SEC=100`）。
+5. **math + FPU 上下文**：`userlib/math.c` 用 x87 实现 27 个 double 函数 + 11 个
+   float 子集（无 libm/libgcc 依赖，`nm -u` 为空；0–2 ulp，大参数三角未做
+   Payne–Hanek，|x|>1e9 会丢有效位）。内核 `switch.asm` 加 `fpu_save/fpu_restore/
+   fpu_init_state`，进程控制块 `fpu_state[112]`，`sched_switch_to()` 每次切换
+   保存/恢复；`main.c` 启动用户态前清 CR0.EM/TS、置 MP；内核编译加 `-mno-80387`
+   （只加给内核，用户程序仍可用 x87）。
+6. **signal**：`userlib/signal.c` 只做同步 `raise()`（同进程调用 `signal()` 注册的
+   处理器；`SIG_DFL` 以 128+n 退出、`SIG_IGN` 忽略、`SIG_ERR` 表示非法）。
+7. **示例程序** `programs/libctest.c`：逐项自检 string/ctype/stdlib/stdio/time/
+   math/signal，最后打印 `libc failures: N`，`atexit` 打印 `atexit ran`，返回码
+   42；smoke 新增 5 条用例（`libctest_run/exit/atexit/time/math`）。
+
+**没做 / 边界**：线程、`fork`/`exec`、socket、异步信号投递、locale、浮点 printf
+格式（`%f/%e/%g`）；`tmpfile` 不自动删除；`time_t` 32 位；`clock()` 是 uptime
+节拍不是进程 CPU 时间；`system()` 没有子 shell。
+
+**踩过的坑 / 注意**
+
+- 旧的 `SYS_OPEN` 只有 bit0 = 写，写模式打开时会 `fs_create()` 清空；新位语义下
+  裸 `1` 若当 `O_WRONLY` 就变成"不建不清"——所以 `flags == 1` 按旧语义特判成
+  WRONLY|CREAT|TRUNC。只读的已存在文件被写模式打开返回 `FS_ERR_ACCESS(-107)`；
+  `/BIN` 里新建仍是 `FS_ERR_READONLY_DIR(-111)`。
+- x87 寄存器必须按进程保存：`fnsave` 写 108 字节（结构体留 112）；不打开 FPU
+  （CR0.EM/TS、MP 置位）用户第一条浮点指令就 `#NM`；内核加 `-mno-80387` 防止
+  内核代码悄悄改用户 x87 状态。
+- `crt0` 原来直接 `int 0x80` 退出，不跑 `atexit`，改成调用 `_exit`。
+- `-mno-80387` 只能给内核的 `CFLAGS`，加在全局会让 `userlib/math.c` 编不过。
+- `tmpfile` 不记录 unlink 列表，`fclose` 不删文件（`userlib.h` 注释已同步）。
+- `clock()` 语义是系统 uptime 而不是进程 CPU 时间（内核只记了全局节拍）。
+- `raise(SIG_DFL)` 直接 `sys_exit(128+n)`，不走 `atexit`。
+- `math.c` 1333 行，超出单文件 120–400 行的约定（38 个函数 + 内联汇编集中一处，
+  暂未拆）。
+
+**验证**：`mingw32-make -j8` 零警告；`unit` 173 条（新增 time/日期与 alloc_size
+断言）；QEMU 里 `run libctest` → `libc failures: 0` / `atexit ran` / 退出码 42；
+`smoke_test.ps1 -Fast`（161 项）两套盘全过；新增用例 `libctest_run/libctest_exit/
+libctest_atexit/libctest_time/libctest_math`。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

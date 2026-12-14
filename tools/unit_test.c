@@ -303,6 +303,27 @@ static void test_string_lib(void)
     check(strcasecmp("AbC", "aBc") == 0, "strcasecmp ignores case");
     check(strcasecmp("abc", "abd") < 0, "strcasecmp orders");
     check(strncasecmp("ABCx", "abcY", 3) == 0, "strncasecmp honours the limit");
+
+    /* 补齐的 string 函数 */
+    char overlap[8] = "abcd";
+    memmove(overlap + 1, overlap, 4);
+    check(strncmp(overlap, "aabc", 4) == 0, "memmove handles overlap");
+    check(memchr("hello", 'l', 5) == strchr("hello", 'l'), "memchr finds");
+    check(memchr("hello", 'z', 5) == NULL, "memchr returns NULL");
+    check(memchr("hello", 'l', 2) == NULL, "memchr honours the limit");
+    check(strpbrk("hello", "aeiou") != NULL && *strpbrk("hello", "aeiou") == 'e',
+          "strpbrk finds");
+    check(strpbrk("xyz", "aeiou") == NULL, "strpbrk returns NULL");
+    check(strspn("aeiouxyz", "aeiou") == 5, "strspn counts the initial run");
+    check(strcspn("hello", "aeiou") == 1, "strcspn stops at the first reject");
+
+    char token_text[] = "a,,b;c";
+    char *saved = NULL;
+    check(strcmp(strtok_r(token_text, ",;", &saved), "a") == 0 && saved != NULL,
+          "strtok_r first");
+    check(strcmp(strtok_r(NULL, ",;", &saved), "b") == 0, "strtok_r second");
+    check(strcmp(strtok_r(NULL, ",;", &saved), "c") == 0, "strtok_r third");
+    check(strtok_r(NULL, ",;", &saved) == NULL, "strtok_r ends");
 }
 
 static void test_ctype_lib(void)
@@ -315,6 +336,12 @@ static void test_ctype_lib(void)
     check(toupper('q') == 'Q' && toupper('Q') == 'Q', "toupper");
     check(tolower('Q') == 'q' && tolower('q') == 'q', "tolower");
     check(isprint(' ') && !isprint('\n'), "isprint");
+
+    check(iscntrl('\n') && !iscntrl(' '), "iscntrl");
+    check(isgraph('!') && !isgraph(' '), "isgraph");
+    check(isblank(' ') && isblank('\t') && !isblank('\n'), "isblank");
+    check(isascii(127) && !isascii(128), "isascii");
+    check(toascii(0x141) == 0x41, "toascii masks the high bit");
 }
 
 static int compare_ints(const void *a, const void *b)
@@ -340,6 +367,16 @@ static void test_stdlib_lib(void)
     check(strtoul("ff", NULL, 16) == 255, "strtoul");
 
     check(abs(-5) == 5 && abs(5) == 5, "abs");
+
+    srand(1);
+    int first_random = rand();
+    int second_random = rand();
+    check(first_random >= 0 && first_random <= RAND_MAX, "rand stays in range");
+    srand(1);
+    check(rand() == first_random && rand() == second_random,
+          "srand reseeds deterministically");
+    srand(2);
+    check(rand() != first_random, "a different seed gives a different stream");
 
     int values[7] = { 5, 3, 9, 1, 7, 2, 8 };
     qsort(values, 7, sizeof(int), compare_ints);
@@ -486,8 +523,11 @@ static void test_alloc_lib(void)
     static uint8_t arena2[512];
     allocator_t second;
     alloc_init(&second, arena2, sizeof(arena2));
-    void *p = alloc_alloc(&second, 100);
-    check(p != NULL && alloc_used_bytes(&second) >= 100, "used bytes are counted");
+    void *p = alloc_alloc(&second, 128);
+    check(p != NULL && alloc_used_bytes(&second) >= 128, "used bytes are counted");
+    size_t reported = 0;
+    check(alloc_size(&second, p, &reported) == 1 && reported == 128,
+          "alloc_size reports the payload");
     size_t free_before = alloc_free_bytes(&second);
     alloc_free(&second, p);
     check(alloc_free_bytes(&second) > free_before, "freeing returns bytes");
@@ -501,6 +541,76 @@ static void test_alloc_lib(void)
     check(alloc_alloc(&growing, 400) != NULL, "the expanded region is usable");
 }
 
+static void test_time_lib(void)
+{
+    struct tm *tm;
+    time_t value;
+    char buffer[64];
+    struct tm broken;
+
+    tm = gmtime((time_t *)&(time_t){0});
+    check(tm != NULL && tm->tm_year == 70 && tm->tm_mon == 0 && tm->tm_mday == 1,
+          "gmtime of the epoch");
+    check(tm != NULL && tm->tm_wday == 4 && tm->tm_hour == 0, "the epoch was a Thursday");
+
+    value = (time_t)951827696;   /* 2000-02-29 12:34:56 UTC */
+    tm = gmtime(&value);
+    check(tm != NULL && tm->tm_year == 100 && tm->tm_mon == 1 && tm->tm_mday == 29,
+          "leap day in 2000");
+    check(tm != NULL && tm->tm_hour == 12 && tm->tm_min == 34 && tm->tm_sec == 56,
+          "gmtime carries the time of day");
+    check(tm != NULL && tm->tm_yday == 59 && tm->tm_wday == 2, "leap day position");
+
+    value = (time_t)2147483647;  /* 2038-01-19 03:14:07 UTC */
+    tm = gmtime(&value);
+    check(tm != NULL && tm->tm_year == 138 && tm->tm_mon == 0 && tm->tm_mday == 19,
+          "the 2038 boundary fits");
+    check(tm != NULL && tm->tm_hour == 3 && tm->tm_min == 14 && tm->tm_sec == 7,
+          "the 2038 boundary time");
+
+    value = (time_t)-1;
+    check(gmtime(&value) == NULL, "gmtime rejects negative times");
+
+    broken.tm_year = 100;
+    broken.tm_mon = 1;
+    broken.tm_mday = 29;
+    broken.tm_hour = 12;
+    broken.tm_min = 34;
+    broken.tm_sec = 56;
+    broken.tm_isdst = 0;
+    check(mktime(&broken) == (time_t)951827696, "mktime inverts gmtime");
+    check(broken.tm_wday == 2 && broken.tm_yday == 59, "mktime fills wday and yday");
+    broken.tm_mon = 0;
+    broken.tm_mday = 1;
+    broken.tm_hour = 0;
+    broken.tm_min = 0;
+    broken.tm_sec = 0;
+    broken.tm_year = 69;
+    check(mktime(&broken) == (time_t)-1, "mktime refuses 1969");
+    broken.tm_year = 201;   /* 2101 */
+    check(mktime(&broken) == (time_t)-1, "mktime refuses 2101");
+
+    check(difftime((time_t)10, (time_t)4) == (double)6, "difftime subtracts");
+    check(strcmp(asctime(gmtime(&(time_t){0})), "Thu Jan  1 00:00:00 1970\n") == 0,
+          "asctime formats the epoch");
+    check(strcmp(ctime(&(time_t){0}), "Thu Jan  1 00:00:00 1970\n") == 0,
+          "ctime formats the epoch");
+
+    value = (time_t)951827696;
+    tm = gmtime(&value);
+    check(strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", tm) == 19 &&
+              strcmp(buffer, "2000-02-29 12:34:56") == 0,
+          "strftime formats a date");
+    check(strftime(buffer, 4, "%Y-%m-%d", tm) == 0 && buffer[0] == '\0',
+          "strftime reports a short buffer");
+    check(strftime(buffer, sizeof(buffer), "100%%", tm) == 4 &&
+              strcmp(buffer, "100%") == 0,
+          "strftime escapes a percent");
+    check(strftime(buffer, sizeof(buffer), "%j %p %Z", tm) == 10 &&
+              strcmp(buffer, "060 PM UTC") == 0,
+          "strftime day-of-year, am/pm, zone");
+}
+
 int main(void)
 {
     test_path();
@@ -512,6 +622,7 @@ int main(void)
     test_format_lib();
     test_errors_lib();
     test_alloc_lib();
+    test_time_lib();
 
     if (failures != 0) {
         printf("unit: %d of %d checks FAILED\n", failures, checks);

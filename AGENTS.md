@@ -8,9 +8,9 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：**阶段 0–24 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
+当前进度：**阶段 0–25 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
 每进程地址空间、libc、高内存与按需分页、文件流/管道/stdin/RTC、VBE 显示后端、
-fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH）。下一步由用户排；
+fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补全）。下一步由用户排；
 路线图见 `docs/ROADMAP.md`，设计散文按主题拆在 `docs/design/`（清单见下）。
 
 ## 0. 交接摘要（新会话先读这一段）
@@ -19,9 +19,10 @@ fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH）。下一�
   阶段 12–15 libc A1–A3、阶段 16（malloc free list + 错误码分段）、阶段 17–19
   （M7 高内存窗口、M7.5 终端回看、B2 按需分页）、阶段 20–21（C1 文件流、D1 管道、
   D2 stdin）、阶段 22–23（F1 VBE、G1 卷一致性 + 磁盘等待）、阶段 24（`/BIN`
-  只读程序目录、shell PATH 与隐式执行）。
-- **最近一次验证**：全量矩阵 **168/168**（FAT32，VBE 模式）、FAT16 同样全过，
-  `-Fast` 156/156，主机单测 133 条。
+  只读程序目录、shell PATH 与隐式执行）、阶段 25（用户侧 libc 补全：stdio/
+  time/math/signal + 新系统调用 seek/delete/rename/time/ticks）。
+- **最近一次验证**：全量矩阵 **173/173**（FAT32，VBE 模式）、FAT16 同样全过，
+  `-Fast` 161/161，主机单测 173 条。
 - **下一步**：由用户定。阶段 24 已完成并验证。可选的下一步：G2（文件写保护/
   原子写、日志式元数据）、文件 seek、按需加载（mmap 式）、更多设备（PIT 之外的
   时间源）。
@@ -47,7 +48,7 @@ mingw32-make clean              # 删 build/。**永远不要加 -j**（clean �
 mingw32-make run                # 构建 + QEMU 启动（FAT32 盘）
 mingw32-make run16              # 同上，FAT16 旧盘
 mingw32-make font               # 重新生成 kernel/drivers/font_8x16.c（需要本机 TTF）
-mingw32-make unit               # 主机侧单元测试（133 条，< 1 秒；也在 all 里）
+mingw32-make unit               # 主机侧单元测试（173 条，< 1 秒；也在 all 里）
 
 # 回归（必须用 powershell.exe 5.1 跑一次，见 §6 的 BOM 坑）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke_test.ps1
@@ -65,8 +66,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 场景 | 命令 | 耗时 |
 |------|------|------|
 | 改一处、只碰一条命令 | `-Only "tag,..."` | 十几秒 |
-| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（156 项） |
-| 阶段收尾（全量） | 不加参数 | ~6 分钟（168 项） |
+| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（161 项） |
+| 阶段收尾（全量） | 不加参数 | ~6 分钟（173 项） |
 
 `-Fast` = 跳过 `boot*`（开机横幅每次开机都一样）+ 满盘测试（`-SkipFill`）。
 `-Skip "tag,*pattern"` 可以显式排除任意 tag（支持 `*`）。
@@ -174,13 +175,26 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   中断门），不开中断键盘 IRQ1 永远进不来（踩过：程序卡在 "name? " 一个字符都收不到）。
   用户侧 `getchar()`/`gets()` 建在它上面。**后台进程不要读键盘**：它会把之后所有
   按键都抢过去（踩过：`spawn cat.exe` 无参数 -> cat 读 stdin -> 后面 15 条用例全崩）。
-- 用户侧文件流：`userlib/file.c`，`FILE` 来自 4 槽静态池（不是 malloc），512 字节
-  缓冲；**没有 fseek**（内核没有 SEEK），**stdin 还没有**（键盘还不是 fd）。
-  `stdout`/`stderr` 是控制台流（行缓冲）。
-- 用户侧 libc：`userlib/` 里 **string/ctype/stdlib/format/errors/alloc 是纯函数**（不 include syscall.h），
-  会被 `tools/unit_test.c` 链接进来测；`printf.c`/`malloc.c` 建在 `int 0x80` 上，
-  只能在 QEMU 里验。写新函数时先问"能不能写成纯函数"。程序链接开了
+- 用户侧文件流：`userlib/file.c`，`FILE` 来自 4 槽静态池（不是 malloc，
+  `stdin/stdout/stderr` 是预置的静态 `FILE*`），512 字节缓冲；`fseek/rewind/
+  fgetpos/fsetpos` 走 `SYS_SEEK`（whence 0/1/2），`ungetc`、`setvbuf`
+  （`_IOFBF/_IOLBF/_IONBF`）、`remove/rename`（`SYS_DELETE/SYS_RENAME`）、
+  `tmpfile`（根目录 `TMPnnnn.TMP`，**不自动删除**）。`stdout` 行缓冲、
+  `stderr` 不缓冲。
+- 用户侧 libc：`userlib/` 里 **string/ctype/stdlib/format/errors/alloc/time 是纯函数**（不 include syscall.h），
+  会被 `tools/unit_test.c` 链接进来测；`printf.c`/`malloc.c`/`file.c`/`timesys.c` 建在
+  `int 0x80` 上，只能在 QEMU 里验。写新函数时先问"能不能写成纯函数"。程序链接开了
   `-ffunction-sections` + `--gc-sections`，只把用到的函数带进 PE。
+  阶段 25 补全：`errno` 宏在 `userlib/errno.h`（映射到负的 `ULIB_ERR_*`，变量本身
+  早就在 `errors.c`），`time` 以 RTC 当 UTC、`time_t` 32 位（2038 后 `time()` 返回
+  -1），`math` 用 x87（无双精度库依赖，`|x|>1e9` 大参数三角没有 Payne–Hanek 归约），
+  `signal` 只有同步 `raise()`（`SIG_DFL` 以 128+n 退出，异步投递不做），`crt0` 调
+  `_exit(main())`（这样 `atexit` 会跑）。`process.c` 有 `atexit/getenv/system`。
+- **x87 状态是每进程的**：`process_t.fpu_state[112]`，`switch.asm` 的
+  `fpu_save/fpu_restore/fpu_init_state` 在 `sched_switch_to()` 里每次切换做；
+  `main.c` 启动用户态前清 CR0.EM/TS、置 MP（CR0 0x80010011 → 0x80010013）。
+  内核编译加 `-mno-80387`（**只能加给内核**，用户程序仍须能用 x87）；用户程序用
+  x87 时自己的控制字由 math.c 每次进出保存/恢复（0x037F）。
 - 用户程序 ABI：**PE32**，`ImageBase` 必须是 0x400000（加载器拒绝别的），入口取
   PE 头的 `AddressOfEntryPoint`；`program_entry` 不能 return，结束只能 `sys_exit()`。
   加载器在 `kernel/loader.c`（不实现重定位，`.reloc` 忽略）。程序侧一律链
@@ -203,9 +217,12 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   `shell_search_path` 保存，默认 `/BIN`，`path` 命令可改（运行期生效、不落盘）；
   内置命令优先，其次按 PATH 找 `name` / `name.exe`，所以 `hello` 与 `run hello.exe`
   等价。命令名与路径都忽略大小写。`argv[0]` 保持用户敲的词。
-- 系统调用：`int 0x80`，`eax`= 号（exit/write/open/read/close/brk/fwrite/pwrite），
-  返回值放 `eax`；`SYS_OPEN` 的 flags bit0 = 写（打开时先清空），只有写模式打开
-  的 fd 能 `SYS_PWRITE`；
+- 系统调用：`int 0x80`，`eax`= 号（1 exit / 2 write / 3 open / 4 read / 5 close /
+  6 brk / 7 fwrite / 8 pwrite / 9 pipe / 10 pipe_close / 11 read_in / 12 seek /
+  13 delete / 14 rename / 15 time / 16 ticks），返回值放 `eax`；
+  `SYS_OPEN` 的 flags 是 `SYS_O_RDONLY/WRONLY/RDWR/CREAT/TRUNC/APPEND`（裸 `1`
+  兼容旧的"新建/清空后写"）；`SYS_SEEK` 的 whence 0/1/2 = SET/CUR/END；fd 有
+  读/写方向（`proc_file_t.readable`）。
   负数错误码见 `kernel/include/syscall.h`。用户指针一律过
   `paging_user_range_ok()`（逐页查 PTE），不要写"范围检查"。
 
@@ -214,7 +231,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - **注释用中文，字符串字面量只能是 ASCII**：`tools/check_ascii.py` 每次构建都扫
   `kernel/` 与 `programs/` 的字符串（注释会被剥掉）。VGA 文本模式没有中文字形。
 - freestanding：没有 libc；`memset/memcpy/strlen` 在 `kernel/lib/string.c`。
-- 不要引入浮点/SSE（`-mno-sse -mno-mmx`）、不要用 `-fpic`、不要变构建标志
+- 不要引入 SSE（`-mno-sse -mno-mmx`）；内核还要 `-mno-80387`（用户程序可以用
+  x87，见 §4 的 FPU 状态）；不要用 `-fpic`、不要变构建标志
   （PE 镜像基址的 `--image-base` 花招是布局的一部分，见 `Makefile` 顶部）。
 - 文件按职责切，单文件 120–400 行；公开接口进 `kernel/include/*.h`，内部契约进
   `kernel/fs/fs_internal.h` 这类内部头。
@@ -292,6 +310,17 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
     `argv[start]` 本身是不是 `"|"`。
 27. **shell 内置命令查找用 `strcasecmp`**：原来 `find_command` 是 `strcmp`，
     `ECHO hi` 会答 `unknown command`，而路径与盘上的文件名都不区分大小写。
+- 28. **x87 状态必须按进程保存**：`fnsave` 写 108 字节（结构体留 112），
+    切换时 `fpu_save/fpu_restore`；不打开 FPU（清 CR0.EM/TS、置 MP）用户第一条
+    浮点指令就 `#NM`。内核加 `-mno-80387` 防止悄悄改用户 x87 状态。
+- 29. **`SYS_OPEN` 的裸 `1` 要按旧语义特判**：新 flags 里 `1` 是 `O_WRONLY`，旧
+    代码靠它表示"新建/清空"，所以 `flags == SYS_O_WRONLY` 特判成
+    WRONLY|CREAT|TRUNC；否则旧程序会打开失败。
+- 30. **`crt0` 必须调 `_exit` 而不是直接 `int 0x80`**：`atexit` 的处理器在
+    `exit()` 里跑，绕过它 `atexit` 永远不会执行。
+- 31. **`tmpfile` 不会自动删除**：根目录 `TMPnnnn.TMP` 要手动 `remove`。
+- 32. **`math.c` 的大参数三角**：只做 80 位 `2π` 的 `fprem1` 归约，没有
+    Payne–Hanek；`|x|>1e9` 起丢有效位。文件 1333 行，超出 120–400 行的约定。
 
 ## 7. 改哪里（recipe）
 
@@ -302,7 +331,7 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 | 写主机侧单元测试 | `tools/unit_test.c`；只测**纯函数**（无全局状态、不碰磁盘）。注意它**不能** include 主机头（内核 types.h 的 32 位 `size_t` 会和 libc 冲突），自己 `extern int printf`，编译时加 `-fno-builtin`；字符串函数直接链 `userlib/string.c`（内核那份会与它符号冲突） |
 | 改映射/加一段内存 | `kernel/mm/paging.c` 的 `build_tables()`；同时在 `kernel/mm/paging_test.c` 的探针表里加断言，并更新本文件的 §4 |
 | 改调度 / 加进程状态 | `kernel/proc.c`：`proc_tick`（每拍策略）、`sched_pick`/`sched_switch`（选择与切换）、`proc_exit`（收场）；栈布局在 `kernel/arch/switch.asm` |
-| 加系统调用（文件类） | `kernel/proc_file.c` 的 fd 表（`proc_fd_open_mode/read/write/close`）+ `kernel/syscall.c` 的 `handle_*`（用户指针要在那儿验） |
+| 加系统调用（文件类） | `kernel/proc_file.c` 的 fd 表（`proc_fd_open_flags/read/write/seek/close`）+ `kernel/syscall.c` 的 `handle_*`（用户指针要在那儿验） |
 | 改地址空间布局 | `kernel/mm/paging.c`（`build_tables` / `paging_create_user_space`）+ `kernel/mm/paging_test.c` 的探针表 + 本文件 §4 |
 | 改每拍要做的事 | `kernel/time.c` 的 `time_irq` 只加节拍，然后调 `proc_tick(regs)` |
 | 加 FAT 能力（rename/cp…） | `kernel/fs/`，公开接口走 `kernel/include/fat16.h`；`fs_finish()` 负责 `fat_sync()` |

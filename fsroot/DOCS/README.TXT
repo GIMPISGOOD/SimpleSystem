@@ -53,9 +53,15 @@ quote them) and are case insensitive:
 
 The programs are PE32 images linked at 0x400000, built from
 programs/: hello.exe prints, cat.exe reads this file, grep.exe and
-wc.exe stream stdin, and crash/fault/guard/spin deliberately
-misbehave. In every case only the program dies, the kernel keeps
-running.
+wc.exe stream stdin, libctest.exe self-checks the C library, and
+crash/fault/guard/spin deliberately misbehave. In every case only the
+program dies, the kernel keeps running.
+
+Programs link a small C library in userlib/: string, ctype, stdlib
+(malloc/calloc/realloc, rand, atexit, getenv, system), stdio (FILE,
+stdin/stdout/stderr, fseek, ungetc, tmpfile, remove, rename), time
+(UTC, 32-bit), math (x87), signal (raise only) and errno macros.
+There are no threads, fork/exec, sockets or asynchronous signals.
 
 Memory is paged per process: the kernel owns the first 4 MiB (1-4
 MiB is the low frame pool), each program gets its own 512 KiB window

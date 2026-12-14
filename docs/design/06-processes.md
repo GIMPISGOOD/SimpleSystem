@@ -140,12 +140,24 @@ paging_activate(kernel_directory)       切回来
 
 | 调用 | 号 | ebx | ecx | edx | 返回 |
 |------|----|-----|-----|-----|------|
-| `SYS_OPEN` | 3 | 路径指针 | flags（bit0 = 写） | — | fd，或负错误码 |
+| `SYS_OPEN` | 3 | 路径指针 | flags（`SYS_O_*`） | — | fd，或负错误码 |
 | `SYS_READ` | 4 | fd | 缓冲区 | 长度 | 读到的字节数，0 = EOF |
 | `SYS_CLOSE` | 5 | fd | — | — | 0 |
 | `SYS_BRK` | 6 | 新堆末尾（0 = 查询） | — | — | 新的堆末尾 |
 | `SYS_FWRITE` | 7 | 路径指针 | 数据 | 长度 | 0，或负错误码 |
 | `SYS_PWRITE` | 8 | fd | 数据 | 长度 | 写入字节数，或负错误码 |
+| `SYS_PIPE` | 9 | — | — | — | 管道号 |
+| `SYS_PIPE_CLOSE` | 10 | 管道号 | side（0 读/1 写） | — | 0 |
+| `SYS_READ_IN` | 11 | 缓冲区 | 长度 | — | 字节数，0 = 暂无，-1 = 管道 EOF |
+| `SYS_SEEK` | 12 | fd | 偏移 | whence（0/1/2） | 新偏移 |
+| `SYS_DELETE` | 13 | 路径指针 | — | — | 0 |
+| `SYS_RENAME` | 14 | 旧路径 | 新路径 | — | 0 |
+| `SYS_TIME` | 15 | — | — | — | Unix 秒（UTC） |
+| `SYS_TICKS` | 16 | — | — | — | 开机以来的节拍 |
+
+`SYS_OPEN` 的 flags（阶段 25 之后）是位组合：`SYS_O_RDONLY/WRONLY/RDWR` +
+`SYS_O_CREAT/TRUNC/APPEND`；裸 `1` 兼容旧的"新建/清空后写"。fd 记录
+`readable/writable`，读/写方向不对返回 `FS_ERR_ACCESS`。
 
 内核不缓存文件内容：fd 里只有路径、偏移和大小，每次 `SYS_READ` 走 `fs_read_at()`。
 `SYS_READ` 是内核**写**用户内存，所以缓冲区检查要 `need_write = 1`——比 `SYS_WRITE`

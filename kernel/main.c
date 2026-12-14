@@ -13,6 +13,8 @@
  *               因为中断整体是关的（最后那句 sti 才开始走表）
  *   ata/fs   -> 驱动文件系统
  *   program  -> 用 E820 确认程序窗口与用户栈确实可用，并确认它们在页表里
+ *   fpu      -> 清 CR0.EM/TS、置 MP，x87 指令才真的可用；必须在 proc 之前，
+ *               因为 proc_init() 就要用 fninit/fnsave 造 pid 0 的初始镜像
  *   proc     -> 把当前执行流登记成 pid 0（内核线程 = shell），后面才有"进程"可切
  *   sti      -> 最后才开中断，此时所有处理函数都已就绪
  */
@@ -97,6 +99,36 @@ static void report_display(void)
         kprintf("[ ok ] display: text %ux%u\n", DISPLAY_COLS, DISPLAY_ROWS);
     }
     console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+}
+
+/* ---------------------------------------------------------------------------
+ * x87 FPU 的硬件开关（CR0 的 EM/MP/TS 三位）
+ *
+ * 用户程序用 x87 做浮点，内核自己不做浮点；这三位决定 x87 指令是直接执行还是
+ * 陷入 #NM：
+ *   EM=0：x87 指令正常交给 FPU 执行（EM=1 时每条 x87 指令都会 #NM）
+ *   MP=1：WAIT/FWAIT 与 TS 联动（标准设置；本内核不做惰性切换，TS 恒 0）
+ *   TS=0：不做惰性上下文切换。每个进程的 x87 镜像由调度器显式 fnsave/frstor
+ *         （见 kernel/proc.c 的 sched_switch_to），不靠 #NM 按需保存。
+ *
+ * 只改这三位该清/该置的位，其余位（PG/PE/WP/ET…）原样保留——尤其 CR0.PG 正
+ * 开着分页，绝不能碰。QEMU 复位后 EM=0、TS=0 但 MP=0，这里统一成标准值，不
+ * 依赖固件/模拟器的默认状态。
+ *
+ * 必须在任何 fnsave/frstor/fninit 之前调用：proc_init() 就会 fpu_init_state()
+ * 造 pid 0 的初始镜像，用户进程首次执行前也要有 CR0.EM=0、TS=0。 */
+#define CR0_MP 0x00000002u
+#define CR0_EM 0x00000004u
+#define CR0_TS 0x00000008u
+
+static void fpu_enable(void)
+{
+    uint32_t value;
+
+    __asm__ __volatile__("mov %%cr0, %0" : "=r"(value));
+    value &= ~(CR0_EM | CR0_TS);
+    value |= CR0_MP;
+    __asm__ __volatile__("mov %0, %%cr0" : : "r"(value) : "memory");
 }
 
 void kernel_main(void)
@@ -205,6 +237,10 @@ void kernel_main(void)
         kprintf("       hint: the E820 map must cover the 512 KiB program window\n");
         kprintf("             at 0x400000 and the 64 KiB user stack at 0x7F0000.\n");
     }
+
+    /* x87 开关必须在 proc_init() 之前：proc_init 里的 fpu_init_state() 会执行
+     * fninit/fnsave，CR0.EM=1 或 TS=1 时会变成 #NM；也必须在首次进入用户态前。 */
+    fpu_enable();
 
     /* 把当前执行流登记成 pid 0：从这一刻起 shell 是"进程表里的内核线程"，
      * 能把自己阻塞在等键盘/等子进程上，把 CPU 让给 spawn 出去的程序。 */

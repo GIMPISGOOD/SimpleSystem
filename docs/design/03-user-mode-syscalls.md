@@ -30,13 +30,30 @@ program exited with status 0
 
 参数全走寄存器（照 Linux i386 的习惯），返回值放 `eax`：
 
-| 调用 | 号 | ebx | ecx | 返回 |
-|------|----|-----|-----|------|
-| `SYS_EXIT` | 1 | 退出码 | — | 不返回 |
-| `SYS_WRITE` | 2 | 缓冲区 | 长度 | 写入的字节数 |
+| 调用 | 号 | ebx | ecx | edx | 返回 |
+|------|----|-----|-----|-----|------|
+| `SYS_EXIT` | 1 | 退出码 | — | — | 不返回 |
+| `SYS_WRITE` | 2 | 缓冲区 | 长度 | — | 写入的字节数 |
+| `SYS_OPEN` | 3 | 路径 | flags（`SYS_O_*`） | — | fd，或负错误码 |
+| `SYS_READ` | 4 | fd | 缓冲区 | 长度 | 字节数，0 = EOF |
+| `SYS_CLOSE` | 5 | fd | — | — | 0 |
+| `SYS_BRK` | 6 | 新堆末尾（0 = 查询） | — | — | 堆末尾 |
+| `SYS_FWRITE` | 7 | 路径 | 数据 | 长度 | 0，或负错误码 |
+| `SYS_PWRITE` | 8 | fd | 数据 | 长度 | 字节数，或负错误码 |
+| `SYS_PIPE` | 9 | — | — | — | 管道号 |
+| `SYS_PIPE_CLOSE` | 10 | 管道号 | side（0 读/1 写） | — | 0 |
+| `SYS_READ_IN` | 11 | 缓冲区 | 长度 | — | 字节数，0 = 暂无，-1 = 管道 EOF |
+| `SYS_SEEK` | 12 | fd | 偏移 | whence（0/1/2） | 新偏移 |
+| `SYS_DELETE` | 13 | 路径 | — | — | 0 |
+| `SYS_RENAME` | 14 | 旧路径 | 新路径 | — | 0 |
+| `SYS_TIME` | 15 | — | — | — | Unix 秒（UTC），或 -1 |
+| `SYS_TICKS` | 16 | — | — | — | 开机以来的节拍（100 Hz） |
 
-错误统一为负数：`SYS_ERR_INVALID = -1`（未知调用号）、`SYS_ERR_FAULT = -2`
-（缓冲区越界），用户程序判断 `< 0` 即可。内核不会直接相信用户指针：缓冲区必须
+`SYS_OPEN` 的 flags 是位组合：`SYS_O_RDONLY/WRONLY/RDWR`（低 2 位模式）、
+`SYS_O_CREAT=4`、`SYS_O_TRUNC=8`、`SYS_O_APPEND=16`；旧程序用的裸 `1` 特判成
+WRONLY|CREAT|TRUNC。错误码分段：系统调用自身 -201（未知调用）..-203（fd 无效）、
+FS -101..-111、进程 -301..-304、加载 -401；`errno` 宏在 `userlib/errno.h`
+（`E*` 映射到这些负数）。用户程序判断 `< 0` 即可。内核不会直接相信用户指针：缓冲区必须
 整个落在程序自己的地址范围里（镜像窗口 `0x400000` 起 512 KiB，或用户栈
 `0x7F0000`~`0x800000`），否则拒绝——`write to kernel memory rejected: yes`
 那一行就是拿内核地址 `0x9000` 试出来的。
@@ -55,7 +72,8 @@ sys_exit(0);
    `AddressOfEntryPoint` 决定，内核不再信"文件第一个字节"；
 2. 入口签名是 `void program_entry(void)`，并且**不能 return**：用户栈上没有返回
    地址，`ret` 只会跳到垃圾地址。结束程序只能调用 `sys_exit()`；
-3. 系统调用有 `exit` / `write` / `open` / `read` / `close`；没有 libc、没有堆；
+3. 系统调用有 exit/write/open/read/close/brk/fwrite/pwrite/pipe/read_in/seek/
+   delete/rename/time/ticks；用户侧 libc 在 `userlib/`（阶段 25 补全，见 10-userlib.md）；
 4. `.bss` 由 PE 的 `VirtualSize > SizeOfRawData` 表达，内核加载时补零。
 
 ## 用户态出错会怎样

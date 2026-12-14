@@ -57,11 +57,14 @@ static void put_repeat(formatter_t *out, char ch, int count)
     }
 }
 
-/* 无符号数的 N 进制输出，按 width 补 fill（fill 为 '0' 时符号已经先打过了） */
+/* 无符号数的 N 进制输出，按 width 补 fill（fill 为 '0' 时符号已经先打过了）。
+ * upper 只影响 16 进制（%X 用大写 A-F；%x 与 %p 用小写）。 */
 static void put_number(formatter_t *out, uint32_t value, uint32_t base,
-                       int width, char fill, int left_align)
+                       int width, char fill, int left_align, int upper)
 {
-    static const char digits[] = "0123456789abcdef";
+    static const char lower_digits[] = "0123456789abcdef";
+    static const char upper_digits[] = "0123456789ABCDEF";
+    const char *digits = upper ? upper_digits : lower_digits;
     char temp[32];
     int count = 0;
 
@@ -140,29 +143,31 @@ size_t format_run(format_write_fn write, void *context,
                 if (width > 0) {
                     width--;                /* 符号占一位，剩下的位数才是数字 */
                 }
-                put_number(&out, (uint32_t)(-value), 10, width, fill, left_align);
+                /* 用无符号取负，INT_MIN 也不会触发有符号溢出 */
+                put_number(&out, (uint32_t)0u - (uint32_t)value, 10, width, fill,
+                           left_align, 0);
             } else {
-                put_number(&out, (uint32_t)value, 10, width, fill, left_align);
+                put_number(&out, (uint32_t)value, 10, width, fill, left_align, 0);
             }
             break;
         }
         case 'u': {
             uint32_t value = is_long ? (uint32_t)__builtin_va_arg(args, unsigned long)
                                      : __builtin_va_arg(args, uint32_t);
-            put_number(&out, value, 10, width, fill, left_align);
+            put_number(&out, value, 10, width, fill, left_align, 0);
             break;
         }
         case 'x':
         case 'X': {
             uint32_t value = is_long ? (uint32_t)__builtin_va_arg(args, unsigned long)
                                      : __builtin_va_arg(args, uint32_t);
-            put_number(&out, value, 16, width, fill, left_align);
+            put_number(&out, value, 16, width, fill, left_align, *cursor == 'X');
             break;
         }
         case 'p': {
             put(&out, '0');
             put(&out, 'x');
-            put_number(&out, __builtin_va_arg(args, uint32_t), 16, 8, '0', 0);
+            put_number(&out, __builtin_va_arg(args, uint32_t), 16, 8, '0', 0, 0);
             break;
         }
         case 'c': {

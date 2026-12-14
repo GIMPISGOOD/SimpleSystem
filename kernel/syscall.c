@@ -14,6 +14,8 @@
 #include "pipe.h"
 #include "proc.h"
 #include "program.h"
+#include "rtc.h"
+#include "time.h"
 #include "types.h"
 
 /* 用户缓冲区必须整段落在 ring 3 可访问的页里（页表项的 U 位）。
@@ -55,8 +57,16 @@ static int handle_open(uint32_t user_path, uint32_t flags)
     if (!copy_user_string(user_path, path, sizeof(path))) {
         return SYS_ERR_FAULT;
     }
-    /* flags 只有一位有意义：bit0 = 写（新建/清空）。其余位先忽略。 */
-    return proc_fd_open_mode(path, (int)(flags & 1u));
+    /* flags 的完整语义（access 位、CREAT/TRUNC/APPEND、裸 1 的旧 ABI 兼容）
+     * 在 proc_fd_open_flags 里统一翻译，定义见 kernel/include/syscall.h。 */
+    return proc_fd_open_flags(path, flags);
+}
+
+/* seek(fd, offset, whence)：offset 是 int32_t（可为负），whence 0 SET / 1 CUR /
+ * 2 END。成功返回新位置（>= 0），错误码约定见 proc_fd_seek 的注释。 */
+static int handle_seek(int fd, int32_t offset, int whence)
+{
+    return proc_fd_seek(fd, offset, whence);
 }
 
 static int handle_read(uint32_t fd, uint32_t buffer, uint32_t length)
@@ -144,6 +154,34 @@ static int handle_fwrite(uint32_t user_path, uint32_t buffer, uint32_t length)
     return fs_write(path, (const void *)(uintptr_t)buffer, length);
 }
 
+/* 删除文件：路径从用户空间拷进内核再调 fs_delete（只读文件/目录/只读父目录
+ * 由 FS 层按 FS_ERR_* 拒绝，这里原样返回）。 */
+static int handle_delete(uint32_t user_path)
+{
+    char path[FS_PATH_MAX];
+
+    if (!copy_user_string(user_path, path, sizeof(path))) {
+        return SYS_ERR_FAULT;
+    }
+    return fs_delete(path);
+}
+
+/* 改名：旧路径与新路径都来自用户空间，两次都过 copy_user_string；验证失败
+ * 返回 SYS_ERR_FAULT，不碰磁盘。 */
+static int handle_rename(uint32_t user_old_path, uint32_t user_new_path)
+{
+    char old_path[FS_PATH_MAX];
+    char new_path[FS_PATH_MAX];
+
+    if (!copy_user_string(user_old_path, old_path, sizeof(old_path))) {
+        return SYS_ERR_FAULT;
+    }
+    if (!copy_user_string(user_new_path, new_path, sizeof(new_path))) {
+        return SYS_ERR_FAULT;
+    }
+    return fs_rename(old_path, new_path);
+}
+
 static int handle_close(uint32_t fd)
 {
     return proc_fd_close((int)fd);
@@ -176,6 +214,31 @@ static int handle_write(uint32_t buffer, uint32_t length)
         console_putc(text[i]);
     }
     return (int)length;
+}
+
+/* SYS_TIME：读 RTC，字段当 UTC 转 Unix 秒（RTC 的两位年份在 rtc_read 里已经
+ * 按 2000..2099 展开）。RTC 读失败或时间超出 32 位有符号 time_t 都返回 -1，
+ * 用户侧 time() 会把它当 (time_t)-1 失败。 */
+static int handle_time(void)
+{
+    rtc_time_t now;
+    int32_t seconds;
+
+    if (rtc_read(&now) != 0) {
+        return -1;
+    }
+    if (rtc_unix_time(&now, &seconds) != 0) {
+        return -1;
+    }
+    return (int)seconds;
+}
+
+/* SYS_TICKS：开机以来的 PIT 节拍（100 Hz）。用户侧 sys_ticks 按 uint32_t 读，
+ * 这里转 int 只是走统一返回值通道：约 248 天后当作 int 是负数，但位模式不变；
+ * 约 497 天后 uint32 回绕（玩具系统不打算跑那么久）。 */
+static int handle_ticks(void)
+{
+    return (int)time_ticks();
 }
 
 /* isr_dispatch() 调到这里时，栈帧属于“用户态进来的中断”，
@@ -220,6 +283,23 @@ static int syscall_dispatch(registers_t *regs)
         break;
     case SYS_PWRITE:
         regs->eax = (uint32_t)handle_pwrite(regs->ebx, regs->ecx, regs->edx);
+        break;
+    case SYS_SEEK:
+        /* ebx = fd，ecx = int32_t offset（可为负），edx = whence（0/1/2） */
+        regs->eax = (uint32_t)handle_seek((int)regs->ebx, (int32_t)regs->ecx,
+                                          (int)regs->edx);
+        break;
+    case SYS_DELETE:
+        regs->eax = (uint32_t)handle_delete(regs->ebx);
+        break;
+    case SYS_RENAME:
+        regs->eax = (uint32_t)handle_rename(regs->ebx, regs->ecx);
+        break;
+    case SYS_TIME:
+        regs->eax = (uint32_t)handle_time();
+        break;
+    case SYS_TICKS:
+        regs->eax = (uint32_t)handle_ticks();
         break;
     default:
         regs->eax = (uint32_t)SYS_ERR_INVALID;

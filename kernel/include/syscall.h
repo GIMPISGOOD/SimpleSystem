@@ -23,7 +23,7 @@
 /* ---- 调用号 ---- */
 #define SYS_EXIT   1       /* exit(status)：结束程序，status 成为 run 命令看到的退出码 */
 #define SYS_WRITE  2       /* write(buffer, length)：输出 length 个字节，不认 '\0' */
-#define SYS_OPEN   3       /* open(path, flags)：flags 0 = 只读，1 = 写（新建/清空） */
+#define SYS_OPEN   3       /* open(path, flags)：flags 见下面的 SYS_O_* */
 #define SYS_READ   4       /* read(fd, buffer, length)：顺序读，返回字节数，0 = EOF */
 #define SYS_CLOSE  5       /* close(fd) */
 #define SYS_BRK    6       /* brk(address)：堆末尾推到 address，返回新的末尾（0 = 查询） */
@@ -32,12 +32,32 @@
 #define SYS_PIPE     9     /* pipe()：新建一个管道，返回 0..3（-1 = 槽位满了） */
 #define SYS_PIPE_CLOSE 10  /* pipe_close(id, side)：side 0 = 读端，1 = 写端 */
 #define SYS_READ_IN  11    /* read_in(buffer, length)：从 stdin 管道读（0 = 暂无数据） */
+#define SYS_SEEK   12      /* seek(fd, offset, whence)：0 SET / 1 CUR / 2 END，返回新位置 */
+#define SYS_DELETE 13      /* delete(path)：删除文件（等价 fs_delete） */
+#define SYS_RENAME 14      /* rename(old_path, new_path)：改名（等价 fs_rename） */
+#define SYS_TIME   15      /* time()：RTC 的 Unix 秒（失败 < 0） */
+#define SYS_TICKS  16      /* ticks()：开机以来的 PIT 节拍数（100 Hz） */
+
+/* ---- SYS_OPEN 的 flags ----
+ *
+ * 低两位是打开模式，其余是动作位，和 stdio 的 fopen 模式一一对应：
+ *   "r"  = READ                    "w"  = WRONLY | CREAT | TRUNC
+ *   "a"  = WRONLY | CREAT | APPEND "r+" = RDWR
+ *   "w+" = RDWR | CREAT | TRUNC    "a+" = RDWR | CREAT | APPEND
+ * 兼容老代码：`flags == SYS_O_WRONLY`（即裸 1）仍按"新建/清空后写"处理。 */
+#define SYS_O_RDONLY   0u
+#define SYS_O_WRONLY   1u
+#define SYS_O_RDWR     2u
+#define SYS_O_ACCESS   3u   /* 模式位掩码 */
+#define SYS_O_CREAT    4u
+#define SYS_O_TRUNC    8u
+#define SYS_O_APPEND   16u
 
 /* ---- 错误码 ---- */
 #define SYS_ERR_INVALID -201   /* 不认识的调用号 */
 #define SYS_ERR_FAULT -202   /* 缓冲区不在程序自己的地址范围里 */
 #define SYS_ERR_NO_FD -203   /* fd 无效或进程的文件表满了 */
-/* 其余负数原样来自文件系统（FS_ERR_NOT_FOUND = -1 之类），用户只看 < 0 即可 */
+/* 其余负数原样来自文件系统（FS_ERR_NOT_FOUND = -101 之类），用户只看 < 0 即可 */
 
 /* ---- 内核侧：安装 int 0x80 的门与处理函数 ---- */
 /* 返回 0 = 门已装好且确认是中断门（系统调用在 IF=0 下执行）；
@@ -112,11 +132,73 @@ static inline int sys_open_write(const char *path)
 
     __asm__ __volatile__("int $0x80"
                          : "=a"(result)
-                         : "a"(SYS_OPEN), "b"(path), "c"(1u)
+                         : "a"(SYS_OPEN), "b"(path),
+                           "c"(SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC)
                          : "memory");
     if (result < 0) {
         errno = result;
     }
+    return result;
+}
+
+static inline int sys_seek(int fd, int offset, int whence)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_SEEK), "b"(fd), "c"(offset), "d"(whence)
+                         : "memory");
+    if (result < 0) {
+        errno = result;
+    }
+    return result;
+}
+
+static inline int sys_delete(const char *path)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_DELETE), "b"(path)
+                         : "memory");
+    if (result < 0) {
+        errno = result;
+    }
+    return result;
+}
+
+static inline int sys_rename(const char *old_path, const char *new_path)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_RENAME), "b"(old_path), "c"(new_path)
+                         : "memory");
+    if (result < 0) {
+        errno = result;
+    }
+    return result;
+}
+
+static inline int sys_time(void)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(SYS_TIME) : "memory");
+    if (result < 0) {
+        errno = result;
+    }
+    return result;
+}
+
+static inline uint32_t sys_ticks(void)
+{
+    uint32_t result;
+
+    __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(SYS_TICKS) : "memory");
     return result;
 }
 

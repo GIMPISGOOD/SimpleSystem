@@ -21,4 +21,13 @@ typedef struct {
 int rtc_init(void);
 int rtc_read(rtc_time_t *out);
 
+/* 把 rtc_time_t 的字段当 UTC 转成 Unix 秒（自 1970-01-01 00:00:00 起，不含
+ * 闰秒和时区；RTC 的两位年份在 rtc_read 里已经按 2000..2099 展开）。
+ * 接受年份 2000..2099（RTC 能给出的范围），并校验月/日（含闰年 2 月 29 日）
+ * /时/分/秒。
+ * 返回 0 = 成功并写入 *out；-1 = 字段非法，或结果超出 32 位有符号 time_t
+ * （即晚于 2038-01-19 03:14:07 UTC；SYS_TIME 的 int 返回值放不下，按失败处理，
+ * 不让用户拿到一个负数再当成错误码）。 */
+int rtc_unix_time(const rtc_time_t *time, int32_t *out);
+
 #endif /* KERNEL_RTC_H */

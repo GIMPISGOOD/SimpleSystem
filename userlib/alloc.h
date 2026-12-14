@@ -46,6 +46,10 @@ void *alloc_alloc(allocator_t *heap, size_t size);
 /* 释放。返回 1 = 成功；0 = 指针不在这个区域里（野指针/重复释放） */
 int alloc_free(allocator_t *heap, void *pointer);
 
+/* 查询一个已分配指针的载荷字节数（realloc 用）。
+ * 返回 1 = 指针有效且已分配（*size 写出载荷大小）；0 = 野指针/已释放/越界。 */
+int alloc_size(const allocator_t *heap, const void *pointer, size_t *size);
+
 /* 统计：空闲字节（不含块头）与已用字节（载荷），主要给测试和 info 用 */
 size_t alloc_free_bytes(const allocator_t *heap);
 size_t alloc_used_bytes(const allocator_t *heap);

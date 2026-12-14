@@ -32,6 +32,10 @@
 /* kernel/arch/switch.asm */
 extern void switch_to(uint32_t *save_esp, uint32_t load_esp);
 extern void proc_bootstrap(void);
+/* x87 上下文原语：fnsave/frstor 的 108 字节镜像，见 switch.asm 顶部注释 */
+extern void fpu_save(void *state);
+extern void fpu_restore(const void *state);
+extern void fpu_init_state(void *state);
 
 
 static process_t  table[PROC_MAX];
@@ -104,6 +108,33 @@ static void sched_activate(process_t *next)
     paging_activate(next->directory);
 }
 
+/* 真正的切走：x87 状态 + 内核栈一起换。
+ *
+ * 顺序必须是"先存 prev、再装 next、最后才 switch_to"：
+ *   - fpu_save 把当前 x87 存进 prev 的 PCB 并复位 x87；
+ *   - fpu_restore 把 next 的镜像装进 CPU。必须在 switch_to 之前，因为新进程
+ *     第一次被切进来时 switch_to 的 ret 直接落到 proc_bootstrap，不会回到这里；
+ *     被恢复的进程则是从 switch_to 的 ret 接着往下跑，之后到 iretd 之间也没有
+ *     浮点指令，所以装好的状态会原样留到用户态；
+ *   - switch_to 自己只换栈、eflags 和被调用者保存寄存器，不碰 x87。
+ *
+ * 这一段用 cli 包住：fpu_save/fpu_restore 必须成对且原子地完成——pid 0 从
+ * proc_idle 里切走时 IF=1，如果在中间被中断再调度一次，就会把 A 的 x87 存进
+ * B 的槽。切回来之后把调用者原来的 IF 还回去，和 switch_to 原本"保存/恢复
+ * eflags"的语义一致。内核的 x87 状态只在这个调度切换点保存一次，中断/异常
+ * 路径不重复保存。 */
+static void sched_switch_to(process_t *prev, process_t *next)
+{
+    uint32_t flags = cpu_flags();
+
+    cpu_cli();
+    sched_activate(next);
+    fpu_save(&prev->fpu_state);
+    fpu_restore(&next->fpu_state);
+    switch_to(&prev->esp, next->esp);
+    cpu_restore_flags(flags);
+}
+
 /* 主动让出：proc_current 变 READY，切给下一个；没有别人就原地继续（续满时间片） */
 static void sched_switch(void)
 {
@@ -116,8 +147,7 @@ static void sched_switch(void)
         return;
     }
     prev->state = PROC_READY;
-    sched_activate(next);
-    switch_to(&prev->esp, next->esp);
+    sched_switch_to(prev, next);
 }
 
 /* proc_current 已经不可运行（BLOCKED / EXITED）：必须切走，没有可运行的就是内核 bug */
@@ -135,8 +165,8 @@ static void sched_switch_away(void)
             cpu_hlt();
         }
     }
-    sched_activate(next);
-    switch_to(&prev->esp, next->esp);       /* 永不返回：prev 不会再被调度 */
+    /* EXITED 的 prev 不会再回来；BLOCKED 的 pid 0 被叫醒后会从这个 switch_to 返回 */
+    sched_switch_to(prev, next);
 }
 
 /* 叫醒可能在 wait 里的 pid 0 */
@@ -207,6 +237,11 @@ void proc_init(void)
     table[0].stack_top = KERNEL_STACK_TOP;
     table[0].slice = PROC_SLICE_TICKS;
     copy_text(table[0].name, "shell", PROC_NAME_MAX);
+
+    /* pid 0 的 x87 初始镜像：内核线程不做浮点，但每次切走都要 fnsave 一份、
+     * 切回来要 frstor，所以先用 fninit 造一份合法的默认状态。必须在 proc_init
+     * 之前把 CR0.EM/TS 清掉（见 main.c 的 fpu_enable）。 */
+    fpu_init_state(&table[0].fpu_state);
 
     proc_current = &table[0];
     gdt_set_kernel_stack(KERNEL_STACK_TOP);
@@ -360,6 +395,11 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
     memset(p->fds, 0, sizeof(p->fds));
     p->pipe_in = -1;
     p->pipe_out = -1;
+    /* 新进程第一次被调度前必须有一份合法的 x87 镜像（fninit 的默认状态）：
+     * 必须在 p->state = PROC_READY 之前——READY 之后调度器就可能把 CPU 切给它。
+     * proc_spawn 只在 pid 0（shell）里调用；fpu_init_state 会把当前 CPU 的 x87
+     * 复位成默认值，而 pid 0 不做浮点，所以不会丢任何用户状态。 */
+    fpu_init_state(&p->fpu_state);
     p->state = PROC_READY;
     p->user = 1;
     p->status = 0;

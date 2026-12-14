@@ -184,6 +184,30 @@ int alloc_free(allocator_t *heap, void *pointer)
     return 1;
 }
 
+int alloc_size(const allocator_t *heap, const void *pointer, size_t *size)
+{
+    if (pointer == NULL || heap == NULL || heap->head == NULL || heap->arena == NULL) {
+        return 0;
+    }
+
+    const alloc_block_t *block =
+        (const alloc_block_t *)((const uint8_t *)pointer - sizeof(alloc_block_t));
+    const uint8_t *start = heap->arena;
+    const uint8_t *end = heap->arena + heap->arena_size;
+
+    if ((const uint8_t *)block < start ||
+        (const uint8_t *)block + sizeof(alloc_block_t) > end) {
+        return 0;
+    }
+    if (block->magic != ALLOC_MAGIC || block_is_free(block)) {
+        return 0;
+    }
+    if (size != NULL) {
+        *size = block_size(block);
+    }
+    return 1;
+}
+
 size_t alloc_free_bytes(const allocator_t *heap)
 {
     size_t total = 0;

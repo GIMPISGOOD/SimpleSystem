@@ -227,3 +227,18 @@ void *bsearch(const void *key, const void *base, size_t count, size_t size,
     }
     return NULL;
 }
+
+/* 随机数：线性同余（glibc 的经典参数），状态在 .bss，进程私有。
+ * 返回 0..RAND_MAX（这里 RAND_MAX 取 32767，15 位），足够玩具程序用。 */
+static unsigned int random_state = 1;
+
+void srand(unsigned int seed)
+{
+    random_state = seed;
+}
+
+int rand(void)
+{
+    random_state = random_state * 1103515245u + 12345u;
+    return (int)((random_state >> 16) & 0x7FFFu);
+}
