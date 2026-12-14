@@ -15,6 +15,10 @@ PowerShell 构建，走的都是**同一份**检查，不会出现"某个入口�
 与两张页表必须 4 KiB 对齐并且互不重叠。前一条是"镜像长大到压住 guard 页"，
 后两条是"CR3 装了个错位的表"——两者在运行期都只会表现为黑屏或莫名的 #PF。
 
+显示字符镜像（0x83000 起）还占着低内存的一段固定区间：内核镜像末端不能越过
+DISPLAY_MIRROR_BASE，镜像末端也不能越过 guard 页。.bss 长进镜像会被滚屏写坏
+（实测：tick_count 落进镜像第 17 行，tick 命令永远等不到时间）。
+
 数据盘还有一条（阶段 3 加的）：解析镜像自己的分区表与 BPB，断言
 volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相矛盾。
 分区偏移算错是"全部 LBA 一起错"的故障，在构建期抓住比在 QEMU 里猜便宜得多。
@@ -198,6 +202,24 @@ def cmd_kernel(boot_asm, elf, binary, paging_header=None):
             raise LayoutError("kernel image ends at 0x%04X, past the kernel stack"
                               " guard page 0x%04X (raise the guard or shrink .bss)"
                               % (sections_end, guard))
+        # 字符网格镜像固定在 display.h 的 DISPLAY_MIRROR_BASE：.bss/.data 长过
+        # 镜像起点会被滚屏写坏（踩过：tick_count 在镜像第 17 行，tick 卡死）。
+        display_header = os.path.join(os.path.dirname(paging_header), "display.h")
+        mirror = header_constant(display_header, "DISPLAY_MIRROR_BASE")
+        mirror_bytes = header_constant(display_header, "DISPLAY_MIRROR_BYTES")
+        if mirror % PAGE_BYTES != 0 or mirror_bytes <= 0:
+            raise LayoutError("invalid display mirror 0x%04X + %d bytes"
+                              % (mirror, mirror_bytes))
+        if sections_end > mirror:
+            raise LayoutError("kernel image ends at 0x%04X, past the display mirror"
+                              " base 0x%04X (shrink .bss or move the mirror)"
+                              % (sections_end, mirror))
+        if mirror + mirror_bytes > guard:
+            raise LayoutError("display mirror 0x%04X-0x%04X overlaps the kernel stack"
+                              " guard page 0x%04X"
+                              % (mirror, mirror + mirror_bytes, guard))
+        print("      display mirror 0x%04X-0x%04X (%d bytes), below guard 0x%04X"
+              % (mirror, mirror + mirror_bytes, mirror_bytes, guard))
         usable = KERNEL_STACK_TOP - guard - PAGE_BYTES
         print("      kernel stack 0x%04X-0x%04X = %d KiB, guard page at 0x%04X"
               % (guard + PAGE_BYTES, KERNEL_STACK_TOP, usable // 1024, guard))

@@ -39,7 +39,7 @@ param(
     # -Mode text|vbe：用哪种显示后端跑这一轮。
     #   vbe  = -vga std（有 Bochs dispi，内核切开机就进 1024x768 像素模式）
     #   text = -vga cirrus（没有 dispi，vbe_probe() 失败，内核留在 80x25 文本）
-    # 同一份用例两种模式都该绿：镜像在 0x80000，读屏方式与后端无关。
+    # 同一份用例两种模式都该绿：镜像在 0x83000，读屏方式与后端无关。
     [ValidateSet("text", "vbe")]
     [string]$Mode = "vbe"
 )
@@ -254,7 +254,7 @@ function Send-Line([string]$text) {
 function Save-Screen([string]$tag) {
     $path = Join-Path $tempDir "vga_$tag.bin"
     Remove-Item $path -ErrorAction SilentlyContinue
-    $writer.WriteLine("pmemsave 0x80000 4000 $path")
+    $writer.WriteLine("pmemsave 0x83000 4000 $path")
     Start-Sleep -Milliseconds 300
     Clear-Buffer
     return (Read-ScreenText $path)
