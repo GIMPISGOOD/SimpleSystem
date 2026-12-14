@@ -27,7 +27,7 @@ volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相�
 不匹配都会变成乱码。中文写在注释和文档里就够了。
 
 子命令:
-    kernel  <boot.asm> <kernel.elf> <kernel.bin> [<paging.h>]
+    kernel  <boot.asm> <kernel.elf> <kernel.bin> [<paging.h> [<layout.json>]]
     program <program.exe> <expected-image-base>
     boot    <boot.bin> <kernel.bin> <kernel-base>
     disk    <disk.img>
@@ -35,6 +35,7 @@ volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相�
 退出码: 0 = 全部通过，1 = 断言失败
 """
 
+import json
 import os
 import re
 import struct
@@ -173,7 +174,7 @@ def check_paging_symbols(elf):
           % ", ".join("%s@0x%04X" % (name, address) for name, address in ordered))
 
 
-def cmd_kernel(boot_asm, elf, binary, paging_header=None):
+def cmd_kernel(boot_asm, elf, binary, paging_header=None, layout_path=None):
     base = kernel_base(boot_asm)
     text_vma = check_text_is_entry(elf, base, "kernel")
     if text_vma != base:
@@ -189,12 +190,16 @@ def cmd_kernel(boot_asm, elf, binary, paging_header=None):
     print("      kernel.bin %d bytes, covers up to 0x%04X (zero-filled .bss included)"
           % (actual, sections_end))
 
+    guard = None
+    mirror = None
+    mirror_bytes = None
     if paging_header is None:
         print("      (paging layout checks skipped: pass kernel/include/paging.h)")
     else:
         # 内核镜像不能长进 guard 页：那一页是故意不映射的，镜像盖上去之后
         # 分页一打开，内核自己就落在未映射的地址上。
         guard = header_constant(paging_header, "KERNEL_STACK_GUARD")
+        # （guard 在后面的最小余量断言与 layout.json 里都要用）
         if not 0 < guard < KERNEL_STACK_TOP:
             raise LayoutError("KERNEL_STACK_GUARD 0x%04X is not below the stack top 0x%04X"
                               % (guard, KERNEL_STACK_TOP))
@@ -229,6 +234,27 @@ def cmd_kernel(boot_asm, elf, binary, paging_header=None):
         raise LayoutError("kernel image ends at 0x%04X, past the boot stack top 0x%04X"
                           " (the stack would overwrite kernel data)"
                           % (sections_end, KERNEL_STACK_TOP))
+
+    if layout_path is not None:
+        if guard is None or mirror is None or mirror_bytes is None:
+            raise LayoutError("layout JSON needs the paging header for guard/mirror values")
+        layout = {
+            "kernel_base": base,
+            "kernel_end": sections_end,
+            "kernel_bytes": actual,
+            "kernel_guard": guard,
+            "kernel_headroom": guard - sections_end,
+            "display_mirror_base": mirror,
+            "display_mirror_bytes": mirror_bytes,
+        }
+        try:
+            with open(layout_path, "w", encoding="utf-8", newline="\n") as handle:
+                json.dump(layout, handle, indent=2)
+                handle.write("\n")
+        except OSError as error:
+            raise LayoutError("cannot write layout JSON %s: %s" % (layout_path, error))
+        print("      layout JSON: %s (mirror 0x%04X, headroom %d bytes)"
+              % (layout_path, mirror, guard - sections_end))
 
 
 def parse_pe(path):
@@ -611,7 +637,7 @@ def cmd_disk(image):
 
 
 COMMANDS = {
-    "kernel": (cmd_kernel, (3, 4)),
+    "kernel": (cmd_kernel, (3, 4, 5)),
     "program": (cmd_program, (2,)),
     "boot": (cmd_boot, (3,)),
     "disk": (cmd_disk, (1,)),

@@ -39,13 +39,23 @@ param(
     # -Mode text|vbe：用哪种显示后端跑这一轮。
     #   vbe  = -vga std（有 Bochs dispi，内核切开机就进 1024x768 像素模式）
     #   text = -vga cirrus（没有 dispi，vbe_probe() 失败，内核留在 80x25 文本）
-    # 同一份用例两种模式都该绿：镜像在 0x83000，读屏方式与后端无关。
+    # 同一份用例两种模式都该绿：镜像地址来自 build/layout.json，读屏方式与后端无关。
     [ValidateSet("text", "vbe")]
     [string]$Mode = "vbe"
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
+
+# 构建产物 build/layout.json 是布局的唯一来源：字符镜像地址/大小都从它读，
+# 脚本里不再写死地址（以前写死 0x83000，内核一改布局就可能读到别的变量）。
+$layoutPath = Join-Path $root "build\layout.json"
+if (-not (Test-Path $layoutPath)) {
+    throw "缺少布局产物: $layoutPath（请先运行 build.ps1 或 mingw32-make）"
+}
+$layout = Get-Content -Raw -Encoding UTF8 $layoutPath | ConvertFrom-Json
+$mirrorBase = [uint32]$layout.display_mirror_base
+$mirrorBytes = [int]$layout.display_mirror_bytes
 
 if (-not $Iso)  { $Iso  = Join-Path $root "build\system.iso" }
 if (-not $Disk) { $Disk = Join-Path $root "build\disk.img" }
@@ -254,7 +264,7 @@ function Send-Line([string]$text) {
 function Save-Screen([string]$tag) {
     $path = Join-Path $tempDir "vga_$tag.bin"
     Remove-Item $path -ErrorAction SilentlyContinue
-    $writer.WriteLine("pmemsave 0x83000 4000 $path")
+    $writer.WriteLine(("pmemsave 0x{0:X} {1} {2}" -f $mirrorBase, $mirrorBytes, $path))
     Start-Sleep -Milliseconds 300
     Clear-Buffer
     return (Read-ScreenText $path)

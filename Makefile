@@ -31,6 +31,7 @@ PROGDIR  := $(BUILD)/programs
 
 KERNEL_ELF := $(BUILD)/kernel.elf
 KERNEL_BIN := $(BUILD)/kernel.bin
+LAYOUT_JSON := $(BUILD)/layout.json
 BOOT_BIN   := $(BUILD)/boot.bin
 DISK_IMG   := $(BUILD)/disk.img
 DISK16_IMG := $(BUILD)/disk16.img
@@ -83,7 +84,7 @@ LINK_OBJ := $(ENTRY_OBJ) $(ARCH_OBJ) $(KERNEL_OBJ)
 
 .PHONY: all lint unit clean run run16 font help FORCE
 
-all: lint unit $(ISO) $(DISK_IMG) $(DISK16_IMG)
+all: lint unit $(LAYOUT_JSON) $(ISO) $(DISK_IMG) $(DISK16_IMG)
 	@echo.
 	@echo 构建完成:
 	@echo   镜像   : $(ISO)
@@ -151,11 +152,17 @@ $(KERNEL_ELF): $(LINK_OBJ) | $(BUILD)
 # boot.asm 也是依赖：它里面的 KERNEL_BASE 是断言的一半，改了就要重新校验，
 # 否则只能等到 boot.bin 的大小断言才暴露出来（信息不够直接）。
 # paging.h 同理：KERNEL_STACK_GUARD 改了之后，镜像末端与 guard 的关系要重新验。
-$(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm kernel/include/paging.h
+$(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm kernel/include/paging.h kernel/include/display.h tools/check_layout.py
 	@echo   OBJCOPY kernel.bin
 	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents $< $(BUILD)/kernel.stage.elf
 	@$(OBJCOPY) -O binary $(BUILD)/kernel.stage.elf $@
 	@$(PYTHON) tools/check_layout.py kernel boot/boot.asm $< $@ kernel/include/paging.h
+
+# 布局单一来源：测试脚本从这里读字符镜像地址与大小，不在脚本里写死魔数。
+# 生成物同时记录内核末端/guard/余量，方便以后查 .bss 预算。
+$(LAYOUT_JSON): $(KERNEL_BIN) boot/boot.asm kernel/include/paging.h kernel/include/display.h tools/check_layout.py
+	@echo   LAYOUT  layout.json
+	@$(PYTHON) tools/check_layout.py kernel boot/boot.asm $(KERNEL_ELF) $(KERNEL_BIN) kernel/include/paging.h $@
 
 # ---- 示例程序（PE32，ImageBase = 0x400000）----
 # 链接产物本身就是程序文件：不再 objcopy 压扁。bss 由 PE 的
