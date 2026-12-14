@@ -271,6 +271,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 23. **`fsck` 的位图不能无限静态开**：`reachable[]` 按簇数开，262144 簇（32 KiB）
     就把镜像末端顶过 0x84000 的 guard page，构建期断言直接失败。上限按"64 MiB
     数据区"定成 131072 簇，超过就打印 `volume too large for the bitmap`。
+24. **`SYS_READ_IN` 的 `-1` 是管道 EOF，不是错误**：`programs/grep.c` 曾把
+    `count < 0` 一律当错误，`strerror(-1)` 打出 `unknown error` 并让退出码变 1。
+    管道写端关闭时 `-1` 就是 EOF，要 `break`；文件读的 EOF 是 0。改读前先看
+    `syscall.h` 的注释。
 
 ## 7. 改哪里（recipe）
 

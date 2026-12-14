@@ -40,6 +40,11 @@ int main(int argc, char **argv)
     for (;;) {
         int count = use_stdin ? sys_read_in(buffer, GREP_CHUNK)
                               : sys_read(fd, buffer, GREP_CHUNK);
+        /* SYS_READ_IN 约定：管道写端关闭时返回 -1（是 EOF，不是错误）；
+         * 文件读的 EOF 是 0。别把 -1 丢给 strerror()。 */
+        if (use_stdin && count == -1) {
+            break;
+        }
         if (count < 0) {
             printf("grep: read: %s\n", strerror(count));
             if (!use_stdin) { sys_close(fd); }

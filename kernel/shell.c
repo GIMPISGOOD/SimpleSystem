@@ -69,7 +69,7 @@ static const command_t commands[] = {
     { "tick",   "tick <lines>",      "print a line every ~30 ms",
       "slow output source: good for trying scrollback", cmd_tick },
     { "run",    "run <file.exe>",    "run a program in the foreground",
-      "PE32 image, ImageBase 0x400000, 1 s cpu budget; exit/write/open/read", cmd_run },
+      "PE32 image, 1 s cpu budget; a.exe | b.exe pipes (type | as Shift+\\)", cmd_run },
     { "spawn",  "spawn <file.exe>",  "run a program in the background",
       "no cpu budget: it runs until it exits or you kill it", cmd_spawn },
     { "ps",     "ps",                "list processes",

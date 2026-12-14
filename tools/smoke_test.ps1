@@ -417,7 +417,8 @@ $cases = @(
     # libc 文件流：fopen/fread/ftell 的端到端例子
     # 管道：D1 的端到端验证（cat 读文件 -> grep 从 stdin 过滤）
     @{ tag = "pipe_run"; input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
-    @{ tag = "pipe_grep"; input = "run cat.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped" },
+    @{ tag = "pipe_grep"; input = "run cat.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped"; absent = "unknown error" },
+    @{ tag = "pipe_status"; input = $null; expect = "pipeline: status 0 | 0" },
     @{ tag = "libc_wc"; input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
     # stdin：程序用 getchar() 逐字符读键盘（D2）
     # E1：RTC 与 date 命令（真机上时间可能是 2000 年，断言只看格式）

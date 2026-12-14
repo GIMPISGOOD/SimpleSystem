@@ -1041,6 +1041,11 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   这是必须新增的原因）；`proc_wait_pid()` 抽出来给管道两边等；shell 解析
   `run a.exe | b.exe`；`cat`/`grep` 支持无参数读 stdin。回归用例 `pipe_grep`：
   `run cat.exe docs/notes.txt | grep.exe identity`。
+- **补丁**：`grep.exe` 从管道读时把 `-1` 当成错误（`strerror(-1)` → `unknown error`），
+  实际 `SYS_READ_IN` 的 `-1` 是"对端已关闭"即 EOF；改成 `count == -1` 时 `break`，
+  并给 `pipe_grep` 加 `absent = "unknown error"`、新增 `pipe_status` 断言
+  `pipeline: status 0 | 0`。`|` 用 **Shift + `\`** 输入（扫描码 0x2B，键盘驱动
+  的 Shift 映射本来就支持），shell 分词要求 `|` 两侧有空格。
 
 ### 阶段 22 — F1：VBE 图形控制台（F1a–F1d 全部完成）
 
