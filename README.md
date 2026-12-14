@@ -104,9 +104,9 @@ kernel/
   drivers/               console/font/keyboard/ata/display/vbe
   lib/                   string/path/pe
 userlib/                 crt0 + printf/string/malloc/file（每个程序都链）
-programs/                hello/crash/fault/guard/spin/cat/cp/wc/grep/sort
+programs/                hello/crash/fault/guard/spin/cat/cp/wc/grep/sort/ask
 tools/                   mkdisk/mkfont/mkiso/check_layout/unit_test/smoke_test
-fsroot/                  数据盘内容（DOCS/ + 示例程序）
+fsroot/                  数据盘内容（DOCS/）；程序镜像由构建装进只读的 /BIN
 docs/                    ROADMAP.md、design/、screenshots/
 ```
 
@@ -126,8 +126,9 @@ docs/                    ROADMAP.md、design/、screenshots/
 | `tick <行数>` | 每 ~30 ms 打一行（慢速输出源，试滚屏用） |
 | `df` | 容量与占用：总簇数 / 已用 / 空闲 |
 | `echo [文本...]` | 打印参数，便于看出分词结果 |
-| `run <文件.exe> [参数…]` | 前台运行 PE32 程序（1 秒 CPU 预算），参数变成 `argv`；`run a.exe \| b.exe` 接管道（`\|` 是 Shift+`\`，两侧要有空格） |
-| `spawn <文件.exe>` | 后台运行，没有 CPU 预算，和 shell 一起轮转 |
+| `run <程序> [参数…]` | 前台运行 PE32 程序（1 秒 CPU 预算），参数变成 `argv`；可用路径或裸名（按 PATH 查找）；`run a.exe \| b.exe` 接管道（`\|` 是 Shift+`\`，两侧要有空格） |
+| `spawn <程序>` | 后台运行，没有 CPU 预算，和 shell 一起轮转；同样支持裸名与 PATH |
+| `path [目录;目录…]` | 打印或设置程序搜索路径，默认 `/BIN`；每项必须是已存在的绝对路径目录 |
 | `ps` | 列出进程：pid、状态、节拍、退出码、页框数、名字 |
 | `kill <pid>` | 终止进程，退出码 `-101` |
 | `reap` | 非阻塞回收已退出的进程 |
@@ -145,6 +146,11 @@ docs/                    ROADMAP.md、design/、screenshots/
 FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大小写，长文件名
 最长 255 个字符，带空格时用双引号包起来。
 
+程序放在只读目录 `/BIN` 里，根目录只保留 `DOCS/` 与 `BIN/`：目录本身带 FAT 只读位，
+在它下面 `write`/`mkdir`/`mv`/`rm` 都会被拒绝并回答 `directory is read-only`。
+`hello` 与 `run hello.exe` 等价——内置命令优先，其次是 PATH（默认 `/BIN`）里的程序；
+命令名与路径都不区分大小写。
+
 ## 文档索引
 
 - [01-filesystem-fat.md](docs/design/01-filesystem-fat.md) — FAT16/32 双变体、盘布局、255 字符名；改 `kernel/fs/` 时读。
@@ -160,7 +166,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 - [11-display.md](docs/design/11-display.md) — 文本/像素两套显示后端、LFB 基址；改显示时读。
 - [12-decisions.md](docs/design/12-decisions.md) — 刻意的设计决定与非目标；想知道"为什么不那样做"时读。
 - [13-testing.md](docs/design/13-testing.md) — 冒烟测试、`fstest`、`paging` 自检、7-Zip 校验；加用例或判断跑哪一档时读。
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 各阶段的计划、实现结果、踩过的坑；阶段 0–21 已完成（F1a/F1b 完成，下一步 F1c），查进度时读。
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 各阶段的计划、实现结果、踩过的坑；阶段 0–24 已完成（含 VBE 图形控制台、G1 卷一致性、`/BIN` 与 PATH），查进度时读。
 - [AGENTS.md](AGENTS.md) — agent 入口：命令、内存表、约定、坑、改哪里；动手前先读。
 
 ## 截图
@@ -191,6 +197,8 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 | `18-vbe-probe.png` | F1a：启动自检报出 dispi 的 ID 与 LFB 基址 |
 | `19-framebuffer-console.png` | F1b：1024×768 像素控制台（同样的 shell 与程序输出） |
 | `20-framebuffer-scrollback.png` | F1c：像素模式下的回看状态条（满宽反色） |
+| `22-bin-layout.png` | `/BIN` 布局：根只有 DOCS 与 BIN，`path` 默认 `/BIN` |
+| `23-path-exec.png` | 裸名执行 `hello`；只读目录拒绝写/建/删/改名；`ECHO` 大小写无关 |
 
 复现它们用 `build/shot.ps1`（gitignored 的临时工具）：启动 QEMU、`sendkey` 敲命令、
 `screendump` 出图，再转成 PNG。
@@ -198,8 +206,8 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真敲命令，再读
-字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **150 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
-主机侧 `mingw32-make unit` 是 **132 条**纯函数断言，不到一秒，每次构建都跑。
+字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **168 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
+主机侧 `mingw32-make unit` 是 **133 条**纯函数断言，不到一秒，每次构建都跑。
 
 ```powershell
 .\tools\smoke_test.ps1                          # 全量（约 6 分钟）

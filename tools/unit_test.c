@@ -423,6 +423,7 @@ static void test_errors_lib(void)
     check(ULIB_ERR_EXISTS == FS_ERR_EXISTS, "ULIB_ERR_EXISTS mirrors the kernel");
     check(ULIB_ERR_NOT_EMPTY == FS_ERR_NOT_EMPTY, "ULIB_ERR_NOT_EMPTY mirrors the kernel");
     check(ULIB_ERR_NOT_DIR == FS_ERR_NOT_DIR, "ULIB_ERR_NOT_DIR mirrors the kernel");
+    check(ULIB_ERR_READONLY_DIR == FS_ERR_READONLY_DIR, "ULIB_ERR_READONLY_DIR mirrors the kernel");
     check(ULIB_ERR_NO_FD == SYS_ERR_NO_FD, "ULIB_ERR_NO_FD mirrors the kernel");
     check(ULIB_ERR_FORMAT == PROG_ERR_FORMAT, "ULIB_ERR_FORMAT mirrors the kernel");
 

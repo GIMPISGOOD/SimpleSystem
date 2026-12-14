@@ -2,7 +2,7 @@
  *
  * fs_write / fs_write_at / fs_create 的实现：整文件重写（write_file）、
  * 增量覆盖或追加（write_at）、新建或清空文件（create_file）。目录项的构造与
- * 落盘在 api.c（create_entry/update_entry），目录条目的增删改在 api_dir.c。
+ * 落盘在 api_dir.c（create_entry/update_entry），目录条目的增删改也在那里。
  */
 #include "api_internal.h"
 
@@ -32,6 +32,9 @@ static int write_file(const char *path, const void *data, uint32_t size)
     status = resolve_directory(dir_part, &dir_cluster);
     if (status != FS_OK) {
         return status;
+    }
+    if (dir_is_readonly(dir_part)) {
+        return FS_ERR_READONLY_DIR;
     }
     if (strlen(leaf) >= FS_NAME_MAX) {
         return FS_ERR_BAD_NAME;
@@ -213,6 +216,9 @@ static int write_at(const char *path, uint32_t offset, const void *data, uint32_
     if (status != FS_OK) {
         return status;
     }
+    if (dir_is_readonly(dir_part)) {
+        return FS_ERR_READONLY_DIR;
+    }
 
     status = dir_find(dir_cluster, leaf, &entry);
     if (status == FS_ERR_NOT_FOUND) {
@@ -298,6 +304,9 @@ static int create_file(const char *path)
     status = resolve_directory(dir_part, &dir_cluster);
     if (status != FS_OK) {
         return status;
+    }
+    if (dir_is_readonly(dir_part)) {
+        return FS_ERR_READONLY_DIR;
     }
 
     status = dir_find(dir_cluster, leaf, &entry);

@@ -35,7 +35,7 @@ static uint16_t fat_time_now(void)
                       (uint16_t)(now.second / 2));
 }
 
-/* 生成一个 32 字节目录项。时间戳固定（没有 RTC），attr 决定是文件还是目录。
+/* 生成一个 32 字节目录项。时间戳来自 RTC（读不到时退回固定值），attr 决定是文件还是目录。
  * 簇号按完整 32 位写：FAT16 用不到高 16 位，FAT32 的簇号却可能超过 65535。 */
 void build_entry_bytes(uint8_t out[DIR_ENTRY_SIZE], const uint8_t short11[11],
                        uint8_t attr, uint32_t cluster, uint32_t size)
@@ -117,8 +117,23 @@ int create_entry(uint32_t dir_cluster, const char *leaf, uint8_t attr,
     return FS_OK;
 }
 
+/* 这个目录路径是否带只读位。根目录本身没有目录项，所以永远可写；
+ * 路径解析失败时也按可写处理——后面的操作自己会报 NOT_FOUND。 */
+int dir_is_readonly(const char *dir_part)
+{
+    dir_entry_t entry;
+
+    if (dir_part[0] == '\0' || strcmp(dir_part, "/") == 0) {
+        return 0;
+    }
+    if (path_resolve(dir_part, &entry) != FS_OK) {
+        return 0;
+    }
+    return (entry.attr & FS_ATTR_READONLY) ? 1 : 0;
+}
+
 /* 把条目的簇号/大小写回它的短名目录项（api_io.c 的增量写靠它推大小）。
- * 时间戳仍是固定值（没有 RTC）。 */
+ * 时间戳由 build_entry_bytes 从 RTC 取（读不到时退回固定值）。 */
 int update_entry(uint32_t dir_cluster, const dir_entry_t *entry, uint32_t size)
 {
     uint8_t bytes[DIR_ENTRY_SIZE];
@@ -148,6 +163,9 @@ static int delete_entry_by_path(const char *path)
     status = resolve_directory(dir_part, &dir_cluster);
     if (status != FS_OK) {
         return status;
+    }
+    if (dir_is_readonly(dir_part)) {
+        return FS_ERR_READONLY_DIR;
     }
     status = dir_find(dir_cluster, leaf, &entry);
     if (status != FS_OK) {
@@ -194,6 +212,9 @@ static int make_directory(const char *path)
     status = resolve_directory(dir_part, &parent);
     if (status != FS_OK) {
         return status;
+    }
+    if (dir_is_readonly(dir_part)) {
+        return FS_ERR_READONLY_DIR;
     }
     if (strlen(leaf) >= FS_NAME_MAX) {
         return FS_ERR_BAD_NAME;
@@ -257,6 +278,9 @@ static int remove_directory(const char *path)
     if (status != FS_OK) {
         return status;
     }
+    if (dir_is_readonly(dir_part)) {
+        return FS_ERR_READONLY_DIR;
+    }
     status = dir_find(parent, leaf, &entry);
     if (status != FS_OK) {
         return status;
@@ -315,6 +339,14 @@ static int rename_entry(const char *old_path, const char *new_path)
     status = resolve_directory(new_dir, &new_cluster);
     if (status != FS_OK) {
         return status;
+    }
+    if (dir_is_readonly(old_dir) || dir_is_readonly(new_dir)) {
+        return FS_ERR_READONLY_DIR;
+    }
+    /* 同路径改名什么都不用做；不做这个判断的话会先删掉目标（就是自己）再挂
+     * 新条目，数据还在但指向它的条目先没了，读文件会失败。 */
+    if (old_cluster == new_cluster && strcasecmp(old_leaf, new_leaf) == 0) {
+        return FS_OK;
     }
 
     status = dir_find(old_cluster, old_leaf, &old_entry);

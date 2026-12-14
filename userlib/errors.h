@@ -7,7 +7,7 @@
  *   2. strerror(code) 把码翻成一句话，负号可有可无（errno 里存的就是负数）。
  *
  * 内核的错误码按模块分段，互不重叠（阶段 16 重排过）：
- *   文件系统 -101..-110、系统调用 -201..-203、进程 -301..-304、程序加载 -401。
+ *   文件系统 -101..-111、系统调用 -201..-203、进程 -301..-304、程序加载 -401。
  * 所以 strerror 可以无歧义地翻译——以前 -1 同时是 NOT_FOUND / SYS_ERR_INVALID /
  * PROC_ERR_SLOT，同一个数字三种含义。
  *
@@ -18,7 +18,7 @@
 #ifndef USERLIB_ERRORS_H
 #define USERLIB_ERRORS_H
 
-/* ---- 文件系统层（kernel/include/fat16.h）：-101..-110 ---- */
+/* ---- 文件系统层（kernel/include/fat16.h）：-101..-111 ---- */
 #define ULIB_ERR_NOT_FOUND   (-101)
 #define ULIB_ERR_IS_DIR      (-102)
 #define ULIB_ERR_NO_SPACE    (-103)
@@ -29,6 +29,7 @@
 #define ULIB_ERR_EXISTS      (-108)
 #define ULIB_ERR_NOT_EMPTY   (-109)
 #define ULIB_ERR_NOT_DIR     (-110)
+#define ULIB_ERR_READONLY_DIR (-111)
 
 /* ---- 系统调用层（kernel/include/syscall.h）：-201..-203 ---- */
 #define ULIB_ERR_INVALID     (-201)

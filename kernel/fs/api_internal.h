@@ -23,5 +23,7 @@ void build_entry_bytes(uint8_t out[DIR_ENTRY_SIZE], const uint8_t short11[11],
 int create_entry(uint32_t dir_cluster, const char *leaf, uint8_t attr,
                  uint32_t cluster, uint32_t size);
 int update_entry(uint32_t dir_cluster, const dir_entry_t *entry, uint32_t size);
+/* 目录路径带只读位吗（根目录没有目录项，永远可写） */
+int dir_is_readonly(const char *dir_part);
 
 #endif /* KERNEL_FS_API_INTERNAL_H */

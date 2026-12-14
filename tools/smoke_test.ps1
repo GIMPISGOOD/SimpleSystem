@@ -311,7 +311,17 @@ $cases = @(
     @{ tag = "help_fstest"; input = $null; keys = @("spc"); expect = "filesystem self-tests" },
     @{ tag = "ls";        input = "ls";               expect = "DOCS" },
     @{ tag = "ls_docs";   input = "ls docs";          expect = "NOTES.TXT" },
-    @{ tag = "ls_count";  input = "ls";               expect = "12 entries" },
+    # 阶段 24：根目录只有 DOCS 与只读的 BIN（程序都搬进去了，裸名按 PATH 找）
+    @{ tag = "ls_count";  input = "ls";               expect = "2 entries" },
+    @{ tag = "ls_bin";    input = "ls bin";           expect = "hello.exe" },
+    @{ tag = "bin_mkdir"; input = "mkdir bin/x";      expect = "directory is read-only" },
+    @{ tag = "bin_write"; input = "write bin/x.txt hi"; expect = "directory is read-only" },
+    @{ tag = "bin_rm";    input = "rm bin/hello.exe"; expect = "directory is read-only" },
+    @{ tag = "bin_mv";    input = "mv bin/hello.exe /x.exe"; expect = "directory is read-only" },
+    @{ tag = "path_show"; input = "path";             expect = "path: /BIN" },
+    @{ tag = "path_bad";  input = "path /nope";       expect = "no such file" },
+    @{ tag = "path_rel";  input = "path docs";        expect = "must be an absolute path" },
+    @{ tag = "cmd_case";  input = "ECHO hi";          expect = "`nhi  " },
     # ---- 阶段 5：cd / pwd / df / help <cmd> ----
     @{ tag = "help_one";  input = "help ls";          expect = "20 entries per page" },
     @{ tag = "help_bad";  input = "help nosuch";      expect = "no such command" },
@@ -335,11 +345,11 @@ $cases = @(
     @{ tag = "many_clean";input = "fstest many clean"; expect = "removed 25 files" },
     # ---- 阶段 5：cat 分页（README 26 行、NOTES 29 行，都超过 22 行一页）----
     @{ tag = "cat_more";  input = "cat docs/readme.txt"; expect = "-- more --" },
-    # README.TXT 现在 47 行（三页），所以要按两次空格才看到最后一行
-    @{ tag = "cat";       input = $null; keys = @("spc", "spc"); expect = "design notes" },
+    # README.TXT 现在 68 行（四页），所以要按三次空格才看到最后一行
+    @{ tag = "cat";       input = $null; keys = @("spc", "spc", "spc"); expect = "design notes" },
     @{ tag = "cat_nested_more"; input = "cat docs/notes.txt"; expect = "-- more --" },
-    # NOTES.TXT 现在 48 行：两页之后还有第三页（8 行），所以要按两次空格
-    @{ tag = "cat_nested"; input = $null; keys = @("spc", "spc"); expect = "orphaned clusters" },
+    # NOTES.TXT 现在 79 行（四页），所以要按三次空格
+    @{ tag = "cat_nested"; input = $null; keys = @("spc", "spc", "spc"); expect = "orphaned clusters" },
     @{ tag = "info";      input = "info";             expect = "label 'SYSTEM'" },
     @{ tag = "info_variant"; input = "info";          expect = "$variant, label" },
     # M4b：页框池的用量（info 现在顺带报内存）
@@ -375,6 +385,10 @@ $cases = @(
     @{ tag = "run_ring3";  input = "run hello.exe";    expect = "cs = 0x001b" },
     @{ tag = "run_reject"; input = "run hello.exe";    expect = "write to kernel memory rejected: yes" },
     @{ tag = "run_exit";   input = "run hello.exe";    expect = "program exited with status 0" },
+    # ---- 阶段 24：/BIN + PATH：裸名字直接跑，run 也接受裸名 ----
+    @{ tag = "bin_bare";   input = "hello alpha beta"; expect = "argc = 3" },
+    @{ tag = "bin_bare_arg"; input = "hello alpha beta"; expect = "argv[1] = alpha" },
+    @{ tag = "bin_run";    input = "run hello alpha beta"; expect = "argv[2] = beta" },
     # ---- M5a-2：main / argv / printf / malloc / 读任意文件 ----
     @{ tag = "run_argv";   input = "run hello.exe alpha beta"; expect = "argc = 3" },
     @{ tag = "run_argv2";  input = "run hello.exe alpha beta"; expect = "argv[1] = alpha" },
@@ -419,6 +433,12 @@ $cases = @(
     @{ tag = "pipe_run"; input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
     @{ tag = "pipe_grep"; input = "run cat.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped"; absent = "unknown error" },
     @{ tag = "pipe_status"; input = $null; expect = "pipeline: status 0 | 0" },
+    # PATH 上裸名字也能进管道：左段、右段都按 PATH 解析
+    @{ tag = "pipe_bare"; input = "cat.exe docs/notes.txt | grep identity"; expect = "identity mapped" },
+    @{ tag = "pipe_bare_status"; input = $null; expect = "pipeline: status 0 | 0" },
+    @{ tag = "pipe_noleft"; input = "run | hello.exe"; expect = "missing program before '|'" },
+    @{ tag = "pipe_noright"; input = "run hello.exe |"; expect = "missing program after '|'" },
+    @{ tag = "pipe_two"; input = "run hello.exe | cat.exe | cat.exe"; expect = "only one pipe is supported" },
     @{ tag = "libc_wc"; input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
     # stdin：程序用 getchar() 逐字符读键盘（D2）
     # E1：RTC 与 date 命令（真机上时间可能是 2000 年，断言只看格式）
@@ -438,7 +458,7 @@ $cases = @(
     @{ tag = "hist_clean"; input = "rmdir hist";          expect = "removed directory hist" },
     # ---- 终端体验：滚屏回看（逐行 / 翻屏 / Home / End）----
     # Shift+Up 一次只退一行：23 + 2 = 25（用 cat 的输出先把历史撑起来）
-    @{ tag = "scroll_line"; input = "cat docs/notes.txt"; keys = @("spc", "spc", "pgup", "shift-up", "shift-up");
+    @{ tag = "scroll_line"; input = "cat docs/notes.txt"; keys = @("spc", "spc", "spc", "pgup", "shift-up", "shift-up");
        expect = "scrollback: 25 line" },
     @{ tag = "scroll_back"; input = $null; keys = @("pgup");  expect = "scrollback:" },
     # 翻回实时视图：状态条必须消失，提示符还在
@@ -449,7 +469,8 @@ $cases = @(
     @{ tag = "scroll_live"; input = $null; keys = @("end"); expect = "system>"; absent = "scrollback:" },
     # ---- M5a：PE 加载器。乱写的文件必须被拒绝，而不是"跳到第一个字节" ----
     @{ tag = "write_bad";  input = "write bad.exe hi";  expect = "wrote 3 bytes to bad.exe" },
-    @{ tag = "run_bad";    input = "run bad.exe";       expect = "not a PE image" },
+    # 裸名走 PATH（/BIN），根目录里的文件要写路径
+    @{ tag = "run_bad";    input = "run /bad.exe";      expect = "not a PE image" },
     @{ tag = "alive_bad";  input = "ls";                expect = "DOCS" },
     # 用户态执行特权指令只杀程序，不杀内核：这两条是 M1 最关键的行为断言
     @{ tag = "run_crash";  input = "run crash.exe";    expect = "program terminated" },

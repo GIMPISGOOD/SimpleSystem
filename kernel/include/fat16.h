@@ -38,6 +38,7 @@
 #define FS_ERR_EXISTS -108   /* 目标已存在（mkdir 用） */
 #define FS_ERR_NOT_EMPTY -109   /* 目录里还有东西（rmdir 用） */
 #define FS_ERR_NOT_DIR -110  /* 不是目录（rmdir 用） */
+#define FS_ERR_READONLY_DIR -111  /* 父目录带只读位：拒绝在其中增删改 */
 
 typedef struct {
     char     name[FS_NAME_MAX];   /* 优先长名，没有 LFN 时就是 8.3 短名 */

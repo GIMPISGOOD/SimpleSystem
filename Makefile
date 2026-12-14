@@ -198,12 +198,12 @@ FORCE:
 
 $(DISK_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_EXE) | $(BUILD)
 	@echo   DISK    disk.img (FAT32 + MBR)
-	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --fat 32 --out $@
+	@$(PYTHON) tools/mkdisk.py --src fsroot --src BIN=$(PROGDIR) --fat 32 --out $@
 	@$(PYTHON) tools/check_layout.py disk $@
 
 $(DISK16_IMG): FORCE tools/mkdisk.py tools/check_layout.py $(PROG_EXE) | $(BUILD)
 	@echo   DISK    disk16.img (FAT16 superfloppy)
-	@$(PYTHON) tools/mkdisk.py --src fsroot --src $(PROGDIR) --fat 16 --out $@
+	@$(PYTHON) tools/mkdisk.py --src fsroot --src BIN=$(PROGDIR) --fat 16 --out $@
 	@$(PYTHON) tools/check_layout.py disk $@
 
 # ---- 字形表 ----

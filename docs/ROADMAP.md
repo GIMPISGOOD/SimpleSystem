@@ -1186,6 +1186,46 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 "临界区里不允许切进程"。两者都要求 0x80 是中断门（`syscall_init()` 有自检），
 别改成陷阱门。
 
+### 阶段 24 — /BIN 程序目录与 PATH（已完成）
+
+**做了什么**
+
+1. **程序搬进只读 `/BIN`**：`tools/mkdisk.py` 的 `--src` 支持 `NAME=PATH`（把源目录
+   装到盘上的 `NAME/` 下，自动建中间目录）；`Makefile` 用 `--src BIN=$(PROGDIR)`；
+   根目录只剩 `DOCS/` 与 `BIN/`。`tools/check_layout.py disk` 断言根只有这两项、
+   `BIN` 是只读目录且在盘上全是 `.EXE`（断言根布局时跳过 `.`/`..`，第一版就忘了）。
+2. **只读目录真正生效**：原来只检查被删/被改的**条目**自身有没有只读位，目录的
+   只读位根本不看。现在 `create_entry` 前检查目标父目录、`delete_entry_by_path/
+   make_directory/remove_directory/rename_entry` 检查父目录（rename 还查源父目录），
+   新错误码 `FS_ERR_READONLY_DIR = -111`（FS 段排到 -110 之后，`userlib/errors.h`
+   镜像与单测对拍同步）。根目录不设只读，所以 `write a.txt`、`mkdir`、`fstest` 照旧。
+3. **shell PATH**：新文件 `kernel/shell_path.c`。`path [dir;dir...]` 内置命令
+   （打印/设置，每项必须是已存在的绝对路径目录，最多 4 项，运行期生效不落盘，
+   默认 `/BIN`）；`shell_resolve_program()` 含 `/` 走路径解析，否则按 PATH 依次
+   试 `name` 与 `name.exe`；`shell_run()` 的命令解析顺序变成"内置命令 → PATH 程序
+   → `unknown command`"；`run`/`spawn` 也接受裸名；隐式执行与 `run` 共用
+   `shell_run_program()`（内含管道拆分与校验）。`find_command` 改用 `strcasecmp`
+   ——原来 `ECHO` 会答 `unknown command`，和路径的忽略大小写不一致。
+4. **顺带修**：`rename_entry` 同路径（含只改大小写）直接返回成功，不再删掉再建
+   （原来中途失败会丢数据）；管道校验明确报 `missing program before '|'`、
+   `missing program after '|'`、`only one pipe is supported`。
+
+**踩过的坑**
+
+- 管道左段是否为空的不能写 `bar == start + 1`：隐式执行时 `start = 0`，
+  `hello | grep` 的 `bar` 也是 1，合法的管道会被当成"缺左程序"。改成先看
+  `argv[start]` 本身是不是 `"|"`。
+- 只读目录的检查必须在**改动盘之前**做（`create_entry` 是提交点，但删条目的
+  路径更早改盘），所以全部放在解析出 `dir_cluster` 之后、任何写操作之前。
+- `fsck` 的 `mkdir`/`write` 测试用例不能放到 `/BIN` 下造错，只读目录会直接把
+  它们挡掉——造错用例仍留在根目录（`fstest leak` 不经过目录项）。
+
+**验证**：`mingw32-make -j8` 零警告；`unit` 133 条；`smoke_test.ps1 -Fast`
+（168 项）两套盘全过；新增用例 `ls_bin/bin_mkdir/bin_write/bin_rm/bin_mv/
+path_show/path_bad/path_rel/cmd_case/bin_bare/bin_bare_arg/bin_run/pipe_bare/
+pipe_bare_status/pipe_noleft/pipe_noright/pipe_two`，`ls_count` 期望改成
+`2 entries`（根目录现在 DOCS + BIN）。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

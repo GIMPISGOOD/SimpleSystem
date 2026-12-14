@@ -313,6 +313,63 @@ def cmd_boot(boot_bin, kernel_bin, base):
 
 # --------------------------------------------------------------------- disk
 
+def short_text(raw):
+    """8.3 短名（11 字节）-> 'NAME.EXT' 字符串"""
+    base = raw[:8].decode("ascii", "replace").rstrip()
+    ext = raw[8:11].decode("ascii", "replace").rstrip()
+    return base + ("." + ext if ext else "")
+
+
+def parse_dir_sector(sector, out):
+    """把一个目录扇区里的 8.3 条目追加进 out（跳过 LFN/卷标/已删）。
+    遇到 0x00 结束标记返回 False（这个目录后面没有更多条目了）。"""
+    for off in range(0, SECTOR_SIZE, 32):
+        raw = sector[off:off + 32]
+        if raw[0] == 0x00:
+            return False
+        if raw[0] == 0xE5:
+            continue
+        attr = raw[11]
+        if attr == 0x0F or (attr & 0x08):
+            continue
+        cluster = (struct.unpack_from("<H", raw, 26)[0]
+                   | (struct.unpack_from("<H", raw, 20)[0] << 16))
+        size = struct.unpack_from("<I", raw, 28)[0]
+        out.append((bytes(raw[0:11]), attr, cluster, size))
+    return True
+
+
+def fat_next(handle, volume_start, fat_start, variant, cluster):
+    width = 4 if variant == 32 else 2
+    handle.seek((volume_start + fat_start) * SECTOR_SIZE + cluster * width)
+    raw = handle.read(width)
+    if len(raw) != width:
+        raise LayoutError("short read in FAT at cluster %d" % cluster)
+    value = struct.unpack_from("<I" if variant == 32 else "<H", raw, 0)[0]
+    return value & 0x0FFFFFFF if variant == 32 else value
+
+
+def read_dir_chain(handle, volume_start, fat_start, variant, spc, data_start,
+                   first_cluster):
+    """沿簇链读一个目录，返回 parse_dir_sector 收集到的条目列表"""
+    entries = []
+    cluster = first_cluster
+    seen = set()
+    while 2 <= cluster < 0x0FFFFFF8:
+        if cluster in seen:
+            raise LayoutError("directory cluster chain loops at %d" % cluster)
+        seen.add(cluster)
+        lba = volume_start + data_start + (cluster - 2) * spc
+        more = True
+        for i in range(spc):
+            if more:
+                more = parse_dir_sector(read_sector(handle, lba + i), entries)
+        if not more:
+            break
+        cluster = fat_next(handle, volume_start, fat_start, variant, cluster)
+    return entries
+
+
 def read_sector(handle, lba):
     handle.seek(lba * SECTOR_SIZE)
     data = handle.read(SECTOR_SIZE)
@@ -458,6 +515,52 @@ def cmd_disk(image):
                 raise LayoutError("FAT copy %d differs from FAT 0 in its first sector"
                                   % copy)
 
+        # ---- 根目录布局：DOCS 与只读的 BIN，程序都在 BIN 里 ----
+        if variant == 32:
+            root_first = struct.unpack_from("<I", bpb, 0x2C)[0]
+            root_list = read_dir_chain(handle, volume_start, fat_start, variant,
+                                       spc, data_start, root_first)
+        else:
+            root_list = []
+            root_lba = volume_start + fat_start + num_fats * fat_size
+            for i in range(root_sectors):
+                if not parse_dir_sector(read_sector(handle, root_lba + i), root_list):
+                    break
+
+        root_names = {}
+        for name, attr, cluster, size in root_list:
+            root_names[short_text(name).upper()] = (attr, cluster, size)
+        if "DOCS" not in root_names:
+            raise LayoutError("root directory has no DOCS directory")
+        if "BIN" not in root_names:
+            raise LayoutError("root directory has no BIN directory (programs should live in BIN/)")
+        for name, attr, cluster, size in root_list:
+            short = short_text(name).upper()
+            if short in ("DOCS", "BIN"):
+                continue
+            if (attr & 0x10) == 0:
+                raise LayoutError("unexpected file in root directory: %s "
+                                  "(programs belong in BIN/)" % short)
+        bin_attr, bin_cluster, bin_size = root_names["BIN"]
+        if (bin_attr & 0x10) == 0:
+            raise LayoutError("BIN is not a directory")
+        if (bin_attr & 0x01) == 0:
+            raise LayoutError("BIN directory is not marked read-only")
+        bin_entries = read_dir_chain(handle, volume_start, fat_start, variant,
+                                     spc, data_start, bin_cluster)
+        program_count = 0
+        for name, attr, cluster, size in bin_entries:
+            short = short_text(name).upper()
+            if short in (".", ".."):
+                continue
+            if attr & 0x10:
+                raise LayoutError("BIN contains a subdirectory: %s" % short)
+            if not short.endswith(".EXE"):
+                raise LayoutError("BIN contains a non-.EXE file: %s" % short)
+            program_count += 1
+        if program_count == 0:
+            raise LayoutError("BIN directory is empty")
+
         extra = ""
         if variant == 32:
             fsinfo = read_sector(handle, volume_start + fsinfo_sector)
@@ -482,6 +585,7 @@ def cmd_disk(image):
                  if part_type is not None else "superfloppy (volume at LBA 0)")
         print("      %s: FAT%d, %d clusters of %d bytes, %s%s"
               % (os.path.basename(image), variant, clusters, spc * SECTOR_SIZE, where, extra))
+        print("      root: DOCS/ + BIN/ (read-only, %d programs)" % program_count)
 
 
 COMMANDS = {

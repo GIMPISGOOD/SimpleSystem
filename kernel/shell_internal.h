@@ -32,6 +32,14 @@ int  resolve_path(const char *input, char *out, size_t capacity);
 int  path_argument(const char *command, const char *input, char *out);
 int  page_prompt(void);
 
+/* 程序搜索路径（shell_path.c）：默认 /BIN，用 ';' 分隔，最多 4 项 */
+extern char shell_search_path[FS_PATH_MAX];
+int  shell_resolve_program(const char *name, char *out, size_t capacity);
+int  cmd_path(int argc, char **argv);
+
+/* 执行一条程序命令行：argv[start] 是程序，后面可接参数与一个 '|'（shell_proc.c） */
+int  shell_run_program(const char *command, int argc, char **argv, int start);
+
 /* ---- 命令实现：按类别分在三个文件里 ---- */
 int cmd_ls(int argc, char **argv);
 int cmd_cat(int argc, char **argv);

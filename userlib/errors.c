@@ -17,7 +17,7 @@ const char *strerror(int code)
     switch (code) {
     case 0:   return "success";
 
-    /* 文件系统 -101..-110 */
+    /* 文件系统 -101..-111 */
     case 101: return "no such file or directory";
     case 102: return "is a directory";
     case 103: return "no space left on device";
@@ -28,6 +28,7 @@ const char *strerror(int code)
     case 108: return "already exists";
     case 109: return "directory not empty";
     case 110: return "not a directory";
+    case 111: return "directory is read-only";
 
     /* 系统调用 -201..-203 */
     case 201: return "invalid system call";

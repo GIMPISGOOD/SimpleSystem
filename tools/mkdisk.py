@@ -2,7 +2,7 @@
 """mkdisk.py — 把一个目录打包成 FAT16 或 FAT32 磁盘镜像
 
 用法:
-    python tools/mkdisk.py --src fsroot --src build/programs --out build/disk.img
+    python tools/mkdisk.py --src fsroot --src BIN=build/programs --out build/disk.img
     python tools/mkdisk.py --fat 16 --size-mb 16 --out build/disk16.img
 
 默认按 FAT32 打包：MBR 分区表、64 MiB、512 字节簇、32 个保留扇区、
@@ -87,6 +87,7 @@ class Entry:
         self.lfn = []               # LFN 目录项（已按写入顺序排好）
         self.cluster = 0
         self.cluster_count = 0
+        self.read_only = False      # 目录是否带只读位（只有 --src NAME=PATH 的目标目录）
 
     @property
     def size(self):
@@ -213,6 +214,10 @@ def scan_directory(path: str, taken=None) -> list:
         if os.path.isdir(full):
             entry = Entry(name, True)
             entry.children = scan_directory(full)
+            # 记下这个目录已经用掉的短名/名字：后面再有 --src 合并进同一目录时
+            # 要接着查重（短名是每个目录各自的名字空间）。
+            entry.taken = set(child.short for child in entry.children)
+            entry.seen = set(child.name.lower() for child in entry.children)
         elif os.path.isfile(full):
             with open(full, "rb") as handle:
                 entry = Entry(name, False, handle.read())
@@ -225,6 +230,59 @@ def scan_directory(path: str, taken=None) -> list:
         entries.append(entry)
 
     return entries
+
+
+def make_dir_node(name=""):
+    """卷内目录的构建状态：就是一个 Entry(is_dir)，外加短名占用与名字查重集合。"""
+    node = Entry(name, True)
+    node.taken = set()
+    node.seen = set()
+    return node
+
+
+def scan_into(node, path):
+    """把宿主目录 path 的内容合并进卷内目录节点 node（短名在同一目录内查重）。"""
+    for entry in scan_directory(path, node.taken):
+        key = entry.name.lower()
+        if key in node.seen:
+            raise ValueError(f"卷内同一目录出现重名项: {entry.name}")
+        node.seen.add(key)
+        node.children.append(entry)
+
+
+def ensure_dir(root_node, dest):
+    """按 'A/B/C' 在卷内建出（或找到）目录，返回该目录节点。"""
+    node = root_node
+    for part in dest.split("/"):
+        if not part or part in (".", ".."):
+            raise ValueError(f"非法的目的目录: {dest!r}")
+        validate(part)
+        key = part.lower()
+        found = None
+        for child in node.children:
+            if child.is_dir and child.name.lower() == key:
+                found = child
+                break
+        if found is not None:
+            node = found
+            continue
+        if key in node.seen:
+            raise ValueError(f"卷内同一目录重名: {part}")
+        short, needs_lfn = make_short(part, node.taken)
+        node.taken.add(short)
+        entry = Entry(part, True)
+        entry.short = short
+        if needs_lfn or short_text(short) != part:
+            entry.lfn = build_lfn(part, short)
+        entry.taken = set()
+        entry.seen = set()
+        node.seen.add(key)
+        node.children.append(entry)
+        node = entry
+    # 目标目录本身带只读位：--src BIN=... 装出来的 BIN 拒绝增删改，
+    # 而 fsroot/ 里自带的 DOCS 保持可写（里面的文件依旧是只读的）。
+    node.read_only = True
+    return node
 
 
 # ------------------------------------------------------------------ 目录项
@@ -251,14 +309,18 @@ def make_dirent(name: bytes, attr: int, cluster: int, size: int) -> bytes:
 def entry_bytes(entry: Entry) -> list:
     """一个子项在目录里占用的全部 32 字节条目（LFN 在前，短名在后）
 
-    随盘内容一律打上只读位（0x01）：这些是"系统文件"，内核会拒绝 rm/覆盖。
-    想改它们得改 fsroot/ 重新构建——这正是防止手滑删掉文档的目的。
+    文件一律打上只读位（0x01）：这些是"系统文件"，内核会拒绝 rm/覆盖。
+    目录默认不带只读位，只有 --src NAME=PATH 的目标目录（如 BIN）才带——
+    内核拒绝在只读目录里创建/删除/改名条目。
     """
     blocks = list(entry.lfn)
-    attr = ATTR_DIRECTORY if entry.is_dir else ATTR_ARCHIVE
+    if entry.is_dir:
+        attr = ATTR_DIRECTORY | (ATTR_READ_ONLY if entry.read_only else 0)
+    else:
+        attr = ATTR_ARCHIVE | ATTR_READ_ONLY
     blocks.append(make_dirent(
         entry.short,
-        attr | ATTR_READ_ONLY,
+        attr,
         entry.cluster,
         entry.size))
     return blocks
@@ -566,7 +628,8 @@ def build_image(root_entries: list, geometry: Geometry, label: str,
 def main() -> int:
     parser = argparse.ArgumentParser(description="生成 FAT16 / FAT32 磁盘镜像")
     parser.add_argument("--src", required=True, action="append",
-                        help="源目录，可以给多次（后给的会合并进同一个根目录）")
+                        help="源目录，可以给多次；NAME=PATH 表示放到卷内 NAME 目录"
+                             "（NAME 可含 /，自动建中间目录），不带 = 则合并进根目录")
     parser.add_argument("--out", required=True, help="输出镜像路径")
     parser.add_argument("--fat", type=int, choices=(16, 32), default=32,
                         help="FAT 变体，默认 32")
@@ -583,10 +646,20 @@ def main() -> int:
                         help="不写分区表（superfloppy，卷从 LBA 0 开始）")
     args = parser.parse_args()
 
-    for root in args.src:
+    specs = []
+    for spec in args.src:
+        if "=" in spec:
+            dest, root = spec.split("=", 1)
+            dest = dest.strip("/")
+            if not dest:
+                print("error: empty destination in --src NAME=PATH", file=sys.stderr)
+                return 1
+        else:
+            dest, root = None, spec
         if not os.path.isdir(root):
             print(f"error: source directory not found: {root}", file=sys.stderr)
             return 1
+        specs.append((dest, root))
 
     fat_bits = args.fat
     size_mb = args.size_mb or DEFAULT_SIZE_MB[fat_bits]
@@ -616,18 +689,13 @@ def main() -> int:
         geometry = Geometry(fat_bits, volume_sectors, volume_start,
                             spc, reserved, NUM_FATS, root_entries)
 
-        # 多个 --src 合并成同一个根目录；短名查重要跨目录共享，
-        # 否则两个目录里的同名文件会生成相同的 8.3 别名。
-        entries = []
-        taken = set()
-        seen = set()
-        for root in args.src:
-            for entry in scan_directory(root, taken):
-                key = entry.name.lower()
-                if key in seen:
-                    raise ValueError(f"多个 --src 中存在重名项: {entry.name}")
-                seen.add(key)
-                entries.append(entry)
+        # 多个 --src 合并进各自的目的目录（不带 = 就是根目录）；短名查重在
+        # 同一个卷内目录里共享，否则同一目录里的同名文件会生成相同的 8.3 别名。
+        root_node = make_dir_node()
+        for dest, root in specs:
+            target = root_node if dest is None else ensure_dir(root_node, dest)
+            scan_into(target, root)
+        entries = root_node.children
         entries.sort(key=lambda item: item.name.lower())
 
         image = build_image(entries, geometry, args.label, mbr_enabled, disk_sectors)

@@ -8,22 +8,23 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：**阶段 0–9 全部完成**（M1 + M1.5 + M2 分页 + M3 时间片 + M4 进程 +
-M4b 每进程地址空间与文件调用 + M5 PE32 加载器与程序侧运行环境）。接下来是用户
-自己排的方向（锁、按需分页、文件写/seek、VBE）。路线图见 `docs/ROADMAP.md`，
-设计散文按主题拆在 `docs/design/`（清单见下）。
+当前进度：**阶段 0–24 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
+每进程地址空间、libc、高内存与按需分页、文件流/管道/stdin/RTC、VBE 显示后端、
+fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH）。下一步由用户排；
+路线图见 `docs/ROADMAP.md`，设计散文按主题拆在 `docs/design/`（清单见下）。
 
 ## 0. 交接摘要（新会话先读这一段）
 
 - **已完成**：阶段 0–9（引导/FS/字体/命令/分页/进程/PE32）、阶段 11 整洁性还债、
   阶段 12–15 libc A1–A3、阶段 16（malloc free list + 错误码分段）、阶段 17–19
   （M7 高内存窗口、M7.5 终端回看、B2 按需分页）、阶段 20–21（C1 文件流、D1 管道、
-  D2 stdin）、阶段 E1（RTC + 真实 FAT 时间戳 + `date`）。
-- **最近一次验证**：全量矩阵 **150/150**（FAT32，VBE 模式）、FAT16 同样全过，
-  `-Fast` 137/137，主机单测 132 条。
-- **下一步**：由用户定。阶段 22（F1 VBE）与阶段 23（G1 卷一致性 + 磁盘等待）
-  都已完成并验证。可选的下一步：G2（文件写保护/原子写、日志式元数据）、
-  文件 seek、按需加载（mmap 式）、更多设备（PIT 之外的时间源）。
+  D2 stdin）、阶段 22–23（F1 VBE、G1 卷一致性 + 磁盘等待）、阶段 24（`/BIN`
+  只读程序目录、shell PATH 与隐式执行）。
+- **最近一次验证**：全量矩阵 **168/168**（FAT32，VBE 模式）、FAT16 同样全过，
+  `-Fast` 156/156，主机单测 133 条。
+- **下一步**：由用户定。阶段 24 已完成并验证。可选的下一步：G2（文件写保护/
+  原子写、日志式元数据）、文件 seek、按需加载（mmap 式）、更多设备（PIT 之外的
+  时间源）。
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
@@ -46,7 +47,7 @@ mingw32-make clean              # 删 build/。**永远不要加 -j**（clean �
 mingw32-make run                # 构建 + QEMU 启动（FAT32 盘）
 mingw32-make run16              # 同上，FAT16 旧盘
 mingw32-make font               # 重新生成 kernel/drivers/font_8x16.c（需要本机 TTF）
-mingw32-make unit               # 主机侧单元测试（132 条，< 1 秒；也在 all 里）
+mingw32-make unit               # 主机侧单元测试（133 条，< 1 秒；也在 all 里）
 
 # 回归（必须用 powershell.exe 5.1 跑一次，见 §6 的 BOM 坑）
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/smoke_test.ps1
@@ -64,8 +65,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 场景 | 命令 | 耗时 |
 |------|------|------|
 | 改一处、只碰一条命令 | `-Only "tag,..."` | 十几秒 |
-| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（137 项） |
-| 阶段收尾（全量） | 不加参数 | ~6 分钟（150 项） |
+| 日常回归（跳过开机横幅与满盘） | `-Fast` | ~5 分钟（156 项） |
+| 阶段收尾（全量） | 不加参数 | ~6 分钟（168 项） |
 
 `-Fast` = 跳过 `boot*`（开机横幅每次开机都一样）+ 满盘测试（`-SkipFill`）。
 `-Skip "tag,*pattern"` 可以显式排除任意 tag（支持 `*`）。
@@ -158,8 +159,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   簇链（越界/循环/cross-link）、大小与链长、孤儿簇与 FSInfo 对拍。位图在 `.bss`
   静态开 16 KiB（上限 131072 簇 = 64 MiB 数据区，再大就报 too large）。`fstest
   leak <n>` / `fstest unleak` 专门用来给 fsck 造错并还原。
-- 错误码分段（阶段 16 重排过）：文件系统 -101..-110、系统调用 -201..-203、进程
-  -301..-304、程序加载 -401。**不要再从 -1 开始编号**，新模块先要一段。
+- 错误码分段（阶段 16 重排过）：文件系统 -101..-111（-111 是只读目录
+  `FS_ERR_READONLY_DIR`）、系统调用 -201..-203、进程 -301..-304、程序加载 -401。
+  **不要再从 -1 开始编号**，新模块先要一段。
   `userlib/errors.h` 是镜像（`ULIB_ERR_*`），单测逐条对拍内核头文件，漂了会红。
 - 管道（D1）：`kernel/pipe.c` 是对象层（4 槽 × 512 字节环，读 0 = 暂无数据、-1 = EOF、
   -2 = 无效；写 0 = 满、-1 = 无读者）。进程侧：PCB 的 `pipe_in/pipe_out`（-1 = 没有，
@@ -196,6 +198,11 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   `proc_tick` 只记时间、`proc_resched` 推迟、`proc_yield` 直接返回。所以磁盘
   命令期间中断照收（键盘不丢、时钟照走）但**不会切进程**。要新增"能在中断里跑
   很久"的代码，先想清楚它和这个临界区的关系，别在临界区里调用会阻塞的东西。
+- 盘布局：根目录只有 `DOCS/` 与 `BIN/`；程序镜像在只读目录 `/BIN` 里（目录自身
+  带只读位，往里写/建/删/改名返回 `directory is read-only`）。`Path` 搜索路径由
+  `shell_search_path` 保存，默认 `/BIN`，`path` 命令可改（运行期生效、不落盘）；
+  内置命令优先，其次按 PATH 找 `name` / `name.exe`，所以 `hello` 与 `run hello.exe`
+  等价。命令名与路径都忽略大小写。`argv[0]` 保持用户敲的词。
 - 系统调用：`int 0x80`，`eax`= 号（exit/write/open/read/close/brk/fwrite/pwrite），
   返回值放 `eax`；`SYS_OPEN` 的 flags bit0 = 写（打开时先清空），只有写模式打开
   的 fd 能 `SYS_PWRITE`；
@@ -275,6 +282,16 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
     `count < 0` 一律当错误，`strerror(-1)` 打出 `unknown error` 并让退出码变 1。
     管道写端关闭时 `-1` 就是 EOF，要 `break`；文件读的 EOF 是 0。改读前先看
     `syscall.h` 的注释。
+25. **只读目录要查父目录的 `FS_ATTR_READONLY`，不只查条目自己**：原来的 FS 只看
+    被删/被改条目本身的只读位，`write /BIN/x`、`mkdir /BIN/x` 都能成功。新增
+    `dir_is_readonly()` 在 `api_dir.c`，`create_entry`/删除/改名/写文件在动盘前
+    调用，返回 `FS_ERR_READONLY_DIR (-111)`。新错误码记得同步 `userlib/errors.h`
+    和 `tools/unit_test.c` 的逐条对拍。
+26. **判断管道左段是否为空不能写 `bar == start + 1`**：隐式执行时 `start = 0`，
+    `hello | grep` 的 `bar` 也是 1，合法管道会被误判成"缺左程序"。先看
+    `argv[start]` 本身是不是 `"|"`。
+27. **shell 内置命令查找用 `strcasecmp`**：原来 `find_command` 是 `strcmp`，
+    `ECHO hi` 会答 `unknown command`，而路径与盘上的文件名都不区分大小写。
 
 ## 7. 改哪里（recipe）
 
@@ -292,7 +309,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 | 加文件系统自检 | `kernel/selftest.c`（`fstest` 子命令），并在 README 的表格里登记 |
 | 加一致性检查项 | `kernel/fs/fsck.c`（只读！），错例用 `fstest leak/unleak` 造与还原 |
 | 改磁盘驱动的等待循环 | `kernel/drivers/ata.c` 的 `ata_poll()`：保存 EFLAGS → `sti` → 轮询 → 恢复；外层必须有 `proc_critical_enter/leave` |
-| 加一个用户程序 | `programs/x.c` 写 `int main(...)`；构建自动链 `userlib/` 出 `build/programs/x.exe`。要加参数就用 `argv`（shell 的 `run x.exe a b` 会原样传进去） |
+| 加一个用户程序 | `programs/x.c` 写 `int main(...)`；构建自动链 `userlib/` 出 `build/programs/x.exe`，并装进盘上的只读 `/BIN`（`Makefile` 的 `--src BIN=$(PROGDIR)`）。要加参数就用 `argv`（shell 的 `run x.exe a b` 会原样传进去；`x a b` 也行——按 PATH 找） |
+| 改 PATH / 程序搜索 | `kernel/shell_path.c`（`shell_search_path`、`shell_resolve_program`、`cmd_path`）+ `kernel/shell_internal.h` 的声明；`shell.c` 的 `find_command`/`shell_run` 是解析顺序 |
 | 改显示/图形模式 | `kernel/drivers/display.c`（两套后端）+ `kernel/include/display.h`；dispi 端口在 `vbe.c`；`console.c` 只管字符网格 |
 | 改终端（滚屏/历史/按键） | `kernel/drivers/console.c`（shadow+history 两层）、`kernel/drivers/keyboard.c`（扩展键）、`kernel/shell.c` 的 `read_line`（历史） |
 | 改盘内容 | `fsroot/`（文档）或 `programs/`（示例程序）；`mkdisk.py` 在构建时重新生成两套盘 |

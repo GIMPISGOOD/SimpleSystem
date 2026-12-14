@@ -72,6 +72,8 @@ static const command_t commands[] = {
       "PE32 image, 1 s cpu budget; a.exe | b.exe pipes (type | as Shift+\\)", cmd_run },
     { "spawn",  "spawn <file.exe>",  "run a program in the background",
       "no cpu budget: it runs until it exits or you kill it", cmd_spawn },
+    { "path",   "path [dir;dir...]", "show or set the program search path",
+      "default /BIN; bare names find programs there, a name+'.exe' also works", cmd_path },
     { "ps",     "ps",                "list processes",
       "pid, state, cpu ticks, exit status, name", cmd_ps },
     { "kill",   "kill <pid>",        "terminate a process",
@@ -119,6 +121,7 @@ const char *fs_error_text(int status)
     case FS_ERR_EXISTS:      return "already exists";
     case FS_ERR_NOT_EMPTY:   return "directory not empty";
     case FS_ERR_NOT_DIR:     return "not a directory";
+    case FS_ERR_READONLY_DIR: return "directory is read-only";
     default:                 return "unknown error";
     }
 }
@@ -196,7 +199,7 @@ int page_prompt(void)
 static const command_t *find_command(const char *name)
 {
     for (unsigned i = 0; i < COMMAND_COUNT; i++) {
-        if (strcmp(commands[i].name, name) == 0) {
+        if (strcasecmp(commands[i].name, name) == 0) {
             return &commands[i];
         }
     }
@@ -406,7 +409,14 @@ void shell_run(void)
         if (command != NULL) {
             command->handler(argc, argument_vector);
         } else {
-            kprintf("unknown command: %s (type 'help')\n", argument_vector[0]);
+            /* 不是内置命令：按 PATH 找同名程序，找到就直接跑（等同于 run） */
+            char program[FS_PATH_MAX];
+
+            if (shell_resolve_program(argument_vector[0], program, sizeof(program)) == FS_OK) {
+                shell_run_program(argument_vector[0], argc, argument_vector, 0);
+            } else {
+                kprintf("unknown command: %s (type 'help')\n", argument_vector[0]);
+            }
         }
     }
 }
