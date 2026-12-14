@@ -1,12 +1,14 @@
 # SYSTEM — 一个 x86-32 玩具内核
 
-`玩具内核` · `x86-32` · `freestanding C + NASM` · `无 libc` · `BIOS 引导`
+`玩具内核` · `x86-32` · `freestanding C + NASM` · `BIOS 引导`
+
+> 内核侧 freestanding、不链任何 libc；用户程序侧有自带的 `userlib/` 最小库（见 [10-userlib.md](docs/design/10-userlib.md)）。
 
 从裸机引导到带交互式 shell 的 32 位内核：自己的 FAT16/FAT32 驱动（MBR、FSInfo、
 255 字符长名）、启动时上传的 8×16 字形、PS/2 键盘、E820、每进程地址空间与按需分页、
 PIT 100 Hz 时间片、VBE 像素控制台（可退回文本模式）、PE32 加载器、RTC 与真实
 FAT 时间戳，以及一套 "用户段 + TSS + `int 0x80`" 的 ring 3 运行环境。不用任何
-操作系统、libc 或运行时。
+操作系统或运行时（用户程序链的是仓库自带的 `userlib/`，不是主机 libc）。
 
 > **支持边界**：一级支持只有 **QEMU `-M pc -vga std`**（默认机型/显卡）。真实硬件、
 > UEFI、其它虚拟机不在承诺范围内。
@@ -184,7 +186,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 | `07-scheduler-ps.png` | 两个后台进程 + shell 的轮转（`ps` 的 ticks） |
 | `08-two-programs.png` | 每进程地址空间：两个**不同**程序同时活着，页框各 22 |
 | `09-argv-malloc.png` | `run hello.exe alpha beta`：argc/argv、malloc 96 KiB 校验、页框归零 |
-| `10-scrollback.png` | PageUp 回看 128 行（状态条 + 隐藏光标） |
+| `10-scrollback.png` | PageUp 回看 256 行历史（状态条 + 隐藏光标） |
 | `11-mv-cp.png` | `mv` 改名 + `run cp.exe` 复制（程序侧写文件） |
 | `12-stream-copy.png` | `cp` 流式复制 2.9 KiB 文件 + `grep` 命中/未命中（退出码 0/1） |
 | `13-high-memory.png` | M7：`info` 显示 32480 个页框 / 127 MiB 池，`paging` 26 项自检全过 |

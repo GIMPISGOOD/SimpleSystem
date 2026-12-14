@@ -1,16 +1,19 @@
 /* userlib.h — 用户程序的"最小 libc"
  *
- * 这里只有三样东西：字符串函数、printf、malloc。它们全部建立在内核的
- * `int 0x80` 之上（见 kernel/include/syscall.h），没有别的魔法。
+ * 覆盖：字符串、ctype、stdlib（atoi/strtol/qsort/bsearch）、带缓冲的 FILE 流、
+ * printf/snprintf、malloc/free/strdup、exit/abort、getchar/gets。所有带 I/O 的
+ * 部分都建立在内核的 `int 0x80` 之上（见 kernel/include/syscall.h）。
  *
- * 分层：string.c / ctype.c / stdlib.c 是**纯函数**（不碰系统调用），所以能在主机
- * 上跑单元测试（tools/unit_test.c 会把它们链接进去）；printf.c 与 malloc.c
- * 建立在 int 0x80 之上，只能在 QEMU 里验。
+ * 分层：string.c / ctype.c / stdlib.c / format.c / errors.c / alloc.c 是**纯函数**
+ * （不碰系统调用），所以能在主机上跑单元测试（tools/unit_test.c 会把它们链接
+ * 进去）；printf.c、file.c、malloc.c、process.c 建立在 int 0x80 之上，只能在
+ * QEMU 里验。
  *
- * 约定与 C 标准库一致的部分：名字与签名。不一致的部分：
- *   - malloc 是 bump 分配器，free() 是空操作（堆只增不减）；
- *   - printf 只支持 %d %u %x %c %s %p %% 以及 0 填充的宽度（%04x）；
- *   - 没有 stdio 文件流：要读文件直接用 sys_open/sys_read/sys_close。
+ * 与 C 标准库的差异（有意为之）：
+ *   - 没有 fseek/rewind（内核没有 SEEK），只有 ftell；FILE 来自 4 槽静态池；
+ *   - 没有 stdin 这个 FILE*：键盘用 getchar()/gets()；stdout/stderr 是控制台流；
+ *   - printf 支持 %d %i %u %x %X %c %s %p %% ，以及 `l` 长度、宽度、`0`/`-` 填充；
+ *   - 没有 errno 变量：系统调用直接返回负数错误码，用 strerror() 转文案。
  */
 #ifndef USERLIB_H
 #define USERLIB_H

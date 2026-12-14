@@ -25,7 +25,7 @@
 | `malloc.c` | 把 `alloc.c` 接到 `SYS_BRK` 上（按 32 KiB 扩堆）、`strdup` | ❌ 要 `SYS_BRK` |
 
 前三个文件刻意不 include `syscall.h`——它们是纯函数，`tools/unit_test.c` 直接链接
-进去测（现在一共 132 条断言）。这条界线也是写新函数的规矩：**能用纯函数写的就别碰
+进去测（现在一共 133 条断言）。这条界线也是写新函数的规矩：**能用纯函数写的就别碰
 系统调用**，否则只能靠几分钟一轮的端到端回归。
 
 ### 程序体积
@@ -38,7 +38,7 @@ libc 是整份静态链接进每个 PE 的。开 `-ffunction-sections` + `--gc-s
 
 新增 `SYS_FWRITE(path, buf, len)`（整文件覆盖写），于是用户程序能存东西了。
 `programs/cp.c` 是第一个例子：读源文件进 `malloc` 出来的缓冲，再一次性写出去，
-上限 256 KiB（堆一共 512 KiB，而且 `malloc` 是 bump 分配器）。
+上限 256 KiB（堆一共 512 KiB；`malloc` 用 `alloc.c` 的空闲链表，释放的块可复用）。
 
 ```
 system> run cp.exe b.txt c.txt
