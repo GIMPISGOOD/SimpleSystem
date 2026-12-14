@@ -19,6 +19,11 @@ PowerShell 构建，走的都是**同一份**检查，不会出现"某个入口�
 DISPLAY_MIRROR_BASE，镜像末端也不能越过 guard 页。.bss 长进镜像会被滚屏写坏
 （实测：tick_count 落进镜像第 17 行，tick 命令永远等不到时间）。
 
+内核扁平镜像只由 boot.asm `incbin` 加载 .text/.data/.rdata/.bss；链接器为 PE
+格式生成的 .idata/.reloc 与运行无关，构建时用 objcopy 剔除，否则它们会把
+kernel.bin 的末端推到 0x82DE0 之后，白白吃掉 guard 前的空间。镜像末端距 guard
+至少保留 KERNEL_MIN_HEADROOM（4 KiB），避免下一次加字段就贴着 guard 页。
+
 数据盘还有一条（阶段 3 加的）：解析镜像自己的分区表与 BPB，断言
 volume_start、簇数、FAT 大小、变体标记与分区类型码互不自相矛盾。
 分区偏移算错是"全部 LBA 一起错"的故障，在构建期抓住比在 QEMU 里猜便宜得多。
@@ -44,6 +49,11 @@ import sys
 
 KERNEL_STACK_TOP = 0x90000
 PAGE_BYTES = 0x1000
+
+# 内核扁平镜像只加载这些节；PE 链接器生成的导入表/基址重定位表不在其中。
+KERNEL_PE_ONLY_SECTIONS = (".idata", ".reloc")
+# 镜像末端到栈 guard 页的最小余量：留出后续加 .bss 字段的空间，别贴着边。
+KERNEL_MIN_HEADROOM = 0x1000
 
 # 必须 4 KiB 对齐的内核页表符号。名字允许带 i386pe 的前导下划线。
 # 用户页表不在这里：M4b 之后它们是每进程从页框池里分配的，运行期才存在。
@@ -181,14 +191,26 @@ def cmd_kernel(boot_asm, elf, binary, paging_header=None, layout_path=None):
         raise LayoutError("kernel: .text at 0x%04X but KERNEL_BASE is 0x%04X"
                           % (text_vma, base))
 
-    sections_end = max(vma + size for _, size, vma in sections(elf))
+    all_sections = sections(elf)
+    loaded = [item for item in all_sections
+              if item[0] not in KERNEL_PE_ONLY_SECTIONS]
+    if not loaded:
+        raise LayoutError("no loadable sections in " + elf)
+    sections_end = max(vma + size for _, size, vma in loaded)
     actual = os.path.getsize(binary)
     expected = sections_end - text_vma
     if actual != expected:
         raise LayoutError("kernel.bin size mismatch: actual %d, expected %d"
-                          " (image does not cover every section)" % (actual, expected))
+                          " (loader image must contain exactly .text/.data/.rdata/.bss;"
+                          " did objcopy forget to remove PE-only sections?)"
+                          % (actual, expected))
     print("      kernel.bin %d bytes, covers up to 0x%04X (zero-filled .bss included)"
           % (actual, sections_end))
+    pe_only = [item for item in all_sections if item[0] in KERNEL_PE_ONLY_SECTIONS]
+    if pe_only:
+        print("      PE-only sections excluded from flat image: %s"
+              % ", ".join("%s@0x%04X+0x%X" % (name, vma, size)
+                          for name, size, vma in pe_only))
 
     guard = None
     mirror = None
@@ -207,6 +229,14 @@ def cmd_kernel(boot_asm, elf, binary, paging_header=None, layout_path=None):
             raise LayoutError("kernel image ends at 0x%04X, past the kernel stack"
                               " guard page 0x%04X (raise the guard or shrink .bss)"
                               % (sections_end, guard))
+        headroom = guard - sections_end
+        if headroom < KERNEL_MIN_HEADROOM:
+            raise LayoutError("kernel image ends at 0x%04X, only %d bytes below the"
+                              " kernel stack guard 0x%04X (need at least %d;"
+                              " shrink .bss or move the guard)"
+                              % (sections_end, headroom, guard, KERNEL_MIN_HEADROOM))
+        print("      kernel headroom to guard: %d bytes (minimum %d)"
+              % (headroom, KERNEL_MIN_HEADROOM))
         # 字符网格镜像固定在 display.h 的 DISPLAY_MIRROR_BASE：.bss/.data 长过
         # 镜像起点会被滚屏写坏（踩过：tick_count 在镜像第 17 行，tick 卡死）。
         display_header = os.path.join(os.path.dirname(paging_header), "display.h")

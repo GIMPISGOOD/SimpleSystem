@@ -148,13 +148,16 @@ $(KERNEL_ELF): $(LINK_OBJ) | $(BUILD)
 	@$(LD) -m i386pe --image-base=$(KERNEL_IMGBASE) -e _start -o $@ $(LINK_OBJ)
 
 # .bss 默认是 NOBITS，不物化的话内核的全局变量不会被清零。
-# 物化之后再断言镜像覆盖到最高节区末端、没越过栈顶，并且页表符号按页对齐。
+# .idata/.reloc 是 PE 链接器生成的导入表/基址重定位表；引导器只是把 kernel.bin
+# 原样 incbin 到 0x9000，从不按 PE 加载，所以这两节在扁平镜像里纯属占地方
+# （0x81000+0x82000，约 8.7 KiB）。objcopy 一步剔除，让 .bss 真正用到 guard 前。
+# 物化+剔除之后再断言镜像覆盖到最高节区末端、没越过栈顶，并且页表符号按页对齐。
 # boot.asm 也是依赖：它里面的 KERNEL_BASE 是断言的一半，改了就要重新校验，
 # 否则只能等到 boot.bin 的大小断言才暴露出来（信息不够直接）。
 # paging.h 同理：KERNEL_STACK_GUARD 改了之后，镜像末端与 guard 的关系要重新验。
 $(KERNEL_BIN): $(KERNEL_ELF) boot/boot.asm kernel/include/paging.h kernel/include/display.h tools/check_layout.py
 	@echo   OBJCOPY kernel.bin
-	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents $< $(BUILD)/kernel.stage.elf
+	@$(OBJCOPY) --set-section-flags .bss=alloc,load,contents --remove-section .idata --remove-section .reloc $< $(BUILD)/kernel.stage.elf
 	@$(OBJCOPY) -O binary $(BUILD)/kernel.stage.elf $@
 	@$(PYTHON) tools/check_layout.py kernel boot/boot.asm $< $@ kernel/include/paging.h
 
