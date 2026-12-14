@@ -9,7 +9,7 @@ M2 把"信任程序"换成"不信任程序"。页目录 + 两张页表放在 `.b
 
 | 虚拟地址 | 页数 | 权限 | 用途 |
 |----------|------|------|------|
-| `0x00000000`–`0x00084000` | 132 | 内核 rw | 内核镜像、字符网格镜像（`0x83000`）、`boot_info`、E820 表、引导器 |
+| `0x00000000`–`0x00084000` | 132 | 内核 rw | 内核镜像、字符网格镜像（`.bss` 符号 `g_display_mirror`）、`boot_info`、E820 表、引导器 |
 | `0x00084000`–`0x00085000` | 1 | **不映射** | 内核栈 guard |
 | `0x00085000`–`0x00400000` | 891 | 内核 rw | 内核栈（44 KiB）、VGA `0xB8000`、字形平面 `0xA0000`、**物理页框池**（1–4 MiB） |
 | `0x00400000`–`0x00480000` | 每进程 | **用户 rw** | 程序镜像窗口（只映射文件真正占用的页） |
@@ -129,17 +129,20 @@ paging checks: 24 passed, 0 failed
 
 页目录与页表的**对齐**也值得一提：`CR3` 的低 12 位是标志位，装一张错位的表只会
 表现为开机即三重故障，没有任何现场可查。所以这条不放在运行期，而是放进构建期断言
-（`check_layout.py`）：镜像末端不得越过 guard 页、三个页表符号必须 4 KiB 对齐且互不
-重叠。两条都用"故意破坏"验过——把 `aligned(4096)` 改成 16 会得到
-`user_table is at 0x1D010, not 4096-byte aligned`。
+（`check_layout.py`）：镜像末端不得越过 guard 页且距 guard 至少留 4 KiB 余量、
+三个页表符号必须 4 KiB 对齐且互不重叠；字符镜像符号 `g_display_mirror` 必须在
+`.bss` 内、大小等于 `DISPLAY_MIRROR_BYTES`。对齐断言用"故意破坏"验过——把
+`aligned(4096)` 改成 16 会得到 `user_table is at 0x1D010, not 4096-byte aligned`。
 
 ## 运行时布局
 
 > **注**：下面这张表是 README 早期的快照（页表还固定在 `.bss`、用户页表还只有一张
 > 的时候）。现在 pid 0 的页目录与内核页表仍住在 `.bss`，但地址每次构建都可能变；
 > 用户页表已改成每进程从页框池分配。以 AGENTS.md §4 和构建输出的 `page tables:`
-> 行为准。当前构建的实际值：`kernel.bin` 覆盖到 `0x79C34`，guard 在 `0x84000`
-> （还剩约 40 KiB）；`kernel_table@0x37000`、`page_directory@0x38000`。
+> 行为准。当前构建（2026-12-15）的实际值：`kernel.bin` 覆盖到 `0x81B24`，guard 在
+> `0x84000`（还剩 9436 字节）；`kernel_table@0x41000`、`page_directory@0x42000`、
+> 字符镜像 `g_display_mirror@0x2FD40`。地址每次构建都可能变，以构建输出与
+> `build/layout.json` 为准。
 
 下面是 M2 时的布局快照（当时用户页表还是静态的 `0x1E000`）：
 
@@ -171,7 +174,9 @@ paging checks: 24 passed, 0 failed
 
 `tools/check_layout.py` 会断言内核镜像末端留在 **guard 页 `0x84000`** 之下（以前是
 `0x90000`；有了 guard 页之后那条线往前挪了一页，否则镜像本身会长进不映射的区域），
-并且断言页目录与页表（`page_directory`、`kernel_table`）4 KiB 对齐、互不重叠。
+并且要求末端距 guard 至少 4 KiB；同时断言字符镜像符号 `g_display_mirror` 位于
+`.bss`、大小等于 `DISPLAY_MIRROR_BYTES`，页目录与页表（`page_directory`、
+`kernel_table`）4 KiB 对齐、互不重叠。
 
 `0x9000` 这个地址由三处约定共同保证，`check_layout.py` 会逐一断言：
 

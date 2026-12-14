@@ -1087,10 +1087,11 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 3. **LFB 基址必须从 PCI 配置空间取**（class 0x0300 的 BAR0）。dispi 的 0x0A 索引
    在 QEMU 上返回的是 framebuffer **大小**（16 MiB），当基址用会写到 0x01000000，
    屏幕全黑——这是 F1b 卡得最久的一处。
-4. **字符网格镜像是测试接口**：0xB8000 在 VBE 模式下不再是普通内存，所以镜像改放
-   0x83000（内核镜像末端与栈 guard 之间的空闲低内存；2026-12-15 从 0x80000 迁来，
-   见阶段 25 的镜像重叠坑），两种后端都写。
-   `tools/smoke_test.ps1` 的 `Save-Screen` 读这里，143 项用例因此**一套断言跑两种后端**。
+4. **字符网格镜像是测试接口**：0xB8000 在 VBE 模式下不再是普通内存，所以镜像由
+   内核自己维护。现行实现是 `.bss` 符号 `g_display_mirror`（早期曾用固定地址
+   0x80000/0x83000，后因保留区被 `.bss` 长进来而废弃，见阶段 25 的镜像重叠坑），
+   两种后端都写。`tools/smoke_test.ps1` 的 `Save-Screen` 从 `build/layout.json`
+   读符号地址，143 项用例因此**一套断言跑两种后端**。
 5. 启动自检新增 `[ ok ] display: text 80x25` / `[ ok ] display: framebuffer 1024x768x32,
    80x25 cells`；`vbe` 那行顺带报 LFB 基址。
 6. 切换时机在 `paging_init()` 之后（framebuffer 要映射），切完 `console_redraw()`
@@ -1121,8 +1122,8 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
   `-vga std`（有 dispi，内核切 1024x768 像素模式），`text` 用 `-vga cirrus`
   （没有 dispi，`vbe_probe()` 失败，内核留在 80x25 文本）。
 - 新增用例 `boot_mode`：按模式断言 `display: text` 或 `display: framebuffer`。
-  其余 144 条两种模式通用——读屏走的是 0x83000 的字符镜像，与后端无关，这也是
-  F1b 把"镜像"和"显存"分开的回报。
+  其余 144 条两种模式通用——读屏走的是内核字符网格镜像 `g_display_mirror`（地址
+  由 `build/layout.json` 提供），与后端无关，这也是 F1b 把"镜像"和"显存"分开的回报。
 - 验收：**145 项在 vbe 与 text 两种模式下都绿**（FAT32 盘）。
 
 #### 实现结果（F1d，已完成）
@@ -1294,14 +1295,26 @@ pipe_bare_status/pipe_noleft/pipe_noright/pipe_two`，`ls_count` 期望改成
   末端长到 0x80B24，`tick_count`（0x80B20）正好落在字符镜像 0x80000--0x80FA0 的
   第 17 行；滚屏/整屏 blit 写镜像时把 `tick_count` 写成屏幕单元，`tick` 等待循环的
   `target - time_ticks()` 变成几十万拍，`scroll_live` 卡在 `tick 40/200`（EIP 在
-  `cmd_tick`/`proc_idle`，IF=1，IRQ0 仍在走）。镜像迁到 0x83000（guard 页下方），
-  `check_layout.py` 增加两条断言：内核末端不得超过 `DISPLAY_MIRROR_BASE`，镜像
-  末端不得超过 `KERNEL_STACK_GUARD`。
+  `cmd_tick`/`proc_idle`，IF=1，IRQ0 仍在走）。修复分三步：第一步把镜像先迁到
+  固定地址 0x83000 并加两条断言（内核末端不得超过 `DISPLAY_MIRROR_BASE`，镜像
+  末端不得超过 `KERNEL_STACK_GUARD`）；第二步把镜像彻底改成普通 `.bss` 符号
+  `g_display_mirror`（`display.h`/`display.c`），`check_layout.py` 从 ELF 符号表
+  读地址与大小并写入 `build/layout.json`，`smoke_test.ps1` 不再写死任何地址，
+  只验证符号位于 `.bss`、大小等于 `DISPLAY_MIRROR_BYTES`、末端不越过 guard；
+  第三步在构建期用 objcopy 剔除扁平镜像里无用的 PE `.idata/.reloc`（连同对齐
+  空隙回收约 8.7 KiB），并要求镜像末端距 guard 至少 4 KiB 余量。教训：固定地址
+  保留区是隐式布局约定，迟早被 `.bss` 长进来；地址必须从符号表/布局产物生成。
 
 **验证**：`mingw32-make -j8` 零警告；`unit` 173 条（新增 time/日期与 alloc_size
 断言）；QEMU 里 `run libctest` → `libc failures: 0` / `atexit ran` / 退出码 42；
 `smoke_test.ps1 -Fast`（161 项）两套盘全过；新增用例 `libctest_run/libctest_exit/
 libctest_atexit/libctest_time/libctest_math`。
+
+**布局收尾（2026-12-15）**：字符镜像改为普通 `.bss` 符号 `g_display_mirror`；
+`check_layout.py` 从 ELF 符号表读取地址/大小并生成 `build/layout.json`，
+`smoke_test.ps1` 从该文件取地址；构建期剔除 PE `.idata/.reloc`（回收约 8.7 KiB）
+并要求镜像末端距 guard 至少 4 KiB 余量。验证：`mingw32-make -j8` 零警告，
+`unit` 173 条通过；目标五条滚动用例在 vbe 与 text 两种显示后端均通过。
 
 ## 8. 附录
 

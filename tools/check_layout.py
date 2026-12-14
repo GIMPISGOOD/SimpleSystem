@@ -15,13 +15,16 @@ PowerShell 构建，走的都是**同一份**检查，不会出现"某个入口�
 与两张页表必须 4 KiB 对齐并且互不重叠。前一条是"镜像长大到压住 guard 页"，
 后两条是"CR3 装了个错位的表"——两者在运行期都只会表现为黑屏或莫名的 #PF。
 
-显示字符镜像（0x83000 起）还占着低内存的一段固定区间：内核镜像末端不能越过
-DISPLAY_MIRROR_BASE，镜像末端也不能越过 guard 页。.bss 长进镜像会被滚屏写坏
-（实测：tick_count 落进镜像第 17 行，tick 命令永远等不到时间）。
+显示字符镜像是普通 .bss 全局符号（display.c 的 g_display_mirror），不再占固定
+地址区间：以前 0x80000/0x83000 的“固定保留区”会被内核 .bss 长进来，滚屏写镜像
+时把 tick_count 写成屏幕单元，tick 命令永远等不到时间（实测 scroll_live 卡在
+tick 40/200）。现在这里查符号地址与大小，断言它落在 .bss 内、大小等于
+DISPLAY_MIRROR_BYTES、末端留在 guard 之下；smoke_test.ps1 从 build/layout.json
+读镜像地址，不写死任何地址。
 
 内核扁平镜像只由 boot.asm `incbin` 加载 .text/.data/.rdata/.bss；链接器为 PE
-格式生成的 .idata/.reloc 与运行无关，构建时用 objcopy 剔除，否则它们会把
-kernel.bin 的末端推到 0x82DE0 之后，白白吃掉 guard 前的空间。镜像末端距 guard
+格式生成的 .idata/.reloc 与运行无关，构建时用 objcopy 剔除，否则它们以及 PE 的
+4 KiB 节区对齐空隙会白白吃掉 guard 前的空间。镜像末端距 guard
 至少保留 KERNEL_MIN_HEADROOM（4 KiB），避免下一次加字段就贴着 guard 页。
 
 数据盘还有一条（阶段 3 加的）：解析镜像自己的分区表与 BPB，断言
@@ -161,6 +164,25 @@ def symbol_address(elf, name):
     return None
 
 
+def symbol_with_size(elf, name):
+    """返回 (地址, 大小)；允许 i386pe 的前导下划线。找不到返回 None。
+
+    注意必须带 --print-size：i386pe 的 nm 默认不打印符号大小；--size-sort 同时
+    保证带 size 的格式稳定为 address size type name。"""
+    result = subprocess.run(["nm", "--print-size", "--size-sort", elf],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise LayoutError("nm failed: " + result.stderr.strip())
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 4 and parts[3] in ("_" + name, name):
+            try:
+                return int(parts[0], 16), int(parts[1], 16)
+            except ValueError:
+                continue
+    return None
+
+
 def check_paging_symbols(elf):
     """页目录与页表必须 4 KiB 对齐、互不重叠：错位只会表现为运行期黑屏"""
     addresses = []
@@ -237,24 +259,38 @@ def cmd_kernel(boot_asm, elf, binary, paging_header=None, layout_path=None):
                               % (sections_end, headroom, guard, KERNEL_MIN_HEADROOM))
         print("      kernel headroom to guard: %d bytes (minimum %d)"
               % (headroom, KERNEL_MIN_HEADROOM))
-        # 字符网格镜像固定在 display.h 的 DISPLAY_MIRROR_BASE：.bss/.data 长过
-        # 镜像起点会被滚屏写坏（踩过：tick_count 在镜像第 17 行，tick 卡死）。
+        # 字符网格镜像是普通 .bss 符号 g_display_mirror，不再占固定地址保留区：
+        # 当前地址必须由符号表给出，大小必须和 DISPLAY_MIRROR_BYTES 一致，并且
+        # 整个数组落在 .bss 内（.bss 已在上面断言不超过 guard）。以前固定区间被
+        # .bss 长进来，滚屏写镜像把 tick_count 写成屏幕单元（tick 卡死）。
         display_header = os.path.join(os.path.dirname(paging_header), "display.h")
-        mirror = header_constant(display_header, "DISPLAY_MIRROR_BASE")
         mirror_bytes = header_constant(display_header, "DISPLAY_MIRROR_BYTES")
-        if mirror % PAGE_BYTES != 0 or mirror_bytes <= 0:
-            raise LayoutError("invalid display mirror 0x%04X + %d bytes"
-                              % (mirror, mirror_bytes))
-        if sections_end > mirror:
-            raise LayoutError("kernel image ends at 0x%04X, past the display mirror"
-                              " base 0x%04X (shrink .bss or move the mirror)"
-                              % (sections_end, mirror))
+        if mirror_bytes <= 0:
+            raise LayoutError("invalid DISPLAY_MIRROR_BYTES %d" % mirror_bytes)
+        mirror_symbol = symbol_with_size(elf, "g_display_mirror")
+        if mirror_symbol is None:
+            raise LayoutError("symbol g_display_mirror not found in %s"
+                              " (display mirror must be a loaded .bss symbol)" % elf)
+        mirror, mirror_size = mirror_symbol
+        if mirror_size != mirror_bytes:
+            raise LayoutError("g_display_mirror is %d bytes in %s but"
+                              " DISPLAY_MIRROR_BYTES is %d"
+                              % (mirror_size, elf, mirror_bytes))
+        bss = next((item for item in all_sections if item[0] == ".bss"), None)
+        if bss is None:
+            raise LayoutError("no .bss section in " + elf)
+        bss_vma = bss[2]
+        bss_end = bss_vma + bss[1]
+        if mirror < bss_vma or mirror + mirror_bytes > bss_end:
+            raise LayoutError("g_display_mirror 0x%04X-0x%04X is outside .bss"
+                              " 0x%04X-0x%04X"
+                              % (mirror, mirror + mirror_bytes, bss_vma, bss_end))
         if mirror + mirror_bytes > guard:
             raise LayoutError("display mirror 0x%04X-0x%04X overlaps the kernel stack"
                               " guard page 0x%04X"
                               % (mirror, mirror + mirror_bytes, guard))
-        print("      display mirror 0x%04X-0x%04X (%d bytes), below guard 0x%04X"
-              % (mirror, mirror + mirror_bytes, mirror_bytes, guard))
+        print("      display mirror g_display_mirror 0x%04X-0x%04X (%d bytes, in .bss)"
+              % (mirror, mirror + mirror_bytes, mirror_bytes))
         usable = KERNEL_STACK_TOP - guard - PAGE_BYTES
         print("      kernel stack 0x%04X-0x%04X = %d KiB, guard page at 0x%04X"
               % (guard + PAGE_BYTES, KERNEL_STACK_TOP, usable // 1024, guard))

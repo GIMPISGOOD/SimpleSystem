@@ -5,8 +5,9 @@
  * 屏幕究竟是 25 行文本还是 3 MiB 像素。
  *
  * 像素后端把 8x16 字形画成 640x400，居中放在 1024x768 里（左边 192、上边 184）。
- * 同时**照抄一份到 0xB8000**：回归脚本用 `pmemsave 0xb8000 4000` 读屏，换了显示
- * 后端不该让它重写。0xB8000 在图形模式下只是普通内存。
+ * 两种后端都维护一份字符网格镜像 g_display_mirror（普通 .bss 符号）：VBE 模式下
+ * 0xB8000 不再是普通内存，回归脚本改为从 build/layout.json 取镜像地址再用
+ * `pmemsave` 读屏，换显示后端不必重写断言。
  */
 #include "display.h"
 #include "font.h"
@@ -35,6 +36,14 @@ static uint32_t blink_phase;
 static uint32_t cursor_painted = DISPLAY_CELLS;  /* 已经画在屏上的位置（= 没画） */
 
 static volatile uint16_t *const vga = (volatile uint16_t *)DISPLAY_VGA_MEMORY;
+
+/* 字符网格镜像：普通 .bss 全局符号，地址由链接布局决定（不要写死地址，测试脚本
+ * 从 build/layout.json 读符号地址，check_layout.py 校验大小与位置）。 */
+volatile uint16_t g_display_mirror[DISPLAY_CELLS];
+
+/* 静态断言：数组字节数必须和测试脚本读的长度一致 */
+typedef char display_mirror_size_matches[
+    (sizeof(g_display_mirror) == DISPLAY_MIRROR_BYTES) ? 1 : -1];
 
 /* 两种后端都写这份镜像：测试脚本读它，人看的是 vga 或 framebuffer */
 static void mirror_cell(uint32_t index, uint16_t cell)

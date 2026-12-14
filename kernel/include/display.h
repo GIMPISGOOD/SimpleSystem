@@ -6,9 +6,10 @@
  *   text        直接写 0xB8000，光标走 CRTC 寄存器（0-9 阶段一直是这个）
  *   framebuffer dispi 1024x768x32，把 8x16 字形放大到 640x400 居中画
  *
- * **两种后端都同步维护字符网格镜像**（DISPLAY_MIRROR_BASE）。不是为了显示，
- * 而是为了让 tools/smoke_test.ps1 继续用同一份 `pmemsave` 读屏——回归脚本不该
- * 为了换显示后端重写一遍。图形模式下 0xB8000 不是普通内存，镜像因此放在低内存。
+ * **两种后端都同步维护字符网格镜像**（DISPLAY_MIRROR / g_display_mirror）。不是
+ * 为了显示，而是为了让 tools/smoke_test.ps1 继续用同一份 `pmemsave` 读屏——回归
+ * 脚本不该为了换显示后端重写一遍。图形模式下 0xB8000 不是普通内存，所以镜像
+ * 是内核自己的 .bss 符号（见下方说明），测试脚本从 build/layout.json 取地址。
  *
  * 初始化分两步，因为像素后端要等分页就绪才能映射 framebuffer：
  *   console_init()      -> display_init()          只装文本后端
@@ -32,14 +33,15 @@
 /* 字符网格镜像：**两种后端都写**，内容是屏幕上那 2000 个单元。
  *
  * 为什么不直接用 0xB8000 当镜像：VBE 图形模式下 QEMU 不再把 0xB8000 当普通内存
- * （`pmemsave 0xb8000` 读回来全是 0），回归脚本会一条都读不到。所以镜像放在一段
- * 固定地址的空闲低内存里：0x83000--0x83FA0，紧贴内核栈 guard 页（0x84000）
- * 下方。内核镜像末端（含 .bss 和 PE 附加节）不能越过镜像起点，镜像末端也不能
- * 碰 guard 页——check_layout.py 会在构建期断言这两条，别让 .bss 再长进来。
- * tools/smoke_test.ps1 的 Save-Screen 读的就是它。 */
-#define DISPLAY_MIRROR_BASE  0x00083000u
+ * （`pmemsave 0xb8000` 读回来全是 0），回归脚本会一条都读不到。镜像现在是普通的
+ * .bss 全局符号 g_display_mirror（定义在 display.c），不再占用固定地址区间——
+ * 以前 0x80000/0x83000 的“固定保留区”会被内核 .bss 长进来，滚屏写镜像时把
+ * tick_count 写成屏幕单元，tick 命令永远等不到时间（scroll_live 卡在 tick 40/200）。
+ * tools/smoke_test.ps1 从 build/layout.json 读符号地址；check_layout.py 校验符号
+ * 大小与 DISPLAY_MIRROR_BYTES 一致、落在 .bss 内且末端不越过 guard 页。 */
+extern volatile uint16_t g_display_mirror[DISPLAY_CELLS];
 #define DISPLAY_MIRROR_BYTES 0x00000FA0u   /* 80x25x2 = 4000 字节 */
-#define DISPLAY_MIRROR      ((volatile uint16_t *)DISPLAY_MIRROR_BASE)
+#define DISPLAY_MIRROR      (g_display_mirror)
 
 /* 像素模式的分辨率与字形格 */
 #define DISPLAY_FB_WIDTH   1024u

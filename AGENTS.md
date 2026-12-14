@@ -27,6 +27,11 @@ fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补�
   原子写、日志式元数据）、文件 seek、按需加载（mmap 式）、更多设备（PIT 之外的
   时间源）。
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
+- **布局/字符镜像教训（2026-12-15）**：字符镜像不再占固定地址保留区，而是普通
+  `.bss` 符号 `g_display_mirror`；测试脚本从 `build/layout.json` 读地址，内核和
+  脚本都不能写死地址。固定保留区曾被 `.bss` 长进来，滚屏写坏 `tick_count`，
+  `scroll_live` 卡死——新地址/新保留区一定进符号表或布局产物并加构建期断言。
+  细节见 §4 和 §6 第 21 条。
 
 - **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
 - **设计散文（按主题拆开）**：`docs/design/*.md`，13 篇（01 文件系统、02 字体、
@@ -90,7 +95,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 `-Mode text|vbe` 选显示后端：`vbe` = `-vga std`（有 dispi，内核切 1024x768 像素模式），
 `text` = `-vga cirrus`（没有 dispi，内核留在 80x25）。用例 `boot_mode` 按模式断言
 `display: text` / `display: framebuffer`，其余用例两种模式通用——读屏走的是
-0x83000 的字符镜像，与后端无关。改过 `display.c` / `console.c` 就两种模式各跑一遍。
+`g_display_mirror` 的字符网格镜像（地址由 `build/layout.json` 提供），与后端无关。
+改过 `display.c` / `console.c` 就两种模式各跑一遍。
 
 ## 3. 完成的定义（每个改动都要过）
 
@@ -104,10 +110,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 
 ```
 0x00400/0x04000  BIOS 数据区 / boot_info     0x05000 E820 表
-0x07C00 stage1   0x07E00 stage2              0x09000 内核镜像（.text 起点）
-0x83000 字符网格镜像（4000 B）               0x84000 内核栈 guard（不映射）
-0x85000-0x90000 内核栈 44 KiB                0xB8000 VGA 文本缓冲
-0xA0000 字形 plane 2 窗口
+0x07C00 stage1   0x07E00 stage2              0x09000 内核镜像（.text 起点，含 .bss）
+0x84000 内核栈 guard（不映射）               0x85000-0x90000 内核栈 44 KiB
+0xB8000 VGA 文本缓冲                         0xA0000 字形 plane 2 窗口
 0x100000-0x400000 低页框池（恒等映射，页表只能住这）
 0xF0000000-0xF0400000 高内存窗口（1024 槽，临时映射任意页框）
 0x400000 程序镜像（每进程 ≤512 KiB）         0x480000 以上不映射
@@ -148,10 +153,12 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   否则回归脚本读到的是另一回事。
   framebuffer 的 LFB **基址从 PCI 配置空间读**（class 0x0300 的 BAR0）；
   dispi 的 0x0A 索引返回的是大小不是基址。
-- **字符网格镜像在 0x83000**（`display.h` 的 `DISPLAY_MIRROR_BASE`，4000 字节到
-  `0x83FA0`），两种后端都写：VBE 模式下 0xB8000 读不回来了，回归脚本靠这份镜像
-  读屏（`pmemsave 0x83000 4000`）。内核镜像末端不得越过镜像起点，镜像不得越过
-  guard 页（`check_layout.py` 断言）。
+- **字符网格镜像是 `.bss` 符号 `g_display_mirror`**（`kernel/drivers/display.c`
+  定义，4000 字节；`display.h` 的 `DISPLAY_MIRROR` 指向它），两种后端都写：VBE
+  模式下 0xB8000 读不回来了，回归脚本从 `build/layout.json` 读
+  `display_mirror_base` 再 `pmemsave`。`check_layout.py` 断言符号存在、大小等于
+  `DISPLAY_MIRROR_BYTES`、整个数组位于 `.bss` 内且末端不越过 guard。镜像地址
+  每次构建可能变，不要写死；内核镜像末端距 guard 还要留至少 4 KiB 余量。
 - VBE：只用 **Bochs/QEMU dispi**（IO 0x1CE/0x1CF，`kernel/drivers/vbe.c`）。
   **不要回到 BIOS 的 `int 0x10/4F0x`**：SeaBIOS 的 vgabios 在这台 QEMU 上返回的信息块
   签名是 `VSTA`、模式列表也读不出来（F1a 试过，见 ROADMAP 阶段 22）。
@@ -289,10 +296,14 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 20. **状态条只读到字符串结尾**：`draw_status_line()` 的缓冲是 64 字节、这一行是 80 列，
     按 80 列逐个读会读到栈上的残留字节，状态条右端冒出随机字符（`strlen()` 定界）。
 21. **VBE 图形模式下 0xB8000 不再是普通内存**：`pmemsave 0xb8000` 读回全 0，
-    回归脚本会一条都读不到。字符网格镜像因此在 0x83000（见 `display.h`），
-    两种后端都写它。镜像占低内存，内核 `.bss` 长进镜像会被滚屏写坏（踩过：
-    `tick_count` 落进镜像第 17 行，`scroll_live` 卡在 `tick 40/200`）；
-    `check_layout.py` 现在断言内核末端不得越过镜像、镜像不得越过 guard 页。
+    回归脚本会一条都读不到。所以字符网格镜像是普通 `.bss` 全局符号
+    `g_display_mirror`（定义在 `display.c`），两种后端都写它；测试脚本从
+    `build/layout.json` 读符号地址，`check_layout.py` 校验它的大小、位于 `.bss`
+    内且末端不越过 guard。**不要再使用固定地址保留区，也不要把地址写死在脚本
+    或头文件里**：以前镜像放在 0x80000（后迁 0x83000），内核 `.bss` 长进保留区，
+    滚屏写镜像时把 `tick_count` 写成屏幕单元（`scroll_live` 卡在 `tick 40/200`）。
+    布局必须来自符号表/构建产物；另外扁平镜像里的 PE `.idata/.reloc` 已被
+    objcopy 剔除，镜像末端距 guard 至少留 4 KiB 余量。
 22. **`dir.c` 的目录迭代器共用一份静态 `dir_buffer`**：一个 `dir_iter_t` 走到底
     之前，不能再开第二个迭代器去读同一个目录（或者一边遍历父目录一边递归进子
     目录）。fsck 第一版就是这么写的，父目录被覆盖后提前"结束"，报出 194 个不
