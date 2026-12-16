@@ -152,7 +152,7 @@ void paging_report(void);
  * 未映射地址的指令就没人管了。 */
 void page_fault_init(void);
 
-/* 由 kernel/mm/paging_test.c 提供：对着页表逐条核对整张地图
+/* 由 kernel/test/paging_test.c 提供：对着页表逐条核对整张地图
  * （哪段该在、哪段该没有、权限对不对），并检查系统调用入口的区间检查
  * 在边界地址上的答案。只打印失败项，返回失败条数。 */
 int paging_selftest(void);

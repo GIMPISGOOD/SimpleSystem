@@ -483,7 +483,7 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 - **系统调用入口换成了页表检查**：`user_buffer_ok()` 现在是
   `paging_user_range_ok(addr, len, need_write)`，逐页查 PTE 的 P/U/W 三位，
   比 M1 的"落在某个地址范围内"更硬——它问的是页表，不是约定。
-- **`paging` 命令**（`kernel/mm/paging_test.c`）：先按页表实况打印 7 段连续映射
+- **`paging` 命令**（`kernel/test/paging_test.c`）：先按页表实况打印 7 段连续映射
   （含两处一行宽的 guard 空洞），再跑 **24 条自检**（3 条状态 + 13 条按地址的探针 +
   8 条区间检查），全过时只打 `paging checks: 24 passed, 0 failed`。
   断言的是"0 failed"而不是条数，以后加探针不用回来改回归脚本。
@@ -555,7 +555,7 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 
 **实现结果**：
 
-- `kernel/time.c` 一个文件装下三件事：PIT 通道 0 的编程、节拍计数、时间片判定。
+- `kernel/core/time.c` 一个文件装下三件事：PIT 通道 0 的编程、节拍计数、时间片判定。
   100 Hz 对应除数 11932（实际 100.0005 Hz），命令字 `0x34`（通道 0 | 先低后高 |
   模式 2 速率发生器 | 二进制）。
 - 时间片从进入 ring 3 起算 1000 ms。`time_slice_start()` 在 `program_run()` 里、
@@ -601,7 +601,7 @@ QEMU 与 VMware 各验证一次；失败时回退到原字形（保留备份与�
 
 **实现结果**：
 
-- **进程表 8 项**（`kernel/proc.c`）：pid 0 是内核线程（shell 自己，栈是引导栈
+- **进程表 8 项**（`kernel/proc/proc.c`）：pid 0 是内核线程（shell 自己，栈是引导栈
   0x90000），pid 1–7 是用户进程，每个有 4 KiB 内核栈（静态数组在 `.bss`，
   8 × 4 KiB = 32 KiB）。PCB 里有 state/esp/stack_top/status/cpu_ticks/budget/slice/name。
 - **`switch_to` 只保存 esp + eflags + ebx/esi/edi/ebp**（`kernel/arch/switch.asm`）。
@@ -694,7 +694,7 @@ M4 留下的最大窟窿是"所有进程共用一个 512 KiB 窗口"，M4b 把�
 
 **实现结果（M5a-1：PE 加载器）**：
 
-- `kernel/loader.c` 换成 PE32 加载器：读头（`fs_read_at` 到 1 KiB 的静态缓冲）→
+- `kernel/core/loader.c` 换成 PE32 加载器：读头（`fs_read_at` 到 1 KiB 的静态缓冲）→
   校验 `MZ` / `PE\0\0` / machine 0x14c / 可选头魔数 0x10B /
   `IMAGE_FILE_EXECUTABLE_IMAGE` → `ImageBase == PROGRAM_BASE` → `SizeOfImage <= 512 KiB`
   → 逐节区 `fs_read_at(RawPtr → ImageBase+VA, min(RawSize, VirtualSize))`，整个
@@ -755,7 +755,7 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 
 **设计**
 
-1. **PE 加载器**（`kernel/loader.c` 的前端）：
+1. **PE 加载器**（`kernel/core/loader.c` 的前端）：
    - 读头（`fs_read_at`）→ 校验 `MZ`、`PE\0\0`、`machine==0x14c`、`magic==0x10b`、
      `ImageBase == PROGRAM_BASE`、`SizeOfImage <= 512 KiB`；
    - 逐节区 `fs_read_at(RawPtr → ImageBase+VA, RawSize)`，再补
@@ -849,9 +849,10 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 评审之后按"先拆、再补测试、再显式化约定"的顺序做了一轮，**不改任何行为**：
 
 1. **拆 shell.c**（1003 行 / 33 KB → 426 行 / 15 KB）：核心（命令表、行编辑、
-   路径与分页工具）留在 `shell.c`，命令按依赖分到 `shell_fs.c`（文件系统）、
-   `shell_proc.c`（进程）、`shell_info.c`（信息/整机）。内部契约在
-   `shell_internal.h`；`current_dir` 变成 `shell_current_dir` 由 fs 命令共享。
+   路径与分页工具）留在 `kernel/shell/shell.c`，命令按依赖分到
+   `kernel/shell/shell_fs.c`（文件系统）、`kernel/shell/shell_proc.c`（进程）、
+   `kernel/shell/shell_info.c`（信息/整机）。内部契约在
+   `kernel/shell/shell_internal.h`；`current_dir` 变成 `shell_current_dir` 由 fs 命令共享。
 2. **主机侧单元测试**（`tools/unit_test.c` + `make unit`，41 条，< 1 秒）：
    - 路径折叠抽成纯函数 `kernel/lib/path.c`（cwd 是参数，无全局状态）；
    - PE 头解析抽成纯函数 `kernel/lib/pe.c`（`pe_parse` 吃一段内存，不碰磁盘），
@@ -863,10 +864,11 @@ SizeOfImage=0x5000    SizeOfHeaders=0x400  EntryRVA=0x1000 -> 0x00400000
 4. **把"系统调用全程 IF=0"变成显式约定**：`idt_gate_is_interrupt()` + `syscall_init()`
    自检 + 启动自检行 `int 0x80 (DPL 3, IF=0)`。全系统"不需要锁"的论证都建立在
    这一条上，以前只写在注释里。
-5. **拆 proc.c**（608 行 → 476 行 + 115 行）：文件表与堆搬到 `proc_file.c`，
-   PCB 通过 `proc_internal.h` 共享（对外仍只有 `proc.h`）。
+5. **拆 proc.c**（608 行 → 476 行 + 115 行）：文件表与堆搬到
+   `kernel/proc/proc_file.c`，PCB 通过 `kernel/proc/proc_internal.h` 共享
+   （对外仍只有 `proc.h`）。
 
-结果：最大内核文件 476 行（`proc.c`）/ 16.5 KB，没有超过 20 KB 的源文件；
+结果：最大内核文件 476 行（`kernel/proc/proc.c`）/ 16.5 KB，没有超过 20 KB 的源文件；
 回归 117/117 不变（说明拆分是纯移动）。
 
 ### 阶段 12 — M6b：增量写、fd 写模式与流式复制 ✅ 已完成
@@ -1026,7 +1028,7 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
 
 拆成三步，每步都能独立构建、独立验证：
 
-- **D1a 管道对象** ✅ `kernel/pipe.c`：4 槽 × 512 字节环，读写引用计数；
+- **D1a 管道对象** ✅ `kernel/core/pipe.c`：4 槽 × 512 字节环，读写引用计数；
   读返回 0（暂时没数据）/ -1（EOF）/ -2（无效），写返回 0（满）/ -1（无读者）。
   启动自检覆盖：往返、写满、长度为 0 的读、EOF、两端关闭后槽位回收。
   它**不认识进程、不阻塞**——这样语义可以先用自检钉死。
@@ -1201,7 +1203,7 @@ FS_ERR_NOT_FOUND / SYS_ERR_INVALID / PROC_ERR_SLOT，`strerror()` 只能猜。�
    make_directory/remove_directory/rename_entry` 检查父目录（rename 还查源父目录），
    新错误码 `FS_ERR_READONLY_DIR = -111`（FS 段排到 -110 之后，`userlib/errors.h`
    镜像与单测对拍同步）。根目录不设只读，所以 `write a.txt`、`mkdir`、`fstest` 照旧。
-3. **shell PATH**：新文件 `kernel/shell_path.c`。`path [dir;dir...]` 内置命令
+3. **shell PATH**：新文件 `kernel/shell/shell_path.c`。`path [dir;dir...]` 内置命令
    （打印/设置，每项必须是已存在的绝对路径目录，最多 4 项，运行期生效不落盘，
    默认 `/BIN`）；`shell_resolve_program()` 含 `/` 走路径解析，否则按 PATH 依次
    试 `name` 与 `name.exe`；`shell_run()` 的命令解析顺序变成"内置命令 → PATH 程序

@@ -5,7 +5,7 @@
  * （跨簇链、满盘回滚、LFN 上限），所以做成内核里的诊断命令——一条命令
  * 就能跑完，比在脚本里敲上百行命令可靠得多。
  *
- * 实现见 kernel/selftest.c。
+ * 实现见 kernel/test/selftest.c。
  */
 #ifndef KERNEL_SELFTEST_H
 #define KERNEL_SELFTEST_H

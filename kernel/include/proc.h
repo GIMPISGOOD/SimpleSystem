@@ -115,7 +115,7 @@ int proc_kill(int pid);
 int proc_wait_pid(int pid, int *status);
 int proc_reap_all(void);
 
-/* IRQ0 每拍调用（由 kernel/time.c 转进来）：累计 CPU、判断预算与轮转，
+/* IRQ0 每拍调用（由 kernel/core/time.c 转进来）：累计 CPU、判断预算与轮转，
  * 只做标记，真正的切换在 proc_resched() 里、EOI 之后发生。 */
 void proc_tick(registers_t *regs);
 

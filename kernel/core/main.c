@@ -109,7 +109,7 @@ static void report_display(void)
  *   EM=0：x87 指令正常交给 FPU 执行（EM=1 时每条 x87 指令都会 #NM）
  *   MP=1：WAIT/FWAIT 与 TS 联动（标准设置；本内核不做惰性切换，TS 恒 0）
  *   TS=0：不做惰性上下文切换。每个进程的 x87 镜像由调度器显式 fnsave/frstor
- *         （见 kernel/proc.c 的 sched_switch_to），不靠 #NM 按需保存。
+ *         （见 kernel/proc/proc.c 的 sched_switch_to），不靠 #NM 按需保存。
  *
  * 只改这三位该清/该置的位，其余位（PG/PE/WP/ET…）原样保留——尤其 CR0.PG 正
  * 开着分页，绝不能碰。QEMU 复位后 EM=0、TS=0 但 MP=0，这里统一成标准值，不

@@ -23,7 +23,7 @@
 ;
 ; 内核自己不做浮点，但用户程序可以做，所以每个进程的 PCB 里都有一份 108 字节的
 ; x87 镜像（process_t.fpu_state，112 字节、16 字节对齐）。调度器
-; （kernel/proc.c 的 sched_switch_to）在每次 switch_to 之前调用：
+; （kernel/proc/proc.c 的 sched_switch_to）在每次 switch_to 之前调用：
 ;
 ;     fpu_save(&prev->fpu_state);      ; fnsave：把当前 x87 存走并复位
 ;     fpu_restore(&next->fpu_state);   ; frstor：把下一个进程的镜像装进 CPU
@@ -91,7 +91,7 @@ _switch_to:
 ;   void fpu_restore(const void *state) —— frstor [state]
 ;   void fpu_init_state(void *state)    —— fninit 后 fnsave [state]
 ;
-; 只由 kernel/proc.c 的调度切换点调用；内核自身不执行任何 x87 运算指令。
+; 只由 kernel/proc/proc.c 的调度切换点调用；内核自身不执行任何 x87 运算指令。
 ; state 指向 process_t.fpu_state（112 字节、16 字节对齐），fnsave 只写前 108 字节。
 ; -----------------------------------------------------------------------------
 _fpu_save:

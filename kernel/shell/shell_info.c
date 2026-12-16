@@ -140,7 +140,7 @@ int cmd_mem(int argc, char **argv)
 }
 
 /* 页表实况 + 自检。之所以值得一条独立命令：分页正确与否在屏幕上看不出来，
- * 只能逐条问页表（见 kernel/mm/paging_test.c）。 */
+ * 只能逐条问页表（见 kernel/test/paging_test.c）。 */
 int cmd_paging(int argc, char **argv)
 {
     UNUSED(argc);
