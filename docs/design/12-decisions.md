@@ -148,4 +148,5 @@ cwd 是"进程"的属性，等 M4 有进程表时它才应该搬到 PCB 里去�
 相关：这些决定分别落在 [01-filesystem-fat.md](01-filesystem-fat.md)、
 [04-paging.md](04-paging.md)、[05-scheduler.md](05-scheduler.md)、
 [06-processes.md](06-processes.md) 和 [09-memory-window.md](09-memory-window.md)；
-每阶段的计划与"实现结果"在 [../ROADMAP.md](../ROADMAP.md)。
+每阶段的计划与"实现结果"在 [../ROADMAP.md](../ROADMAP.md)（索引）和
+[../roadmap/](../roadmap/)。

@@ -11,7 +11,8 @@ VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page �
 当前进度：**阶段 0–25 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
 每进程地址空间、libc、高内存与按需分页、文件流/管道/stdin/RTC、VBE 显示后端、
 fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补全）。下一步由用户排；
-路线图见 `docs/ROADMAP.md`，设计散文按主题拆在 `docs/design/`（清单见下）。
+路线图索引见 `docs/ROADMAP.md`，正文按阶段拆在 `docs/roadmap/`；设计散文按主题拆在
+`docs/design/`（清单见下）。
 
 ## 0. 交接摘要（新会话先读这一段）
 
@@ -23,7 +24,7 @@ fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补�
   time/math/signal + 新系统调用 seek/delete/rename/time/ticks）。
 - **最近一次验证**：全量矩阵 **173/173**（FAT32，VBE 模式）、FAT16 同样全过，
   `-Fast` 161/161，主机单测 173 条。
-- **下一步**：由用户定。阶段 24 已完成并验证。可选的下一步：G2（文件写保护/
+- **下一步**：由用户定。阶段 25 已完成并验证。可选的下一步：G2（文件写保护/
   原子写、日志式元数据）、文件 seek、按需加载（mmap 式）、更多设备（PIT 之外的
   时间源）。
 - **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
@@ -33,7 +34,8 @@ fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补�
   `scroll_live` 卡死——新地址/新保留区一定进符号表或布局产物并加构建期断言。
   细节见 §4 和 §6 第 21 条。
 
-- **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md`（这是唯一权威的路线图）
+- **计划/设计/每阶段的"实现结果"**：`docs/ROADMAP.md` 是路线图索引，阶段正文按文件
+  拆在 `docs/roadmap/`（00/03 是历史快照，不代表现状；当前事实看本文件/README/design）
 - **设计散文（按主题拆开）**：`docs/design/*.md`，13 篇（01 文件系统、02 字体、
   03 用户态与系统调用、04 分页、05 调度、06 进程、07 PE32、08 终端、09 大内存、
   10 userlib、11 显示、12 设计决定、13 测试）。想知道"为什么这样做、踩过什么"
@@ -102,9 +104,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 
 1. `mingw32-make -j8` 零警告（`-Wall -Wextra`），所有构建期断言通过；
 2. 两套盘回归全过，**不删旧用例**；改行为才改期望值，并在提交信息里说明；
-3. 文档三处一起更新：`README.md`、`docs/ROADMAP.md`（补"实现结果"）、
+3. 文档三处一起更新：`README.md`、`docs/roadmap/`（在对应阶段文件补"实现结果"）、
    `fsroot/DOCS/*.TXT`（如果盘上行为变了）；
-4. 新坑写进代码注释与 ROADMAP——这个仓库的价值一半在"踩过什么坑"。
+4. 新坑写进代码注释与对应阶段的 `docs/roadmap/` 文件——这个仓库的价值一半在"踩过什么坑"。
 
 ## 4. 内存与地址（改之前先看这张表）
 
@@ -161,7 +163,7 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   每次构建可能变，不要写死；内核镜像末端距 guard 还要留至少 4 KiB 余量。
 - VBE：只用 **Bochs/QEMU dispi**（IO 0x1CE/0x1CF，`kernel/drivers/vbe.c`）。
   **不要回到 BIOS 的 `int 0x10/4F0x`**：SeaBIOS 的 vgabios 在这台 QEMU 上返回的信息块
-  签名是 `VSTA`、模式列表也读不出来（F1a 试过，见 ROADMAP 阶段 22）。
+  签名是 `VSTA`、模式列表也读不出来（F1a 试过，见 `docs/roadmap/06-stages-21-25.md` 阶段 22）。
 - 分页提示（`page_prompt`）遇到非翻页键会 `keyboard_ungetc()` 退回队列：预输入
   不能丢。改 pager 时别忘了这条（丢过一次：自动化里表现为命令少几个字符）。
 - 内核栈只有 **44 KiB**：任何 >1 KiB 的缓冲必须放 `.bss`（`static`），不许放栈上。
@@ -379,10 +381,11 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 
 - 先读本文件；再看 `docs/design/` 里对应的那一篇（13 篇，清单见本文件开头的
   文档清单），最后读那个 `.c` 和它的 `.h`。**不要**为了"了解全局"把 `kernel/`
-  全读一遍（`shell.c` 与 `docs/ROADMAP.md` 都很大）。
+  全读一遍（`shell.c` 与 `docs/roadmap/` 里的阶段文件都很大）。
 - `README.md` 已经是门面（≤300 行）：只看兼容性表、命令表和文档索引，需要细节就
   按索引跳到某一篇 design，不要指望它讲设计。
-- `docs/ROADMAP.md` 只在查某阶段的"实现结果/坑"时按标题跳，不要通读。
+- `docs/ROADMAP.md` 只是索引；查某阶段的"实现结果/坑"时按索引跳到 `docs/roadmap/`
+  对应文件，不要整个目录通读。
 - 找东西用 `grep` 工具（不是 `find`/`rg` 命令行），定位到行再用 `read` 的
   `offset/limit` 读窗口，不要整文件打印。
 - 验证靠 `smoke_test.ps1`，不要手工开 QEMU 猜；要截图就照 §6.9 的流程写十几行脚本。

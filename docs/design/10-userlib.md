@@ -149,4 +149,4 @@ grep: 1 line matched
 相关：PE32 与 `crt0`/`argv`/`SYS_BRK` 的起点见 [07-pe32.md](07-pe32.md)；系统调用
 入口与用户指针检查见 [03-user-mode-syscalls.md](03-user-mode-syscalls.md)；文件流
 用例见 [13-testing.md](13-testing.md)；阶段 25 的实现结果在
-[../ROADMAP.md](../ROADMAP.md) 阶段 25。
+[roadmap/06-stages-21-25.md](../roadmap/06-stages-21-25.md) 阶段 25。

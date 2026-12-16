@@ -99,10 +99,12 @@ stage1 (0x7C00) ──► stage2 (0x7E00)：E820、A20、最小 GDT
 Makefile / build.ps1     构建规则与薄包装
 boot/                    两阶段引导：E820、A20、保护模式
 kernel/
-  main.c shell*.c        初始化、命令表与 shell
-  loader.c syscall.c     PE32 加载、int 0x80
+  core/                  启动、PE32 加载、int 0x80、时间、管道
+  proc/                  进程表、调度、fd 与文件调用
+  shell/                 命令表、内置命令、PATH 解析
+  test/                  selftest、paging/display 自检
   arch/                  GDT/TSS、IDT、8259A、上下文切换
-  mm/                    页框池、页表、#PF、分页自检
+  mm/                    页框池、页表、#PF
   fs/                    mount/table/dir/name/api（FAT16/32）
   drivers/               console/font/keyboard/ata/display/vbe
   lib/                   string/path/pe
@@ -110,7 +112,7 @@ userlib/                 crt0 + libc（string/ctype/stdlib/stdio/time/math/signa
 programs/                hello/crash/fault/guard/spin/more/cp/wc/grep/sort/ask/libctest
 tools/                   mkdisk/mkfont/mkiso/check_layout/unit_test/smoke_test
 fsroot/                  数据盘内容（DOCS/）；程序镜像由构建装进只读的 /BIN
-docs/                    ROADMAP.md、design/、screenshots/
+docs/                    ROADMAP.md（索引）、roadmap/、design/、screenshots/
 ```
 
 ## 命令
@@ -173,7 +175,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 - [11-display.md](docs/design/11-display.md) — 文本/像素两套显示后端、LFB 基址；改显示时读。
 - [12-decisions.md](docs/design/12-decisions.md) — 刻意的设计决定与非目标；想知道"为什么不那样做"时读。
 - [13-testing.md](docs/design/13-testing.md) — 冒烟测试、`fstest`、`paging` 自检、7-Zip 校验；加用例或判断跑哪一档时读。
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 各阶段的计划、实现结果、踩过的坑；阶段 0–25 已完成（含 VBE 图形控制台、G1 卷一致性、`/BIN` 与 PATH、libc 补全），查进度时读。
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 路线图索引；阶段 0–25 的记录按主题拆在 [docs/roadmap/](docs/roadmap/)（查历史计划、实现结果和踩过的坑）。
 - [AGENTS.md](AGENTS.md) — agent 入口：命令、内存表、约定、坑、改哪里；动手前先读。
 
 ## 截图
