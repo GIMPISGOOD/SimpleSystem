@@ -180,11 +180,15 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   `SYS_READ_IN` 从 `pipe_in` 读。空/满时用 `proc_yield()` 协作让出（没有新进程状态），
   最多 10000 次兜底返回，避免真挂死。shell：`run a.exe | b.exe` 建管道、两次
   `proc_spawn_piped`、`proc_wait_pid` 等两边。
-- 用户进程读键盘（D2）：`SYS_READ_IN` 在 `pipe_in < 0` 时逐字符读键盘并回显。
+- 用户进程读键盘（D2）：`SYS_READ_IN` 在 `pipe_in < 0` 时逐字符读键盘。
+  `length == 1`（`getchar()`/`gets()`）由内核回显并处理退格；批量读
+  （`length > 1`，如 `more`/`grep`/`wc` 读 stdin）**不回显**，否则拷贝型程序
+  会再写一遍，屏幕出现双份字符 `ee`（踩过：`more` 无参数时）。批量读的退格
+  也原样交给调用者处理。
   **等键时必须 `cpu_sti(); cpu_hlt(); cpu_cli();`**——系统调用跑在 IF=0 下（0x80 是
   中断门），不开中断键盘 IRQ1 永远进不来（踩过：程序卡在 "name? " 一个字符都收不到）。
   用户侧 `getchar()`/`gets()` 建在它上面。**后台进程不要读键盘**：它会把之后所有
-  按键都抢过去（踩过：`spawn cat.exe` 无参数 -> cat 读 stdin -> 后面 15 条用例全崩）。
+  按键都抢过去（踩过：`spawn more.exe` 无参数 -> more 读 stdin -> 后面 15 条用例全崩）。
 - 用户侧文件流：`userlib/file.c`，`FILE` 来自 4 槽静态池（不是 malloc，
   `stdin/stdout/stderr` 是预置的静态 `FILE*`），512 字节缓冲；`fseek/rewind/
   fgetpos/fsetpos` 走 `SYS_SEEK`（whence 0/1/2），`ungetc`、`setvbuf`
@@ -337,6 +341,12 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - 31. **`tmpfile` 不会自动删除**：根目录 `TMPnnnn.TMP` 要手动 `remove`。
 - 32. **`math.c` 的大参数三角**：只做 80 位 `2π` 的 `fprem1` 归约，没有
     Payne–Hanek；`|x|>1e9` 起丢有效位。文件 1333 行，超出 120–400 行的约定。
+- 33. **内置命令遇到 `|` 不能静默忽略剩余参数**：`cat a | wc` 以前命中内置
+    `cat` 后直接返回，右半截根本没跑；现在 `shell.c` 对非 `run` 的内置命令检查
+    `|`，有同名外部程序就转交 `shell_run_program()`，否则明确报错。用户态
+    `cat.exe` 已改名为 `more.exe`，避免与内置 `cat` 同名：带管道用
+    `more.exe file | wc`，内置 `cat` 只负责单文件分页。`wc.exe` 无文件参数时
+    和 `grep.exe` 一样从 stdin/管道读（`SYS_READ_IN` 的 `-1` 是 EOF）。
 
 ## 7. 改哪里（recipe）
 

@@ -1,6 +1,6 @@
-/* cat.c — 读文件：fopen / fgets / fclose
+/* more.c — 读文件/管道：fopen / fgets / fclose
  *
- * 用法：run cat.exe [path]，默认 docs/readme.txt。
+ * 用法：run more.exe [path]；不给路径时从 stdin（管道）读到 EOF。
  * 用 libc 的文件流之后，读一个 2.9 KiB 的文件只发 6 次系统调用（512 字节一块），
  * 而不是逐字节几百次——每次 sys_read 都要重新解析路径、找簇链。
  */
@@ -10,7 +10,7 @@
 int main(int argc, char **argv)
 {
     char line[256];
-    const char *path = (argc > 1) ? argv[1] : "docs/readme.txt";
+
     if (argc < 2) {
         /* 没给路径：从 stdin（管道）读，读到 EOF */
         static uint8_t block[256];
@@ -22,14 +22,14 @@ int main(int argc, char **argv)
             }
             sys_write((const char *)block, (uint32_t)count);
         }
-        printf("cat: end of input\n");
+        printf("more: end of input\n");
         return 0;
     }
 
-    FILE *file = fopen(path, "r");
+    FILE *file = fopen(argv[1], "r");
 
     if (file == 0) {
-        printf("cat: %s: %s\n", path, strerror(errno));
+        printf("more: %s: %s\n", argv[1], strerror(errno));
         return 1;
     }
 
@@ -37,12 +37,12 @@ int main(int argc, char **argv)
         fputs(line, stdout);
     }
     if (ferror(file)) {
-        printf("cat: read failed\n");
+        printf("more: read failed\n");
         fclose(file);
         return 1;
     }
 
     fclose(file);
-    printf("cat: end of file\n");
+    printf("more: end of file\n");
     return 0;
 }

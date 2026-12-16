@@ -107,7 +107,7 @@ kernel/
   drivers/               console/font/keyboard/ata/display/vbe
   lib/                   string/path/pe
 userlib/                 crt0 + libc（string/ctype/stdlib/stdio/time/math/signal/alloc）
-programs/                hello/crash/fault/guard/spin/cat/cp/wc/grep/sort/ask/libctest
+programs/                hello/crash/fault/guard/spin/more/cp/wc/grep/sort/ask/libctest
 tools/                   mkdisk/mkfont/mkiso/check_layout/unit_test/smoke_test
 fsroot/                  数据盘内容（DOCS/）；程序镜像由构建装进只读的 /BIN
 docs/                    ROADMAP.md、design/、screenshots/
@@ -143,6 +143,8 @@ docs/                    ROADMAP.md、design/、screenshots/
 | `fsck` | 卷一致性检查（只读）：FAT 副本、目录树、簇链、孤儿簇与 FSInfo |
 | `clear` | 清屏 |
 | `reboot` | 重启机器 |
+
+提示符会显示当前路径（如 `system:/docs> `），颜色与旧提示符一致。
 
 `ls` 与 `cat` 都是**分页**而不是截断；提示只在确实还有内容时出现（`cat` 用
 `fs_stat` 判大小，`ls` 多取一项，正好一页时不会要求多按一次键）。随盘文件带

@@ -206,6 +206,18 @@ static const command_t *find_command(const char *name)
     return NULL;
 }
 
+/* argv 里有没有管道符。只有 run 自己会解析管道；其它内置命令遇到时
+ * 不能静默丢掉右半截。 */
+static int has_pipe(int argc, char **argv)
+{
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "|") == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int cmd_help(int argc, char **argv)
 {
     if (argc > 1) {
@@ -392,7 +404,9 @@ void shell_run(void)
 {
     for (;;) {
         console_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
-        console_write("system> ");
+        console_write("system:");
+        console_write(shell_current_dir);
+        console_write("> ");
         console_set_color(VGA_LIGHT_GREY, VGA_BLACK);
 
         int length = read_line(line_buffer, SHELL_LINE_MAX);
@@ -406,7 +420,19 @@ void shell_run(void)
         }
 
         const command_t *command = find_command(argument_vector[0]);
-        if (command != NULL) {
+        if (command != NULL && command->handler != cmd_run
+            && has_pipe(argc, argument_vector)) {
+            /* 内置命令不支持管道：有同名外部程序就交给它（如 run 的管道
+             * 解析），没有就明确报错，绝不把 '|' 后面的内容静默吞掉。 */
+            char program[FS_PATH_MAX];
+
+            if (shell_resolve_program(argument_vector[0], program, sizeof(program)) == FS_OK) {
+                shell_run_program(argument_vector[0], argc, argument_vector, 0);
+            } else {
+                kprintf("%s: built-in command does not support pipes (use an external program)\n",
+                        argument_vector[0]);
+            }
+        } else if (command != NULL) {
             command->handler(argc, argument_vector);
         } else {
             /* 不是内置命令：按 PATH 找同名程序，找到就直接跑（等同于 run） */

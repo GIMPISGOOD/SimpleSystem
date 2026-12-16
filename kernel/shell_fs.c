@@ -87,6 +87,10 @@ int cmd_cat(int argc, char **argv)
         kprintf("usage: cat <file>\n");
         return 1;
     }
+    if (argc > 2) {
+        kprintf("cat: built-in cat takes one file (use more.exe for pipelines)\n");
+        return 1;
+    }
     if (path_argument("cat", argv[1], path) != FS_OK) {
         return 1;
     }

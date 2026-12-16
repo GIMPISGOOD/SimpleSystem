@@ -1316,6 +1316,18 @@ libctest_atexit/libctest_time/libctest_math`。
 并要求镜像末端距 guard 至少 4 KiB 余量。验证：`mingw32-make -j8` 零警告，
 `unit` 173 条通过；目标五条滚动用例在 vbe 与 text 两种显示后端均通过。
 
+**管道/内置命令补丁（2026-12-16）**：内置命令以前命中后直接执行 handler，
+`cat a | wc` 里的 `| wc` 被静默吞掉。现在 `shell.c` 对除 `run` 外的内置命令
+检查 `|`：PATH 上有同名外部程序就转交 `shell_run_program()`，否则明确报错。
+用户态 `programs/cat.c` 改名为 `programs/more.c`（`/BIN/more.exe`），避免与
+内置 `cat` 同名；`wc.exe` 省略文件参数时从 stdin/管道读（用法与 `grep.exe`
+一致，输出 `<stdin>`）。回归脚本里的 `cat.exe` 引用同步改为 `more.exe`。
+同时修正 `SYS_READ_IN` 键盘路径的双重回显：只有 `length == 1` 的
+`getchar()`/`gets()` 由内核回显并处理退格；`more` 这类批量读不再由内核回显，
+否则内核回显一次、程序再写一次，无参数 `more` 会显示成 `ee`。
+shell 提示符改为显示当前路径：`system:/docs> `（`cd` 后实时变化，根目录为
+`system:/> `）。
+
 ## 8. 附录
 
 ### A. 程序 ABI 速查

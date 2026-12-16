@@ -403,7 +403,7 @@ $cases = @(
     @{ tag = "run_argv";   input = "run hello.exe alpha beta"; expect = "argc = 3" },
     @{ tag = "run_argv2";  input = "run hello.exe alpha beta"; expect = "argv[1] = alpha" },
     @{ tag = "run_malloc"; input = "run hello.exe";    expect = "verify ok" },
-    @{ tag = "cat_arg";    input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
+    @{ tag = "cat_arg";    input = "run more.exe docs/notes.txt"; expect = "more: end of file" },
     # ---- M6a：mv（改目录项，不搬数据）与 cp（用户程序读写文件）----
     @{ tag = "mv_write";  input = "write a.txt hello mv"; expect = "wrote" },
     @{ tag = "mv";        input = "mv a.txt b.txt";       expect = "renamed a.txt to b.txt" },
@@ -446,15 +446,15 @@ $cases = @(
     # strerror：系统调用的负错误码要翻成人话
     # libc 文件流：fopen/fread/ftell 的端到端例子
     # 管道：D1 的端到端验证（cat 读文件 -> grep 从 stdin 过滤）
-    @{ tag = "pipe_run"; input = "run cat.exe docs/notes.txt"; expect = "cat: end of file" },
-    @{ tag = "pipe_grep"; input = "run cat.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped"; absent = "unknown error" },
+    @{ tag = "pipe_run"; input = "run more.exe docs/notes.txt"; expect = "more: end of file" },
+    @{ tag = "pipe_grep"; input = "run more.exe docs/notes.txt | grep.exe identity"; expect = "identity mapped"; absent = "unknown error" },
     @{ tag = "pipe_status"; input = $null; expect = "pipeline: status 0 | 0" },
     # PATH 上裸名字也能进管道：左段、右段都按 PATH 解析
-    @{ tag = "pipe_bare"; input = "cat.exe docs/notes.txt | grep identity"; expect = "identity mapped" },
+    @{ tag = "pipe_bare"; input = "more.exe docs/notes.txt | grep identity"; expect = "identity mapped" },
     @{ tag = "pipe_bare_status"; input = $null; expect = "pipeline: status 0 | 0" },
     @{ tag = "pipe_noleft"; input = "run | hello.exe"; expect = "missing program before '|'" },
     @{ tag = "pipe_noright"; input = "run hello.exe |"; expect = "missing program after '|'" },
-    @{ tag = "pipe_two"; input = "run hello.exe | cat.exe | cat.exe"; expect = "only one pipe is supported" },
+    @{ tag = "pipe_two"; input = "run hello.exe | more.exe | more.exe"; expect = "only one pipe is supported" },
     @{ tag = "libc_wc"; input = "run wc.exe docs/notes.txt"; expect = "wc: docs/notes.txt" },
     # stdin：程序用 getchar() 逐字符读键盘（D2）
     # E1：RTC 与 date 命令（真机上时间可能是 2000 年，断言只看格式）
@@ -482,7 +482,7 @@ $cases = @(
     # 回看时后台输出不抢屏：tick 每 30 ms 打一行，翻回去之后状态条必须留下 "(+N new)"
     @{ tag = "scroll_sticky"; input = "tick 200"; keys = @("pgup"); expect = "new)" },
     # End 直接回实时视图：状态条必须消失
-    @{ tag = "scroll_live"; input = $null; keys = @("end"); expect = "system>"; absent = "scrollback:"; timeout = 12000 },
+    @{ tag = "scroll_live"; input = $null; keys = @("end"); expect = "system:"; absent = "scrollback:"; timeout = 12000 },
     # ---- M5a：PE 加载器。乱写的文件必须被拒绝，而不是"跳到第一个字节" ----
     @{ tag = "write_bad";  input = "write bad.exe hi";  expect = "wrote 3 bytes to bad.exe" },
     # 裸名走 PATH（/BIN），根目录里的文件要写路径
@@ -527,8 +527,8 @@ $cases = @(
     # 一条用例证明三件事：spawn 被接受（M4 时代这里会被"共用窗口"拒掉）、
     # 新进程有自己的地址空间、程序能读文件。不要去断言 "spawned pid 3"——
     # cat 自己的 26 行输出会把它滚出屏幕（第一次跑就踩了）。
-    # 注意：cat.exe 无参数时读 stdin（D2 之后），后台跑会把键盘抢走、后面的用例全崩。
-    @{ tag = "spawn_cat"; input = "spawn cat.exe docs/readme.txt"; expect = "cat: end of file" },
+    # 注意：more.exe 无参数时读 stdin（D2 之后），后台跑会把键盘抢走、后面的用例全崩。
+    @{ tag = "spawn_cat"; input = "spawn more.exe docs/readme.txt"; expect = "more: end of file" },
     @{ tag = "kill1";     input = "kill 1";            expect = "killed pid 1" },
     @{ tag = "kill2";     input = "kill 2";            expect = "killed pid 2" },
     @{ tag = "ps_zombie"; input = "ps";                expect = "processes: 1 alive, 3 exited" },

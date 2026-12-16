@@ -21,7 +21,7 @@
 是滚出去的行。回看 = 把 history 的尾巴和 shadow 的开头拼成 25 行拷进显存——不用
 重打任何东西，也不用改上层。只有键盘输入（`console_view_reset()`）或 End 才回到
 实时视图；输出路径里的 `keep_view_anchor()` 把 `view_offset` 跟着推，`new_lines`
-记数。
+记数。shell 提示符会显示当前路径（`system:/docs> `），所以 `cd` 后不用再敲 `pwd`。
 
 > 注：M6a 最初是 `history[128][80]`，而且新输出会跳回实时视图；后来历史扩到 256
 > 行并改成"粘住视图"，见 `AGENTS.md` §4 和 `kernel/drivers/console.c`。

@@ -84,8 +84,15 @@ static int handle_read_in(uint32_t buffer, uint32_t length)
     int id = proc_pipe_in();
 
     if (id < 0) {
-        /* 没接管道：从键盘读**一个**字符（回显，退格擦掉上一个）。
-         * 一行一行地读会把状态存在内核里，而 getchar() 本来就是逐字符的。 */
+        /* 没接管道：从键盘读**一个**字符。
+         * length==1 是 getchar()/gets() 这类交互式读：由内核回显、退格擦掉
+         * 上一个字符（一行一行地读会把状态存在内核里，而 getchar() 本来
+         * 就是逐字符的）。
+         * 批量读（length>1，如 more/grep/wc 从 stdin 复制或过滤）不回显：
+         * 调用者会把数据再写到 stdout，内核再回显一次就会出现 "ee" 这种双份；
+         * 退格也原样交给调用者自己处理。 */
+        int echo = (length == 1);
+
         if (!paging_user_range_ok(buffer, 1, 1)) {
             return SYS_ERR_FAULT;
         }
@@ -101,12 +108,14 @@ static int handle_read_in(uint32_t buffer, uint32_t length)
                 cpu_cli();
                 continue;
             }
-            if (ch == '\b') {
+            if (ch == '\b' && echo) {
                 console_putc('\b');
                 continue;
             }
             ((char *)(uintptr_t)buffer)[0] = (char)ch;
-            console_putc((char)ch);
+            if (echo) {
+                console_putc((char)ch);
+            }
             return 1;
         }
     }

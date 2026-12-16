@@ -11,7 +11,7 @@ searches /BIN) or use run with a path:
     hello                 run /BIN/HELLO.EXE (bare name = PATH lookup)
     hello alpha beta      programs get argv; they are plain C main()
     run /BIN/hello.exe    run by path
-    cat.exe DOCS/NOTES.TXT | grep identity
+    more.exe DOCS/NOTES.TXT | grep identity
                           pipe: output of the first goes to the second
 
     ls [path]             list a directory (20 entries per page)
@@ -52,7 +52,7 @@ quote them) and are case insensitive:
     cat docs/A_LONG~1.TXT
 
 The programs are PE32 images linked at 0x400000, built from
-programs/: hello.exe prints, cat.exe reads this file, grep.exe and
+programs/: hello.exe prints, more.exe reads this file, grep.exe and
 wc.exe stream stdin, libctest.exe self-checks the C library, and
 crash/fault/guard/spin deliberately misbehave. In every case only the
 program dies, the kernel keeps running.
