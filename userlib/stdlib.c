@@ -1,10 +1,13 @@
 /* stdlib.c — 数字解析、绝对值、排序
  *
- * 全是纯函数（不碰系统调用），主机侧有单元测试。malloc/strdup 不在这里：
- * 那两个要 SYS_BRK，放 malloc.c（主机上没法链接）。
+ * 不碰系统调用，主机侧有单元测试（malloc/strdup 不在这里：那两个要
+ * SYS_BRK，放 malloc.c，主机上没法链接）。注意 strtol/strtoul 会写
+ * errors.c 里的全局 errno，所以主机单测的链接命令必须带 errors.c
+ * （Makefile 的 UNIT_BIN 已经包含它）；本文件不是无全局状态的可重入实现。
  *
  * 与标准库一致的细节：
  *   - strtol 跳过前导空白，认 '+'/'-'，base 0 时按 0x/0 前缀猜进制；
+ *   - base 非 0 且不在 2..36 时不转换，返回 0、endptr 指回原串、errno=EINVAL；
  *   - 溢出时 strtol/strtoul 分别钳位到 LONG_MAX/LONG_MIN、ULONG_MAX，
  *     置 errno=ERANGE；endptr 仍指向已消费数字的末尾（不是开头）；
  *   - endptr 在没有解析到任何数字时指回原始字符串；
@@ -14,12 +17,13 @@
 
 int abs(int value)
 {
-    return (value < 0) ? -value : value;
+    /* 用无符号取反，避免 abs(INT_MIN) 触发有符号溢出 UB */
+    return (value < 0) ? (int)(0u - (unsigned int)value) : value;
 }
 
 long labs(long value)
 {
-    return (value < 0) ? -value : value;
+    return (value < 0) ? (long)(0UL - (unsigned long)value) : value;
 }
 
 /* 一个字符对应的数字值，非法字符返回 -1 */
@@ -46,6 +50,14 @@ long strtol(const char *text, char **end, int base)
     int digits = 0;
     int overflow = 0;
 
+    if (base != 0 && (base < 2 || base > 36)) {
+        if (end != NULL) {
+            *end = (char *)text;
+        }
+        errno = EINVAL;
+        return 0;
+    }
+
     while (isspace((uint8_t)*cursor)) {
         cursor++;
     }
@@ -69,10 +81,6 @@ long strtol(const char *text, char **end, int base)
                isxdigit((uint8_t)cursor[2])) {
         cursor += 2;
     }
-    if (base < 2 || base > 36) {
-        base = 10;
-    }
-
     /* 负数能多容纳一个 LONG_MIN（|LONG_MIN| = LONG_MAX + 1）。 */
     limit = negative ? ((unsigned long)LONG_MAX + 1UL) : (unsigned long)LONG_MAX;
 
@@ -116,6 +124,14 @@ unsigned long strtoul(const char *text, char **end, int base)
     int digits = 0;
     int overflow = 0;
 
+    if (base != 0 && (base < 2 || base > 36)) {
+        if (end != NULL) {
+            *end = (char *)text;
+        }
+        errno = EINVAL;
+        return 0;
+    }
+
     while (isspace((uint8_t)*cursor)) {
         cursor++;
     }
@@ -138,10 +154,6 @@ unsigned long strtoul(const char *text, char **end, int base)
                isxdigit((uint8_t)cursor[2])) {
         cursor += 2;
     }
-    if (base < 2 || base > 36) {
-        base = 10;
-    }
-
     for (;;) {
         int digit = digit_value((uint8_t)*cursor);
         if (digit < 0 || digit >= base) {
@@ -168,10 +180,22 @@ unsigned long strtoul(const char *text, char **end, int base)
     return negative ? (0UL - value) : value;
 }
 
-/* atoi/atol 继承 strtol 的溢出处理：钳位到 32 位边界并置 errno=ERANGE。 */
+/* 目标上 long == int == 32 位，strtol 已经按 LONG_MAX/LONG_MIN 钳位；
+ * 但在 64 位主机（long 64 位）上 32 位的 int 可能截断，所以 atoi 再显式
+ * 钳一次并置 ERANGE。atol 返回 long，直接继承 strtol 的语义。 */
 int atoi(const char *text)
 {
-    return (int)strtol(text, NULL, 10);
+    long value = strtol(text, NULL, 10);
+
+    if (value > INT_MAX) {
+        errno = ERANGE;
+        return INT_MAX;
+    }
+    if (value < INT_MIN) {
+        errno = ERANGE;
+        return INT_MIN;
+    }
+    return (int)value;
 }
 
 long atol(const char *text)
@@ -271,7 +295,7 @@ void *bsearch(const void *key, const void *base, size_t count, size_t size,
     return NULL;
 }
 
-/* 随机数：线性同余（glibc 的经典参数），状态在 .bss，进程私有。
+/* 随机数：线性同余（glibc 的经典参数），状态在 .data（初值非零），进程私有。
  * 返回 0..RAND_MAX（这里 RAND_MAX 取 32767，15 位），足够玩具程序用。 */
 static unsigned int random_state = 1;
 

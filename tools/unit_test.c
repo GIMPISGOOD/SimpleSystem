@@ -365,6 +365,13 @@ static void test_stdlib_lib(void)
     check(strtol("101", NULL, 2) == 5, "strtol with an explicit base");
     check(strtol("12abc", &end, 10) == 12 && *end == 'a', "strtol stops at the first junk");
     errno = 0;
+    end = (char *)"10";
+    check(strtol("10", &end, 1) == 0 && *end == '1' && errno == EINVAL,
+          "strtol rejects invalid base 1");
+    errno = 0;
+    check(strtoul("10", &end, 37) == 0 && *end == '1' && errno == EINVAL,
+          "strtoul rejects invalid base 37");
+    errno = 0;
     check(strtol("999999999", &end, 10) == 999999999L && *end == '\0' && errno == 0,
           "strtol nine-digit decimal fits");
     errno = 0;
@@ -386,12 +393,17 @@ static void test_stdlib_lib(void)
     check(atoi("9999999999") == INT_MAX && errno == ERANGE,
           "atoi overflow clamps and sets ERANGE");
     errno = 0;
+    check(atoi("-9999999999") == INT_MIN && errno == ERANGE,
+          "atoi negative overflow clamps and sets ERANGE");
+    errno = 0;
     check(strtoul("ff", NULL, 16) == 255 && errno == 0, "strtoul");
     errno = 0;
     check(strtoul("4294967296", &end, 10) == ULONG_MAX && *end == '\0' && errno == ERANGE,
           "strtoul overflow clamps and sets ERANGE");
 
     check(abs(-5) == 5 && abs(5) == 5, "abs");
+    check(abs(INT_MIN) == INT_MIN, "abs(INT_MIN) wraps without UB");
+    check(labs(LONG_MIN) == LONG_MIN, "labs(LONG_MIN) wraps without UB");
 
     srand(1);
     int first_random = rand();

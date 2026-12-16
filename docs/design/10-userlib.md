@@ -7,14 +7,17 @@
 ## 用户侧 libc：分层
 
 `userlib/` 不是"随便几个字符串函数"，而是按**能不能在主机上测**分层的。
-纯函数（不 include `syscall.h`、不碰盘）会被 `tools/unit_test.c` 直接链接进去测；
+不碰系统调用、不碰盘的纯函数会被 `tools/unit_test.c` 直接链接进去测；
 建在 `int 0x80` 上的只能靠 QEMU 端到端验证。写新函数时先问"能不能写成纯函数"。
+其中 `stdlib.c` 的 `strtol`/`strtoul` 要写 `errors.c` 里的全局 `errno`，所以
+主机单测链接时必须带上 `errors.c`（`Makefile` 的 `UNIT_BIN` 已经这么做），
+这不是无全局状态的可重入实现。
 
 | 文件 | 内容 | 主机侧单测 |
 |------|------|------------|
 | `string.c` | `memset/memcpy/memmove/memcmp`、`memchr`、`strlen/strnlen`、`strcmp/strncmp/strcasecmp/strncasecmp`、`strcpy/strncpy/strcat/strncat`、`strchr/strrchr/strstr`、`strpbrk/strspn/strcspn/strtok/strtok_r` | ✅ |
 | `ctype.c` | `isdigit/isspace/isalpha/isalnum/isupper/islower/isprint/isxdigit/ispunct`、`iscntrl/isgraph/isblank/isascii/toascii`、`toupper/tolower` | ✅ |
-| `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀；越界钳位并置 `ERANGE`，`endptr` 指向数字末尾）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch`、`rand/srand`（15 位 LCG，`RAND_MAX=0x7FFF`） | ✅ |
+| `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀；非法 base 返回 0 并置 `EINVAL`；越界钳位并置 `ERANGE`，`endptr` 指向数字末尾；`atoi` 在 64 位主机上也钳到 `INT_MAX/INT_MIN`）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch`、`rand/srand`（15 位 LCG，`RAND_MAX=0x7FFF`） | ✅ |
 | `format.c` | 格式化核心（`%d %i %u %x %X %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），回调式 `format_run()`，`vsnprintf/snprintf/sprintf` | ✅ |
 | `printf.c` | `printf/fprintf/vfprintf/puts/putchar/perror`：接到 `SYS_WRITE`（512 字节一块，流式不截断） | ❌ 要 QEMU |
 | `errors.c` | `errno`、`strerror()`（内核负错误码 → 一句话） | ✅ |
