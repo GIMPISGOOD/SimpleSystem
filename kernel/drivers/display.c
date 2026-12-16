@@ -380,6 +380,12 @@ void display_scroll_up(uint32_t rows, uint16_t fill_cell)
         for (uint32_t i = 0; i < keep; i++) {
             vga[i] = vga[i + shift];
         }
+        /* 文本后端也必须清底行：mirror 清掉了不代表 0xB8000 清掉了。
+         * 只搬不填会把旧底行留在硬件显存里，下一次滚屏再把它复制到上一行，
+         * 屏幕上就会出现重复/残留的底行（欢迎提示和命令行会在最下面刷屏）。 */
+        for (uint32_t i = keep; i < DISPLAY_CELLS; i++) {
+            vga[i] = fill_cell;
+        }
     }
 
     /* 镜像：两种后端都要搬（回归脚本读的是它） */
