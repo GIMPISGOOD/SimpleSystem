@@ -5,6 +5,8 @@
  *
  * 与标准库一致的细节：
  *   - strtol 跳过前导空白，认 '+'/'-'，base 0 时按 0x/0 前缀猜进制；
+ *   - 溢出时 strtol/strtoul 分别钳位到 LONG_MAX/LONG_MIN、ULONG_MAX，
+ *     置 errno=ERANGE；endptr 仍指向已消费数字的末尾（不是开头）；
  *   - endptr 在没有解析到任何数字时指回原始字符串；
  *   - qsort 用比较函数，元素按字节交换，对任意 size 都成立。
  */
@@ -40,7 +42,9 @@ long strtol(const char *text, char **end, int base)
     const char *cursor = text;
     int negative = 0;
     unsigned long value = 0;
+    unsigned long limit;
     int digits = 0;
+    int overflow = 0;
 
     while (isspace((uint8_t)*cursor)) {
         cursor++;
@@ -51,7 +55,8 @@ long strtol(const char *text, char **end, int base)
     }
 
     if (base == 0) {
-        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X') &&
+            isxdigit((uint8_t)cursor[2])) {
             base = 16;
             cursor += 2;
         } else if (cursor[0] == '0') {
@@ -59,19 +64,30 @@ long strtol(const char *text, char **end, int base)
         } else {
             base = 10;
         }
-    } else if (base == 16 && cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+    } else if (base == 16 && cursor[0] == '0' &&
+               (cursor[1] == 'x' || cursor[1] == 'X') &&
+               isxdigit((uint8_t)cursor[2])) {
         cursor += 2;
     }
     if (base < 2 || base > 36) {
         base = 10;
     }
 
+    /* 负数能多容纳一个 LONG_MIN（|LONG_MIN| = LONG_MAX + 1）。 */
+    limit = negative ? ((unsigned long)LONG_MAX + 1UL) : (unsigned long)LONG_MAX;
+
     for (;;) {
         int digit = digit_value((uint8_t)*cursor);
         if (digit < 0 || digit >= base) {
             break;
         }
-        value = value * (unsigned long)base + (unsigned long)digit;
+        if (!overflow) {
+            if (value > (limit - (unsigned long)digit) / (unsigned long)base) {
+                overflow = 1;
+            } else {
+                value = value * (unsigned long)base + (unsigned long)digit;
+            }
+        }
         cursor++;
         digits++;
     }
@@ -79,23 +95,37 @@ long strtol(const char *text, char **end, int base)
     if (end != NULL) {
         *end = (char *)((digits > 0) ? cursor : text);
     }
-    return negative ? -(long)value : (long)value;
+    if (overflow) {
+        errno = ERANGE;
+        return negative ? LONG_MIN : LONG_MAX;
+    }
+    if (negative) {
+        if (value == (unsigned long)LONG_MAX + 1UL) {
+            return LONG_MIN;
+        }
+        return -(long)value;
+    }
+    return (long)value;
 }
 
 unsigned long strtoul(const char *text, char **end, int base)
 {
     const char *cursor = text;
+    int negative = 0;
     unsigned long value = 0;
     int digits = 0;
+    int overflow = 0;
 
     while (isspace((uint8_t)*cursor)) {
         cursor++;
     }
-    if (*cursor == '+') {
+    if (*cursor == '+' || *cursor == '-') {
+        negative = (*cursor == '-');
         cursor++;
     }
     if (base == 0) {
-        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+        if (cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X') &&
+            isxdigit((uint8_t)cursor[2])) {
             base = 16;
             cursor += 2;
         } else if (cursor[0] == '0') {
@@ -103,7 +133,9 @@ unsigned long strtoul(const char *text, char **end, int base)
         } else {
             base = 10;
         }
-    } else if (base == 16 && cursor[0] == '0' && (cursor[1] == 'x' || cursor[1] == 'X')) {
+    } else if (base == 16 && cursor[0] == '0' &&
+               (cursor[1] == 'x' || cursor[1] == 'X') &&
+               isxdigit((uint8_t)cursor[2])) {
         cursor += 2;
     }
     if (base < 2 || base > 36) {
@@ -115,7 +147,13 @@ unsigned long strtoul(const char *text, char **end, int base)
         if (digit < 0 || digit >= base) {
             break;
         }
-        value = value * (unsigned long)base + (unsigned long)digit;
+        if (!overflow) {
+            if (value > (ULONG_MAX - (unsigned long)digit) / (unsigned long)base) {
+                overflow = 1;
+            } else {
+                value = value * (unsigned long)base + (unsigned long)digit;
+            }
+        }
         cursor++;
         digits++;
     }
@@ -123,9 +161,14 @@ unsigned long strtoul(const char *text, char **end, int base)
     if (end != NULL) {
         *end = (char *)((digits > 0) ? cursor : text);
     }
-    return value;
+    if (overflow) {
+        errno = ERANGE;
+        return ULONG_MAX;
+    }
+    return negative ? (0UL - value) : value;
 }
 
+/* atoi/atol 继承 strtol 的溢出处理：钳位到 32 位边界并置 errno=ERANGE。 */
 int atoi(const char *text)
 {
     return (int)strtol(text, NULL, 10);

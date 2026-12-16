@@ -14,7 +14,7 @@
 |------|------|------------|
 | `string.c` | `memset/memcpy/memmove/memcmp`、`memchr`、`strlen/strnlen`、`strcmp/strncmp/strcasecmp/strncasecmp`、`strcpy/strncpy/strcat/strncat`、`strchr/strrchr/strstr`、`strpbrk/strspn/strcspn/strtok/strtok_r` | ✅ |
 | `ctype.c` | `isdigit/isspace/isalpha/isalnum/isupper/islower/isprint/isxdigit/ispunct`、`iscntrl/isgraph/isblank/isascii/toascii`、`toupper/tolower` | ✅ |
-| `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch`、`rand/srand`（15 位 LCG，`RAND_MAX=0x7FFF`） | ✅ |
+| `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀；越界钳位并置 `ERANGE`，`endptr` 指向数字末尾）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch`、`rand/srand`（15 位 LCG，`RAND_MAX=0x7FFF`） | ✅ |
 | `format.c` | 格式化核心（`%d %i %u %x %X %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），回调式 `format_run()`，`vsnprintf/snprintf/sprintf` | ✅ |
 | `printf.c` | `printf/fprintf/vfprintf/puts/putchar/perror`：接到 `SYS_WRITE`（512 字节一块，流式不截断） | ❌ 要 QEMU |
 | `errors.c` | `errno`、`strerror()`（内核负错误码 → 一句话） | ✅ |

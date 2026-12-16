@@ -364,7 +364,32 @@ static void test_stdlib_lib(void)
     check(strtol("010", NULL, 0) == 8, "strtol auto-detects octal");
     check(strtol("101", NULL, 2) == 5, "strtol with an explicit base");
     check(strtol("12abc", &end, 10) == 12 && *end == 'a', "strtol stops at the first junk");
-    check(strtoul("ff", NULL, 16) == 255, "strtoul");
+    errno = 0;
+    check(strtol("999999999", &end, 10) == 999999999L && *end == '\0' && errno == 0,
+          "strtol nine-digit decimal fits");
+    errno = 0;
+    check(strtol("9999999999", &end, 10) == LONG_MAX && *end == '\0' && errno == ERANGE,
+          "strtol decimal overflow clamps and consumes all digits");
+    errno = 0;
+    check(strtol("-9999999999xyz", &end, 10) == LONG_MIN && *end == 'x' && errno == ERANGE,
+          "strtol negative overflow clamps with reliable endptr");
+    errno = 0;
+    check(strtol("2147483647", NULL, 10) == LONG_MAX && errno == 0,
+          "strtol accepts LONG_MAX");
+    errno = 0;
+    check(strtol("-2147483648", NULL, 10) == LONG_MIN && errno == 0,
+          "strtol accepts LONG_MIN");
+    errno = 0;
+    check(strtol("0x", &end, 0) == 0 && *end == 'x' && errno == 0,
+          "strtol lone 0x prefix stops after 0");
+    errno = 0;
+    check(atoi("9999999999") == INT_MAX && errno == ERANGE,
+          "atoi overflow clamps and sets ERANGE");
+    errno = 0;
+    check(strtoul("ff", NULL, 16) == 255 && errno == 0, "strtoul");
+    errno = 0;
+    check(strtoul("4294967296", &end, 10) == ULONG_MAX && *end == '\0' && errno == ERANGE,
+          "strtoul overflow clamps and sets ERANGE");
 
     check(abs(-5) == 5 && abs(5) == 5, "abs");
 
