@@ -6,18 +6,18 @@
  * abort、time/signal/math 的一部分。所有带 I/O 的部分都建立在内核的 `int 0x80`
  * 之上（见 kernel/include/syscall.h）。
  *
- * 分层：string.c / ctype.c / stdlib.c / format.c / errors.c / alloc.c 不碰系统
- * 调用，所以能在主机上跑单元测试（tools/unit_test.c 会把它们链接进去；其中
- * stdlib.c 的 strtol/strtoul 会写 errors.c 的全局 errno，所以单测链接时不能
- * 漏掉 errors.c）；printf.c、file.c、malloc.c、process.c、time.c、math.c、
- * signal.c 建立在 int 0x80 或 x87 之上，只能在 QEMU 里验。
+ * 分层：string.c / ctype.c / stdlib.c / format.c / errors.c / alloc.c / time*.c
+ * 不碰系统调用，所以能在主机上跑单元测试（tools/unit_test.c 会把它们链接进去；
+ * 其中 stdlib.c 的 strtol/strtoul 会写 errors.c 的全局 errno，所以单测链接时
+ * 不能漏掉 errors.c）；printf.c、file*.c、malloc.c、process.c、timesys.c、
+ * math*.c、signal.c 建立在 int 0x80 或 x87 之上，只能在 QEMU 里验。
  *
  * 与 C 标准库的差异（有意为之）：
  *   - 错误码是负数：`errno` 存的是内核返回的负数，E* 宏也是负数（见 errno.h）；
  *   - FILE 来自一个 4 槽的静态池（stdin/stdout/stderr 是三个额外静态对象）；
  *   - printf 支持 %d %i %u %x %X %c %s %p %%，`l` 长度、宽度、`0`/`-` 填充；
  *     没有精度、浮点、%n；
- *   - 数学函数走 x87，定义域错误时返回 0（math.c 不写 errno）；
+ *   - 数学函数走 x87，定义域错误时返回 0（math*.c 不写 errno）；
  *   - 信号只有用户态的同步 raise()，没有异步信号投递；没有线程、fork/exec、socket。
  */
 #ifndef USERLIB_H
@@ -93,7 +93,7 @@ void  srand(unsigned int seed);
 int   rand(void);
 #define RAND_MAX 0x7FFF
 
-/* ---- file.c：带缓冲的文件流 ----
+/* ---- file*.c：带缓冲的文件流（file.c 池/打开，file_io/read/write/pos 分工）----
  *
  * FILE 来自 4 槽静态池（stdin/stdout/stderr 是另外三个静态对象）；
  * fopen 支持 "r"/"w"/"a"/"r+"/"w+"/"a+"（可带 'b'）；
@@ -178,7 +178,7 @@ void *realloc(void *pointer, size_t size);
 void  free(void *pointer);
 char *strdup(const char *text);
 
-/* ---- time.c / time.h：RTC 秒数与 PIT 节拍，日历换算按 UTC ---- */
+/* ---- time*.c / time.h：RTC 秒数与 PIT 节拍，日历换算按 UTC ---- */
 typedef long time_t;
 typedef long clock_t;
 #define CLOCKS_PER_SEC 100
@@ -206,7 +206,7 @@ char      *ctime(const time_t *value);
 size_t     strftime(char *buffer, size_t capacity, const char *format,
                     const struct tm *value);
 
-/* ---- math.c：x87 双精度，基本覆盖率（详见各函数注释） ---- */
+/* ---- math*.c：x87 双精度，基本覆盖率（详见各函数注释） ---- */
 #define HUGE_VAL (__builtin_huge_val())
 #define INFINITY (__builtin_inff())
 #define NAN      (__builtin_nanf(""))

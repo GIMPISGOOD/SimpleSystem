@@ -22,10 +22,10 @@
 | `printf.c` | `printf/fprintf/vfprintf/puts/putchar/perror`：接到 `SYS_WRITE`（512 字节一块，流式不截断） | ❌ 要 QEMU |
 | `errors.c` | `errno`、`strerror()`（内核负错误码 → 一句话） | ✅ |
 | `errno.h` | `E*` 宏，映射到负的 `ULIB_ERR_*`（`EINVAL`/`EPERM`/`ENOENT`/`ESRCH`/`EIO`/`ENOMEM`/`ERANGE`/`EDOM`/`ENOSYS`…） | ✅ |
-| `file.c` | `FILE` 流：`fopen/fclose/fflush/fread/fwrite/fgets/fputs/fgetc/fputc/getc/putc/ungetc/fseek/rewind/fgetpos/fsetpos/ftell/feof/ferror/clearerr/setvbuf/remove/rename/tmpfile`、`stdin/stdout/stderr` | ❌ 要系统调用 |
-| `time.c` | 纯日期转换：`gmtime/localtime/mktime/asctime/ctime/difftime/strftime`（UTC，1970..2100） | ✅ |
+| `file.c` / `file_io.c` / `file_read.c` / `file_write.c` / `file_pos.c` | `FILE` 流：`fopen/fclose/fflush/fread/fwrite/fgets/fputs/fgetc/fputc/getc/putc/ungetc/fseek/rewind/fgetpos/fsetpos/ftell/feof/ferror/clearerr/setvbuf/remove/rename/tmpfile`、`stdin/stdout/stderr`；按池/底层、读、写、定位拆分 | ❌ 要系统调用 |
+| `time.c` / `time_strftime.c` | 纯日期转换：`gmtime/localtime/mktime/asctime/ctime/difftime` 与 `strftime`（UTC，1970..2100） | ✅ |
 | `timesys.c` | `time()`（`SYS_TIME`）、`clock()`（`SYS_TICKS`，`CLOCKS_PER_SEC=100`） | ❌ 要系统调用 |
-| `math.c` | x87 实现的 double（27 个）与 float 子集（11 个）：`sqrt/floor/ceil/trunc/round/fmod/modf/frexp/ldexp/sin/cos/tan/asin/acos/atan/atan2/sinh/cosh/tanh/exp/log/log10/pow/hypot/fabs/fmin/fmax` | ❌ x87 |
+| `math.c` / `math_trig.c` / `math_exp.c` / `math_hyper.c` / `math_ieee.c` / `math_x87.c` / `math_x87_trig.c` | x87 实现的 double（27 个）与 float 子集（11 个）：`sqrt/floor/ceil/trunc/round/fmod/modf/frexp/ldexp/sin/cos/tan/asin/acos/atan/atan2/sinh/cosh/tanh/exp/log/log10/pow/hypot/fabs/fmin/fmax`；按基本/三角/指数/双曲、IEEE 位操作、x87 原语拆分 | ❌ x87 |
 | `signal.c` | 同步 `signal()/raise()`（`SIG_DFL` 以 128+n 退出、`SIG_IGN` 忽略、`SIG_ERR` 非法） | ❌ 要 `SYS_EXIT` |
 | `process.c` | `_exit()/exit()/abort()`、`atexit()`（32 槽，`exit` 逆序跑）、`getenv()`（恒 NULL）、`system()`（恒 -1） | ❌ 要系统调用 |
 | `limits.h` / `stddef.h` | 数值边界、`offsetof`、把 `types.h` 转出来 | ✅ |
@@ -40,7 +40,7 @@
   `fopen` 支持 `r/w/a/r+/w+/a+`（`b` 忽略），只读文件以写模式打开返回 `EACCES`；
 - `time_t` 是 32 位，`time()` 在 2038-01-19 之后返回 -1；`clock()` 是系统 uptime
   节拍而不是进程 CPU 时间；`system()` 没有子 shell；
-- `math.c` 没有 libm/libgcc 依赖，精度 0–2 ulp；大参数三角只做 80 位 `2π` 的
+- `math*.c` 没有 libm/libgcc 依赖，精度 0–2 ulp；大参数三角只做 80 位 `2π` 的
   `fprem1` 归约（无 Payne–Hanek），`|x|>1e9` 开始丢有效位；不设 `errno`；
 - printf 没有浮点格式（`%f/%e/%g`）；
 - `FILE` 只有 4 个槽（静态池，不是 malloc），`stdin` 在管道模式下读管道、否则读键盘
@@ -132,13 +132,13 @@ grep: 1 line matched
 
 ### x87 与每进程 FPU 状态
 
-`math.c` 直接用 x87（`fsqrt/fprem1/fsin/fptan/fpatan/fyl2x/f2xm1/fscale/...`），
+`math*.c` 直接用 x87（`fsqrt/fprem1/fsin/fptan/fpatan/fyl2x/f2xm1/fscale/...`），
 没有 libm，也不用 libgcc 的双精度辅助函数（`nm -u` 为空）。代价是**FPU 状态必须
 按进程保存**：`process_t.fpu_state[112]` 存 `fnsave` 的 108 字节，`switch.asm` 的
 `fpu_save/fpu_restore/fpu_init_state` 在 `sched_switch_to()` 里每次切换做；
 `main.c` 在启动用户态前清 `CR0.EM/TS`、置 `MP`（`0x80010011 → 0x80010013`）。
 内核自己编译时加 `-mno-80387`（只加内核，用户程序仍须能用 x87），免得内核代码
-悄悄改掉用户的状态。`math.c` 的每个 helper 进入时保存控制字 → 置 `0x037F`（就近
+悄悄改掉用户的状态。数学模块的每个 x87 helper 进入时保存控制字 → 置 `0x037F`（就近
 舍入、64 位精度、异常屏蔽）→ 退出恢复，所以用户自己的浮点代码不受影响。
 
 ### signal
