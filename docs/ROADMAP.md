@@ -22,6 +22,7 @@
 | [05-stages-17-20.md](roadmap/05-stages-17-20.md) | 阶段 17–20：高内存窗口、终端回看、按需分页、文件流与管道 |
 | [06-stages-21-25.md](roadmap/06-stages-21-25.md) | 阶段 21–25：管道/stdin、VBE、卷一致性、`/BIN` 与 PATH、libc 补全 |
 | [07-reference.md](roadmap/07-reference.md) | 旧附录的替代：当前事实该看哪里 |
+| [08-v2-plan.md](roadmap/08-v2-plan.md) | 下一大版本 V2 规划（阶段 26–43，决定记录与阶段分解） |
 
 ## 相关入口
 
