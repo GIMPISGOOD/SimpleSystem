@@ -18,7 +18,7 @@
 | 网络 | **IPv4 TCP/UDP + socket + DNS** | loopback、ARP、IPv4、ICMP、UDP、TCP、socket、select/poll、DNS 解析器，至少一个网络应用 |
 | 动态加载 | **PE32 动态加载：共享 userlib + dlopen** | 必须补 PE32 重定位/导入、用户态动态链接器、file-backed mmap |
 | errno 与兼容 | **标准正 errno + `userlib.h` 兼容层** | 内核仍返回负数错误码；标准 libc 包装层按 POSIX 设置正 errno 并返回 -1；保留旧头别名和 `gets` 等旧接口，逐步迁移调用者与测试 |
-| 内存接口 | 核心先做**匿名 mmap + 堆上限修复** | 匿名 mmap/COW 进核心；file-backed mmap 和页缓存随动态加载阶段补齐，不能省 |
+| 内存接口 | 核心先做**匿名 mmap + 扩展用户地址空间**（原选项的“堆上限修复”） | 匿名 mmap/COW 进核心；不能只把 3.4 MiB 固定堆窗口的上限改大；file-backed mmap 和页缓存随动态加载阶段补齐，不能省 |
 | 线程 | **内核 clone/TLS/futex + pthread 子集** | 内核线程原语先行；pthread 子集和线程安全 libc 在后一个阶段 |
 | 终端与作业控制 | **Ctrl+C/Ctrl+Z + jobs/fg/bg + termios** | 需要进程组/会话、控制终端语义和行规程；文本/VBE 两种后端共用 |
 
@@ -33,9 +33,11 @@ PCI 热插拔/PCIe/MSI、以及未列在决定里的高级硬件特性。阶段�
   程序镜像上限 512 KiB；内核静态数据离 guard 只剩约 12 KiB（以
   `build/layout.json` 的 `kernel_headroom` 为准）。
 - 当前硬限制：`PROC_MAX=16`、每进程 fd 只有 4 个、`PROC_MAX_ARGS=8`、内核栈
-  4 KiB、用户堆用户侧错误地限制在 512 KiB（内核允许到 0x7E0000，见
-  `userlib/malloc.c` 的 `HEAP_LIMIT` 与 `kernel/include/proc.h` 的
-  `PROC_HEAP_LIMIT`）；无 fork/exec/线程/异步信号/网络/socket。
+  4 KiB；用户地址空间只有 `0x00400000`–`0x00800000` 这 4 MiB 窗口（页目录 1 号
+  项一张用户页表），堆是窗口内的 `0x00480000`–`0x007E0000`（约 3.4 MiB，且
+  `userlib/malloc.c` 的 `HEAP_LIMIT` 还错误地停在 512 KiB）。这是当前限制，
+  **不是 V2 的目标上限**；物理页框池覆盖 E820 可用内存、上限 256 MiB（回归用
+  QEMU `-m 128`，约 127 MiB 可用）。无 fork/exec/线程/异步信号/网络/socket。
 - 文件流只有 4 个静态 `FILE` 槽；无公开 fd 层、目录操作 API、stat/chmod/chdir；
   `SYS_READ_IN` 目前同时承担键盘读取、回显和退格（`length==1` 回显，批量读不回显），
   还没有 tty/termios/作业控制概念。
@@ -45,6 +47,24 @@ PCI 热插拔/PCIe/MSI、以及未列在决定里的高级硬件特性。阶段�
   `build/layout.json` 取地址，不能写死地址。内核静态 `.bss` 增长受 guard 和
   `check_layout.py` 断言约束。
 
+## FAT32 与 Unix 权限边界
+
+- FAT32 目录项只有属性位：只读 `0x01`、隐藏 `0x02`、系统 `0x04`、卷标 `0x08`、
+  目录 `0x10`、归档 `0x20`。它没有 owner/group/other 的 rwx 位，不能持久保存
+  Unix `chmod` 模式（只能切换只读位），也没有 setuid/setgid/sticky、ACL、
+  标准符号链接、硬链接/`nlink`、inode 语义、纳秒/UTC 时间或大小写敏感名字。
+- 当前内核真正识别并执行的只有 `FS_ATTR_READONLY (0x01)`：写只读文件返回
+  `FS_ERR_ACCESS`，在只读父目录里创建/删除/改名返回 `FS_ERR_READONLY_DIR`，
+  `ls` 标 `[ro]`；`FS_ATTR_DIR` 和 `FS_ATTR_VOLUME` 用于目录和卷标。
+  `fs_entry_t` 只有 name/size/attr，没有 Unix mode/uid/gid。
+- V2 的 VFS/`stat` 可以为源码兼容提供 mode/uid/gid 字段，但 FAT 后端只能做
+  **合成策略**，不是 FAT 里的真实权限：例如目录 0755、文件 0644、只读位清掉
+  写权限位，可执行性按 `/BIN` 或扩展名约定；具体策略在阶段 28 定稿并写入文档。
+  进程权限检查也不能假设 FAT 能存储或持久化 chmod。
+- 如果要在 FAT32 上真正保存 Unix 权限（chmod/uid/gid/setuid），必须另做元数据
+  机制（旁路元数据文件/镜像）或增加一个 Unix 风格文件系统。这会扩展 V2 范围，
+  **目前未决定**；在用户决定前，V2 不承诺“完全 Unix 权限”。
+
 ## 阶段总览（18 个阶段）
 
 按“先地基、再用户环境、再并发、再设备/网络、最后动态加载”排列。阶段号是
@@ -53,7 +73,7 @@ PCI 热插拔/PCIe/MSI、以及未列在决定里的高级硬件特性。阶段�
 | 阶段 | 主题 | 关键产出 | 主要依赖 |
 |------|------|----------|----------|
 | 26 | ABI 与运行库基座 | 标准头、正 errno 兼容层、setjmp/longjmp、编译器辅助函数 | 现有阶段 25 |
-| 27 | VMA、匿名 mmap、COW 与堆上限 | VMA、COW 页、匿名映射、`mprotect`/`munmap`、修复堆上限 | 26 |
+| 27 | VMA、匿名 mmap、COW 与用户地址空间 | VMA、COW 页、匿名映射、`mprotect`/`munmap`、多用户页表、取消 3.4 MiB 固定堆窗口 | 26 |
 | 28 | 文件对象、阻塞等待、fd 与目录 | 引用计数文件对象、可扩展 fd、dup/fcntl、stat/chdir、目录 API、等待队列 | 27 |
 | 29 | fork/exec/wait 与环境变量 | `fork`、`execve`、`waitpid`、退出状态、`envp` | 27、28 |
 | 30 | stdio/文件/目录 libc 重写 | 标准 FILE/stdio、fd 层、目录 API、错误处理统一 | 28、26 |
@@ -84,22 +104,31 @@ PCI 热插拔/PCIe/MSI、以及未列在决定里的高级硬件特性。阶段�
 - 验收：主机单测覆盖 errno 正负转换、setjmp/longjmp、64 位辅助函数；旧程序
   重新构建后仍能跑通核心回归。
 
-### 阶段 27 — VMA、匿名 mmap、COW 与堆上限
+### 阶段 27 — VMA、匿名 mmap、COW 与用户地址空间
 
 - 内核侧：每进程 VMA 管理、匿名映射、按需分页、`mprotect`/`munmap`、COW 页
-  机制（为 `fork` 和共享内存做准备）；修复用户侧堆上限与内核不一致的问题；
-  为后续大量内核对象准备“页框支撑的小对象池”，不要把新表全部塞进 `.bss`。
+  机制（为 `fork` 和共享内存做准备）。**重点**：把当前只有页目录 1 号项的
+  4 MiB 用户窗口改为多张用户页表覆盖的用户虚拟地址空间，保留内核低 4 MiB
+  恒等映射和 `0xF0000000` 窗口的页目录项；堆/匿名映射按页从物理页框池取内存，
+  不再固定在 `0x00480000`–`0x007E0000`（约 3.4 MiB）。单进程的实际上限取决于
+  32 位虚拟地址空间、页框池（`min(物理内存, 256 MiB)`）以及与其他进程的共享；
+  页表仍必须从低池（1–4 MiB）分配，需管理低池页表压力（必要时调整用户 VA
+  布局/限制最大值）。修复 `userlib/malloc.c` 与内核堆界限不一致；为后续大量
+  内核对象准备“页框支撑的小对象池”，不要把新表全部塞进 `.bss`。
 - userlib 侧：`mmap/munmap/mprotect`（匿名）；调整 `malloc` 的大块分配/堆扩展
-  策略；保证线程栈/大分配有空间。
+  策略（brk + mmap 协同），不再把固定的 `HEAP_LIMIT` 常量当不可突破的硬上限，
+  由内核分配失败/系统调用错误来报告 OOM；保证线程栈/大分配有空间。
 - 验收：分页自检扩展（VMA、保护区、COW、OOM）；`mmap` 与 `fork` 相关探针（若
-  `fork` 未完成，先测 COW 模拟）；布局断言仍要求离 guard 至少 4 KiB。
+  `fork` 未完成，先测 COW 模拟）；布局断言仍要求离 guard 至少 4 KiB。至少验证：
+  单进程匿名分配明显超过 3.4 MiB（例如几十 MiB）、超出物理页框时干净返回 OOM、
+  两个进程共享物理页框预算。
 
 ### 阶段 28 — 文件对象、阻塞等待、fd 与目录
 
 - 内核侧：把当前 per-PCB fd 表提升为引用计数的文件对象层（普通文件、管道、
   目录，后续 socket/tty 接进来）；可扩展 fd 表与 `dup/dup2/fcntl`；`stat`/
-  `fstat`/权限位；打开/读取/遍历目录；`chdir`/`getcwd`；统一的等待队列和
-  可中断/超时阻塞，替代各处轮询让出。
+  `fstat`（FAT 只读位映射，完整 Unix 权限边界见上节）；打开/读取/遍历目录；
+  `chdir`/`getcwd`；统一的等待队列和可中断/超时阻塞，替代各处轮询让出。
 - userlib 侧：低层 fd 包装、错误码转换；文件/目录系统调用入口。
 - 验收：文件、管道和阻塞等待的旧行为保持；新增 fd 扩展、dup、目录遍历、
   cwd、stat 测试；文件流用例仍兼容。
@@ -274,7 +303,13 @@ PCI 热插拔/PCIe/MSI、以及未列在决定里的高级硬件特性。阶段�
   支撑的对象池/可扩展表，并继续让 `check_layout.py` 强制 4 KiB 余量。
 - **资源上限**：`PROC_MAX=16`、fd 4 个、内核栈 4 KiB 都会成为网络服务/线程/
   fork 的瓶颈。阶段 28/29/35 必须一起设计可扩展的进程/线程/fd/内核栈布局，
-  不能只改一个常量就以为完成。
+  不能只改一个常量就以为完成。用户页表仍从 1–4 MiB 低池分配，低池只有约
+  3 MiB，按 4 KiB 一张页表算约 768 张（覆盖 3 GiB），阶段 27 必须把页表数量/
+  回收和用户 VA 上限一起设计，避免地址空间一大就耗尽低池。
+- **FAT32 权限边界**：FAT 只能存只读等属性，不能存 Unix rwx/uid/gid；V2 的
+  `stat` 字段只能是合成策略，真正持久化的 chmod/ACL 要么另做元数据机制、要么
+  引入新文件系统（目前未决定）。阶段 28 的权限设计不要假设可以像 ext4 那样
+  落盘；如果用户要求完整 Unix 权限，先更新本计划的范围决定。
 - **兼容性迁移**：正 errno、64 位 `time_t`、fd/stdio 重写和 tty 行规程都会
   改变用户侧行为。策略是保留 `userlib.h` 兼容层和旧接口，先让旧程序能编译
   运行，再逐步迁移调用者和测试；每次语义变化在提交信息和路线图里说明。
