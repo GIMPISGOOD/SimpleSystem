@@ -91,7 +91,7 @@ static const command_t commands[] = {
       "'font rom' falls back to the VGA ROM glyphs (always available)", cmd_font },
     { "fstest", "fstest [big|names|many|fill]", "run filesystem self-tests",
       "big/names = quick, many = 25 files for ls paging, fill = fill the disk", selftest_command },
-    { "clear",  "clear",             "clear the screen", NULL, cmd_clear },
+    { "cls",    "cls",               "clear the screen", NULL, cmd_clear },
     { "reboot", "reboot",            "restart the machine", NULL, cmd_reboot },
 };
 

@@ -18,6 +18,8 @@ searches /BIN) or use run with a path:
     cd [dir] / pwd        change / print the current directory
     cat <file>            print a file (22 lines per page)
     write <file> [text]   create or overwrite a file
+    ed <file>             line editor (a/i/d/s/l/w/q; h for help)
+    cls                   clear the screen
     mkdir <dir>           create a directory
     rmdir <dir>           remove an empty directory
     mv <old> <new>        rename a file (same volume, no data copied)
@@ -53,7 +55,7 @@ quote them) and are case insensitive:
 
 The programs are PE32 images linked at 0x400000, built from
 programs/: hello.exe prints, more.exe reads this file, grep.exe and
-wc.exe stream stdin, libctest.exe self-checks the C library, and
+wc.exe stream stdin, ed.exe edits text files, libctest.exe checks the C library, and
 crash/fault/guard/spin deliberately misbehave. In every case only the
 program dies, the kernel keeps running.
 

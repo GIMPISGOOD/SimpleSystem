@@ -109,7 +109,7 @@ kernel/
   drivers/               console/font/keyboard/ata/display/vbe
   lib/                   string/path/pe
 userlib/                 crt0 + libc（string/ctype/stdlib/stdio/time/math/signal/alloc）
-programs/                hello/crash/fault/guard/spin/more/cp/wc/grep/sort/ask/libctest
+programs/                hello/crash/fault/guard/spin/more/cp/wc/grep/sort/ask/ed/libctest
 tools/                   mkdisk/mkfont/mkiso/check_layout/unit_test/smoke_test
 fsroot/                  数据盘内容（DOCS/）；程序镜像由构建装进只读的 /BIN
 docs/                    ROADMAP.md（索引）、roadmap/、design/、screenshots/
@@ -143,7 +143,7 @@ docs/                    ROADMAP.md（索引）、roadmap/、design/、screensho
 | `font [rom\|custom]` | 切换 8×16 字形；`font rom` 退回 VGA ROM 字形 |
 | `fstest [big\|names\|many\|fill]` | 文件系统自检（`leak <n>` / `unleak` 是给 `fsck` 造错用的） |
 | `fsck` | 卷一致性检查（只读）：FAT 副本、目录树、簇链、孤儿簇与 FSInfo |
-| `clear` | 清屏 |
+| `cls` | 清屏 |
 | `reboot` | 重启机器 |
 
 提示符会显示当前路径（如 `system:/docs> `），颜色与旧提示符一致。
@@ -157,6 +157,12 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 在它下面 `write`/`mkdir`/`mv`/`rm` 都会被拒绝并回答 `directory is read-only`。
 `hello` 与 `run hello.exe` 等价——内置命令优先，其次是 PATH（默认 `/BIN`）里的程序；
 命令名与路径都不区分大小写。
+
+`ed <文件>` 是 `/BIN/ed.exe` 提供的简单行编辑器（全部走 userlib 的 `FILE*`
+和键盘输入）：`a` 追加行、`i <n>` 在第 n 行前插入、`d <n>` 删除第 n 行、
+`s <n> <文本>` 替换第 n 行，文本块用单独一行 `.` 结束；`l` 查看带行号内容、
+`w` 写回、`q` 退出（有修改时需先写，`q!` 丢弃）、`h` 帮助。最多 128 行，
+每行最多 159 个 ASCII 字符；文件不存在时从空缓冲区新建。
 
 用户侧 libc 在 `userlib/`（不用 libm/libgcc）：string/ctype/stdlib/stdio（`FILE*`、`fseek`、`stdin`、`tmpfile`）/time（UTC，无时区）/math（x87，float 子集）/signal（同步 `raise`）与 `errno` 宏。没有线程、`fork`/`exec`、socket、异步信号；`tmpfile` 不会自动删除，`time_t` 32 位（2038 后 `time()` 失败）；细节见 [10-userlib.md](docs/design/10-userlib.md)。
 

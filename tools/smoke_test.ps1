@@ -431,6 +431,16 @@ $cases = @(
        expect = "cp: small.txt -> t.txt (3 bytes)" },
     @{ tag = "trunc_size";   input = "ls"; expect = "3 bytes" },
     @{ tag = "trunc_clean";  input = "rm t.txt small.txt"; expect = "removed" },
+    # ---- ed：基于 userlib FILE* 的简单行编辑器 ----
+    @{ tag = "ed_create"; input = @("ed ed.txt", "a", "first line", "second line", ".", "w", "q");
+       expect = "ed: wrote 2 lines to ed.txt" },
+    @{ tag = "ed_read"; input = "cat ed.txt"; expect = "second line" },
+    @{ tag = "ed_edit"; input = @("ed ed.txt", "i 2", "inserted", ".", "d 1", "s 2 changed", "w", "q");
+       expect = "ed: wrote 2 lines to ed.txt" },
+    @{ tag = "ed_check"; input = "cat ed.txt"; expect = "changed" },
+    @{ tag = "ed_wc"; input = "run wc.exe ed.txt"; expect = "2 lines, 2 words, 17 bytes" },
+    @{ tag = "ed_clean"; input = "rm ed.txt"; expect = "removed" },
+    @{ tag = "help_cls"; input = "help cls"; expect = "clear the screen" },
     # ---- 用户侧 libc：argv 解析 + qsort + printf 的端到端例子 ----
     @{ tag = "libc_sort";  input = "run sort.exe 5 3 9 1 -2"; expect = "-2 1 3 5 9" },
     # snprintf：格式化到缓冲区再打印（宽度/零填充/十六进制都要对）

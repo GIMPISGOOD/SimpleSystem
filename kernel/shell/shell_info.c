@@ -1,4 +1,4 @@
-/* shell_info.c — 信息与整机命令：mem / paging / info / font / echo / clear / reboot
+/* shell_info.c — 信息与整机命令：mem / paging / info / font / echo / cls / reboot
  *
  * 从 shell.c 拆出来的：这些命令只读各模块的状态或者直接操作控制台。
  */
