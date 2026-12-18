@@ -55,6 +55,12 @@ static int page_fault(registers_t *regs)
     if ((error & PAGE_FAULT_PRESENT) == 0 && paging_fault_in(address)) {
         return 1;                  /* 预留页已兑现：让那条指令重跑 */
     }
+    /* 写时复制：present 的 COW 只读页在写故障时拆出私有副本，然后原指令重跑。
+     * 内核态也会碰到（比如系统调用替用户写 COW 缓冲），所以同样先处理。 */
+    if ((error & PAGE_FAULT_PRESENT) != 0 &&
+        (error & PAGE_FAULT_WRITE) != 0 && paging_cow_break(address)) {
+        return 1;
+    }
 
     console_set_color(VGA_LIGHT_RED, VGA_BLACK);
     /* 不在这里打 eip：用户态那条路径下面一行就会打 "at eip=..."，

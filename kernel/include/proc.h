@@ -20,16 +20,18 @@
 #define KERNEL_PROC_H
 
 #include "idt.h"
+#include "program.h"
 #include "types.h"
 
 #define PROC_MAX          16   /* 8 -> 16（M7 之后页框池够大了） */
 #define PROC_MAX_FDS      4
 #define PROC_MAX_ARGS     8
 
-/* 堆：镜像窗口（0x400000--0x480000）之后、用户栈之前的一段，SYS_BRK 从这里往上推。
- * 上限 0x7E0000（用户栈 guard 在 0x7EF000 之下），M7 之后页框池够大，堆也能大。 */
+/* 堆：镜像窗口（0x400000--0x480000）之后、mmap 区之前的一段，SYS_BRK 从这里往上推。
+ * 上限到用户栈 guard 之下（阶段 27 把用户地址空间从 4--8 MiB 扩成 0x400000--
+ * 0x80000000），M7 之后页框池够大，堆也能大。 */
 #define PROC_HEAP_BASE    0x00480000u
-#define PROC_HEAP_LIMIT   0x007E0000u     /* 3.4 MiB：页框池变大之后不再卡在 512 KiB */
+#define PROC_HEAP_LIMIT   PROGRAM_STACK_GUARD     /* 0x7FFEF000 */
 #define PROC_NAME_MAX     16
 #define PROC_STACK_BYTES  (4u * 1024u)
 
@@ -90,6 +92,12 @@ int proc_fd_close(int fd);
 
 /* 堆末尾（SYS_BRK）：address == 0 时只查询。返回新的末尾，<0 表示失败。 */
 int proc_brk(uint32_t address);
+
+/* 匿名映射（阶段 27，SYS_MMAP/SYS_MUNMAP/SYS_MPROTECT）：地址与长度按页对齐，
+ * 成功返回映射/解除的地址（mmap）/0，失败返回 SYS_ERR_INVALID 或 PROC_ERR_MEM。 */
+int proc_mmap(uint32_t address, uint32_t length, uint32_t prot, uint32_t flags);
+int proc_munmap(uint32_t address, uint32_t length);
+int proc_mprotect(uint32_t address, uint32_t length, uint32_t prot);
 
 /* 前台执行：spawn 然后用当前线程等它退出，*status 拿到退出码。
  * 返回 0 或 PROC_ERR_*（此时 *load_error 是 loader 透传的 FS 错误码）。 */

@@ -37,6 +37,19 @@
 #define SYS_RENAME 14      /* rename(old_path, new_path)：改名（等价 fs_rename） */
 #define SYS_TIME   15      /* time()：RTC 的 Unix 秒（失败 < 0） */
 #define SYS_TICKS  16      /* ticks()：开机以来的 PIT 节拍数（100 Hz） */
+#define SYS_MMAP   17      /* mmap(addr, length, prot, flags)：匿名映射，返回地址 */
+#define SYS_MUNMAP 18      /* munmap(addr, length)：解除匿名映射 */
+#define SYS_MPROTECT 19    /* mprotect(addr, length, prot)：改匿名映射权限 */
+
+/* ---- SYS_MMAP 的 prot / flags（阶段 27；值尽量跟 Linux 一致，方便用户程序）---- */
+#define SYS_PROT_NONE   0u
+#define SYS_PROT_READ   1u
+#define SYS_PROT_WRITE  2u
+#define SYS_PROT_EXEC   4u
+#define SYS_MAP_SHARED    1u
+#define SYS_MAP_PRIVATE   2u
+#define SYS_MAP_FIXED     0x10u
+#define SYS_MAP_ANONYMOUS 0x20u
 
 /* ---- SYS_OPEN 的 flags ----
  *
@@ -57,6 +70,7 @@
 #define SYS_ERR_INVALID -201   /* 不认识的调用号 */
 #define SYS_ERR_FAULT -202   /* 缓冲区不在程序自己的地址范围里 */
 #define SYS_ERR_NO_FD -203   /* fd 无效或进程的文件表满了 */
+#define SYS_ERR_INVAL -501   /* mmap/munmap/mprotect 的参数或区间不合法（ENOMEM 仍走 PROC_ERR_MEM -302） */
 /* 其余负数原样来自文件系统（FS_ERR_NOT_FOUND = -101 之类），用户只看 < 0 即可 */
 
 /* ---- 内核侧：安装 int 0x80 的门与处理函数 ---- */
@@ -276,6 +290,53 @@ static inline int sys_brk(uint32_t address)
     __asm__ __volatile__("int $0x80"
                          : "=a"(result)
                          : "a"(SYS_BRK), "b"(address)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+/* 匿名映射（阶段 27）：成功返回映射地址（>= 0），失败返回负数并设置 errno。 */
+static inline int sys_mmap(void *address, uint32_t length, uint32_t prot,
+                           uint32_t flags)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_MMAP), "b"(address),
+                           "c"(length), "d"(prot), "S"(flags)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_munmap(void *address, uint32_t length)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_MUNMAP), "b"(address),
+                           "c"(length)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_mprotect(void *address, uint32_t length, uint32_t prot)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_MPROTECT), "b"(address),
+                           "c"(length), "d"(prot)
                          : "memory");
     if (result < 0) {
         errno_set_kernel(result);

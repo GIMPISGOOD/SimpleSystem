@@ -8,10 +8,11 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：**阶段 0–26 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
+当前进度：**阶段 0–27 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
 每进程地址空间、libc、高内存与按需分页、文件流/管道/stdin/RTC、VBE 显示后端、
 fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补全、ABI 与运行库
-基座）。下一步由用户排（V2 规划阶段 27 起见 `docs/roadmap/08-v2-plan.md`）；
+基座、VMA/匿名 mmap/COW 与用户地址空间）。下一步由用户排（V2 规划阶段 28 起见
+`docs/roadmap/08-v2-plan.md`）；
 路线图索引见 `docs/ROADMAP.md`，正文按阶段拆在 `docs/roadmap/`；设计散文按主题拆在
 `docs/design/`（清单见下）。
 
@@ -24,12 +25,15 @@ fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补�
   只读程序目录、shell PATH 与隐式执行）、阶段 25（用户侧 libc 补全：stdio/
   time/math/signal + 新系统调用 seek/delete/rename/time/ticks）、阶段 26（ABI 与
   运行库基座：标准头入口、正 errno 边界转换、setjmp/longjmp、assert、64 位运行时
-  辅助函数）。
-- **最近一次验证**：全量矩阵 **182/182**（FAT32，VBE 模式）、FAT16 同样全过，
-  主机单测 277 条。
-- **下一步**：由用户定。阶段 26 已完成并验证；V2 下一阶段 27 是 VMA、匿名 mmap、
-  COW 与用户地址空间（详见 `docs/roadmap/08-v2-plan.md`）。
-- **工具链习惯**：日常 `-Only`；回归 `-Fast`；全量只在阶段收尾跑一次。
+  辅助函数）、阶段 27（VMA、匿名 mmap/mprotect/munmap、COW 页、用户地址空间扩到
+  `0x400000`–`0x80000000`、页框引用计数）。
+- **最近一次验证**：阶段 27 按用户要求只跑受影响用例（FAT32/FAT16 目标子集全过），
+  主机单测 277 条通过；阶段 26 收尾时全量 182/182。新矩阵共 187 项，全量留到
+  大阶段收尾再跑（用户明确要求不要在每阶段末尾跑全量）。
+- **下一步**：由用户定。阶段 27 已完成并提交；V2 下一阶段 28 是文件对象、fd、
+  目录与旁路权限（详见 `docs/roadmap/08-v2-plan.md`）。
+- **工具链习惯**：日常 `-Only`（**精确 tag，不支持通配符**；有状态依赖要把前置
+  用例连在一起）；回归 `-Fast`；全量只在大阶段收尾跑一次。
 - **布局/字符镜像教训（2026-12-15）**：字符镜像不再占固定地址保留区，而是普通
   `.bss` 符号 `g_display_mirror`；测试脚本从 `build/layout.json` 读地址，内核和
   脚本都不能写死地址。固定保留区曾被 `.bss` 长进来，滚屏写坏 `tick_count`，
@@ -74,8 +78,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 场景                           | 命令                | 耗时              |
 | ------------------------------ | ------------------- | ----------------- |
 | 改一处、只碰一条命令           | `-Only "tag,..."` | 十几秒            |
-| 日常回归（跳过开机横幅与满盘） | `-Fast`           | ~5 分钟（170 项） |
-| 阶段收尾（全量）               | 不加参数            | ~6 分钟（182 项） |
+| 日常回归（跳过开机横幅与满盘） | `-Fast`           | ~5 分钟（175 项） |
+| 大阶段收尾（全量）             | 不加参数            | ~6 分钟（187 项） |
 
 `-Fast` = 跳过 `boot*`（开机横幅每次开机都一样）+ 满盘测试（`-SkipFill`）。
 `-Skip "tag,*pattern"` 可以显式排除任意 tag（支持 `*`）。
@@ -91,8 +95,9 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" -SkipFill
 ```
 
-`-Only` 按 tag 过滤，tag 见脚本里的 `$cases`。有状态依赖的用例（`cd`/`pwd`、目录
-操作、进程回收）要连着一块跑。完整矩阵（两套盘、含 fill）只在阶段收尾跑一次。
+`-Only` 按 tag **精确**过滤（不支持通配符），tag 见脚本里的 `$cases`。有状态依赖的
+用例（`cd`/`pwd`、目录操作、`ed_create`→`ed_wc`、进程回收）要连着一块跑。完整矩阵
+（两套盘、含 fill）只在大阶段收尾跑一次；阶段内只跑受影响用例。
 
 `smoke_test.ps1` 自己解析镜像的分区表与 BPB 判断变体，同一份用例跑两套盘。
 `-Mode text|vbe` 选显示后端：`vbe` = `-vga std`（有 dispi，内核切 1024x768 像素模式），
@@ -118,8 +123,9 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 0xB8000 VGA 文本缓冲                         0xA0000 字形 plane 2 窗口
 0x100000-0x400000 低页框池（恒等映射，页表只能住这）
 0xF0000000-0xF0400000 高内存窗口（1024 槽，临时映射任意页框）
-0x400000 程序镜像（每进程 ≤512 KiB）         0x480000 以上不映射
-0x7EF000 用户栈 guard（不映射）              0x7F0000-0x800000 用户栈
+0x400000 程序镜像（每进程 ≤512 KiB）         0x480000-0x7FFEF000 堆+匿名 mmap 区（VMA）
+0x7FFEF000 用户栈 guard（不映射）            0x7FFF0000-0x80000000 用户栈
+0x80000000-0xF0000000 用户区外（不映射）
 ```
 
 （pid 0 的页目录与内核页表在 `.bss` 里，地址每次构建都可能变——看构建输出的
@@ -131,9 +137,20 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   4 KiB 内核栈（`.bss`）。切换 = `switch_to(&old->esp, new->esp)` +
   `gdt_set_kernel_stack` + `paging_activate`（`kernel/proc/proc.c` 的 `sched_activate`）。
   100 ms 轮转；`run` 有 1 s 累计 CPU 预算（退出码 -100），`spawn` 没有。
-- 地址空间：内核区 0–4 MiB 在**所有**空间里恒等映射且共用一张内核页表；
-  **程序窗口 0x400000 与用户栈 0x7F0000 是每进程的**（页目录 1 号项指向各自的
-  用户页表）。pid 0 的空间里 0x400000 是空的——`paging` 自检的第一条断言。
+- 地址空间：内核区 0–4 MiB 在**所有**空间里恒等映射且共用一张内核页表；用户区
+  `0x400000`–`0x80000000` 是每进程的（页目录项 1–511，按需从低池分配/释放用户页表）。
+  pid 0 的空间里用户区是空的——`paging` 自检的第一条断言。
+- **VMA（阶段 27）**：`kernel/include/vma.h` + `kernel/mm/vma.c`，每进程按 start 排序的
+  `[start,end)` 区间（IMAGE/STACK/HEAP/ANON，页对齐、不重叠）；节点来自页框支撑的
+  32 字节对象池（每张低池页 127 个），**不进 `.bss`**。堆 `SYS_BRK` 从 0x480000 起可
+  长到 guard 之下；匿名 mmap 自顶向下在 0x480000–0x7FFEF000 找洞，PTE 以
+  `PAGE_SOFT_RESERVED` 预留、触碰时 `#PF` 兑现；`mprotect`/`munmap` 只作用于 ANON VMA。
+- **COW 与页框引用计数（阶段 27）**：`frame.c` 在低池预留 16 个页框做 16 位引用计数表；
+  `frame_get()` 增引用、`frame_free()` 减到 0 才还池。`PAGE_SOFT_COW`（bit 10）标记
+  present+user+只读的共享页，写 `#PF` 时 `paging_cow_break()` 复制新页再开写。
+  `paging_user_range_ok()` 对 COW 页按可写放行（内核写它会走 `#PF` 复制路径）。
+- 内核 `.bss` 离 guard 非常紧（阶段 27 构建只剩 ~7.5 KiB）：新的大表/测试数组不要
+  静态放进 `.bss`，用页框 slab 或堆；`check_layout.py` 要求至少 4 KiB 余量。
 - 物理页框池：`kernel/mm/frame.c`，**E820 里所有 1 MiB 以上的可用内存**（上限
   256 MiB）。QEMU 默认 128 MiB 时约 32480 个页框。`info` 显示用量，`ps` 显示每
   进程占多少页框。
@@ -174,7 +191,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   簇链（越界/循环/cross-link）、大小与链长、孤儿簇与 FSInfo 对拍。位图在 `.bss`
   静态开 16 KiB（上限 131072 簇 = 64 MiB 数据区，再大就报 too large）。`fstest leak <n>` / `fstest unleak` 专门用来给 fsck 造错并还原。
 - 错误码分段（阶段 16 重排过）：文件系统 -101..-111（-111 是只读目录
-  `FS_ERR_READONLY_DIR`）、系统调用 -201..-203、进程 -301..-304、程序加载 -401。
+  `FS_ERR_READONLY_DIR`）、系统调用 -201..-203 + -501（mmap/munmap/mprotect 参数或
+  区间非法；OOM 仍是 -302）、进程 -301..-304、程序加载 -401。
   **不要再从 -1 开始编号**，新模块先要一段。
   `userlib/errors.h` 是镜像（`ULIB_ERR_*`），单测逐条对拍内核头文件，漂了会红。
 - 管道（D1）：`kernel/core/pipe.c` 是对象层（4 槽 × 512 字节环，读 0 = 暂无数据、-1 = EOF、
@@ -212,6 +230,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   `stdio.h/stdlib.h/string.h/ctype.h/time.h/math.h/signal.h` 是 `userlib.h` 的薄入口，
   另有 `stdarg/stdint/stdbool/stddef/limits/setjmp/assert.h`；`setjmp/longjmp` 手写
   内联汇编，`runtime64.c` 补 64 位除/模/转换辅助函数（不链 libgcc）。
+  阶段 27：`userlib/sys/mman.h` 提供 `PROT_*/MAP_*`，`userlib/mmap.c` 包装
+  `SYS_MMAP/MUNMAP/MPROTECT`；`malloc.c` 仍以 `SYS_BRK` 堆做小块，`>=128 KiB` 走匿名
+  mmap（16 字节头、魔数 `0x4D4D4150`），不再有固定 `HEAP_LIMIT`，失败由内核返回
+  `ENOMEM`；`free/realloc` 按魔数/址段区分两种块。
 - **x87 状态是每进程的**：`process_t.fpu_state[112]`，`switch.asm` 的
   `fpu_save/fpu_restore/fpu_init_state` 在 `sched_switch_to()` 里每次切换做；
   `main.c` 启动用户态前清 CR0.EM/TS、置 MP（CR0 0x80010011 → 0x80010013）。
@@ -241,7 +263,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   等价。命令名与路径都忽略大小写。`argv[0]` 保持用户敲的词。
 - 系统调用：`int 0x80`，`eax`= 号（1 exit / 2 write / 3 open / 4 read / 5 close /
   6 brk / 7 fwrite / 8 pwrite / 9 pipe / 10 pipe_close / 11 read_in / 12 seek /
-  13 delete / 14 rename / 15 time / 16 ticks），返回值放 `eax`；
+  13 delete / 14 rename / 15 time / 16 ticks / 17 mmap / 18 munmap / 19 mprotect），
+  返回值放 `eax`；
   `SYS_OPEN` 的 flags 是 `SYS_O_RDONLY/WRONLY/RDWR/CREAT/TRUNC/APPEND`（裸 `1`
   兼容旧的"新建/清空后写"）；`SYS_SEEK` 的 whence 0/1/2 = SET/CUR/END；fd 有
   读/写方向（`proc_file_t.readable`）。

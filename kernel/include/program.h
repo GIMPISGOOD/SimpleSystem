@@ -31,10 +31,16 @@
 #define PROGRAM_STATUS_TIMEOUT (-100)
 #define PROGRAM_STATUS_KILLED  (-101)
 
-/* 用户栈：64 KiB，栈顶在 8 MiB，向下生长。
- * 和镜像分开是有意的——程序把栈写穿时不会踩到自己的代码和数据。 */
-#define PROGRAM_STACK_TOP   0x800000u
+/* 用户虚拟空间的上界：4 MiB--2 GiB 都是用户区（每进程多张页表）。
+ * 程序镜像仍在低端 0x400000；栈挪到用户区顶端，向下生长。
+ *
+ * 阶段 27 之前栈顶是 0x800000：只靠页目录 1 号项就能覆盖程序和栈，但也把
+ * 整个用户可映射范围限制在 4 MiB。现在栈顶是 0x80000000，栈下面留一页
+ * guard（0x7FFEF000），mmap 从 guard 下面的空洞向下分配。 */
+#define USER_SPACE_TOP      0x80000000u
+#define PROGRAM_STACK_TOP   0x80000000u
 #define PROGRAM_STACK_BYTES (64u * 1024u)
 #define PROGRAM_STACK_BASE  (PROGRAM_STACK_TOP - PROGRAM_STACK_BYTES)
+#define PROGRAM_STACK_GUARD (PROGRAM_STACK_BASE - 0x1000u)
 
 #endif /* KERNEL_PROGRAM_H */

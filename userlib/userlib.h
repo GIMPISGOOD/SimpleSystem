@@ -164,7 +164,7 @@ void perror(const char *text);
 /* ---- process.c：退出与进程级杂物 ----
  * main 返回后由 crt0 调 exit()，会逆序执行 atexit 处理器并冲刷 stdio。 */
 void exit(int status);            /* 不返回：atexit + fflush + SYS_EXIT */
-void abort(void);                 /* 打一行 "abort" 再以 134 退出（不走 atexit） */
+void abort(void) __attribute__((noreturn));   /* 打一行 "abort" 再以 134 退出（不走 atexit） */
 int  atexit(void (*handler)(void));
 char *getenv(const char *name);   /* 没有环境变量：总是 NULL */
 int  system(const char *command); /* 没有子 shell：非空命令返回 -1/ENOSYS */
@@ -175,12 +175,19 @@ int vsnprintf(char *buffer, size_t capacity, const char *format, va_list args);
 int snprintf(char *buffer, size_t capacity, const char *format, ...);
 int sprintf(char *buffer, const char *format, ...);
 
-/* ---- malloc.c（建在 SYS_BRK 上；分配器 alloc.c 是纯函数，主机侧有单测）---- */
+/* ---- malloc.c（建在 SYS_BRK 上；分配器 alloc.c 是纯函数，主机侧有单测）----
+ * 阶段 27 起 >=128 KiB 的大块走匿名 mmap（失败时 errno=ENOMEM），小块仍走 brk 堆；
+ * 堆上限由内核的 PROC_HEAP_LIMIT 决定，不再在用户侧写死 HEAP_LIMIT。 */
 void *malloc(size_t size);
 void *calloc(size_t count, size_t size);
 void *realloc(void *pointer, size_t size);
 void  free(void *pointer);
 char *strdup(const char *text);
+
+/* ---- mmap.c / sys/mman.h：匿名映射（常量宏在 sys/mman.h）---- */
+void *mmap(void *address, size_t length, int prot, int flags);
+int   munmap(void *address, size_t length);
+int   mprotect(void *address, size_t length, int prot);
 
 /* ---- time*.c / time.h：RTC 秒数与 PIT 节拍，日历换算按 UTC ---- */
 typedef long time_t;

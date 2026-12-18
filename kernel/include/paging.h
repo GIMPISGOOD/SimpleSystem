@@ -7,11 +7,13 @@
  *   0x00084000 - 0x00085000   **不映射**（内核栈 guard）             ——
  *   0x00085000 - 0x00400000   VGA、字形窗口、栈顶、**物理页框池**    supervisor rw
  *   0x00400000 - 0x00480000   程序镜像窗口（每进程，只映射实际用到的页） user rw
- *   0x007F0000 - 0x00800000   用户栈（每进程，16 页）                 user rw
- *   其余                      不映射，访问即 #PF                     ——
+ *   0x00480000 - 0x7FFEF000   堆与 mmap 区（VMA 管理，按需预留/映射）   user
+ *   0x7FFEF000 - 0x7FFF0000   用户栈 guard（不映射）                    ——
+ *   0x7FFF0000 - 0x80000000   用户栈（每进程，16 页）                   user rw
+ *   0x80000000 - 0xF0000000   未用，访问即 #PF                         ——
  *
- * 页框池在 1--4 MiB 是个有意的取舍：那张恒等映射覆盖不到 4 MiB 以上，所以
- * 分配器也只用这么多（见 kernel/include/frame.h）。
+ * 阶段 27 起用户区不再是单个页目录项：0x400000--0x7FFFFFFF 横跨 511 个
+ * 页目录项，每进程按需为真正用到的 4 MiB 段分配一张用户页表。
  *
  * pid 0（内核线程）的地址空间里**没有**用户窗口：0x400000 在它那里是空的。
  * 这正是"窗口按进程"的直接证据，也是 paging 自检的第一条断言。
@@ -95,12 +97,48 @@ void paging_activate(uint32_t directory);
  * 软件位选 bit 9（x86 留给操作系统用的三个位之一），MMU 不解释它。
  */
 #define PAGE_SOFT_RESERVED  0x00000200u
+/* 写时复制：页是 present、user、只读的共享页；写故障时复制一份再打开写。
+ * 另一位软件位（bit 10），硬件同样不解释。 */
+#define PAGE_SOFT_COW       0x00000400u
 
-/* 把一个用户页标成"合法但还没映射"（PTE 必须还不存在） */
-int paging_reserve_user(uint32_t address);
+/* 用户页保护位（与 userlib <sys/mman.h> 的 PROT_* 数值一致） */
+#define PAGE_PROT_NONE      0
+#define PAGE_PROT_READ      1
+#define PAGE_PROT_WRITE     2
+#define PAGE_PROT_EXEC      4
+
+/* 把一个用户页标成"合法但还没映射"（PTE 必须还不存在）。
+ * prot 决定预留页的权限：WRITE 位记录将来是否可写；PROT_NONE 清 USER 位，
+ * 这样即使 #PF 兑现了页，用户态也访问不了。 */
+int paging_reserve_user(uint32_t address, uint32_t prot);
 
 /* #PF 里用：如果 address 是一页预留区，就分配页框、清零、映射好并返回 1 */
 int paging_fault_in(uint32_t address);
+
+/* 把一个已经有的页框映射到用户页（PTE 必须还不存在）。返回 0 成功，-1 失败。
+ * prot 同 PAGE_PROT_*。 */
+int paging_map_user(uint32_t address, uint32_t frame, uint32_t prot);
+
+/* 把一个页框以写时复制的只读方式映射到用户页：内部调用 frame_get() 为这次
+ * 映射增加一个引用，所以调用者仍然拥有（或可以释放）自己手里的原引用。
+ * 页框池耗尽或映射冲突返回 -1。 */
+int paging_map_cow_user(uint32_t address, uint32_t frame);
+
+/* 把一个 present 可写页标成 COW 只读（引用计数 >1 时才值得做；调用者保证）。
+ * 返回 0 成功，-1 不在状态。 */
+int paging_protect_cow(uint32_t address);
+
+/* #PF 里用：address 是 COW 只读页且这次是写故障时拆写。
+ * 返回 1 = 已处理（调用者重试指令），0 = 不是 COW 页或分配失败。 */
+int paging_cow_break(uint32_t address);
+
+/* 批量设置用户区 [start, end)（页对齐）的权限：更新已有 PTE 的 P/W/U 与
+ * COW 位。保留页保持 PRESENT=0；未映射的页返回 -1。 */
+int paging_protect_user_range(uint32_t start, uint32_t end, uint32_t prot);
+
+/* 解除用户区 [start, end)（页对齐）的映射：present 页归还页框（引用计数减一），
+ * 预留页与空页表项清掉；清空了的页表页归还页框池。 */
+void paging_unmap_user_range(uint32_t start, uint32_t end);
 
 /* ---- 高内存窗口 ----
  *
@@ -126,17 +164,14 @@ int paging_fault_in(uint32_t address);
 void *paging_window_map(uint32_t slot, uint32_t frame);
 void  paging_window_unmap(uint32_t slot);
 
-/* 给用户进程建一个地址空间：一张页目录 + 一张用户页表，再按 image_bytes 映射
- * 镜像页、固定映射 16 页用户栈。所有页框来自 frame_alloc()。
+/* 给用户进程建一个地址空间：一张页目录，按 image_bytes 映射镜像页，
+ * 在 0x7FFF0000--0x80000000 预留 16 页用户栈（按需兑现）。用户页表按需
+ * 从低池分配（每覆盖 4 MiB 一张）。所有页框来自 frame_alloc/frame_alloc_low。
  * 返回 0 = 成功（*directory 是 CR3 值），-1 = 页框不够。 */
 int paging_create_user_space(uint32_t image_bytes, uint32_t *directory);
 
-/* 把一个页框映射到**当前**地址空间的用户区（堆用）。address 必须落在
- * 0x400000--0x7FFFFF，页必须是未映射的。返回 0 成功，-1 失败。 */
-int paging_map_user(uint32_t address, uint32_t frame);
-
-/* 释放一个地址空间：遍历用户页表归还所有页框，最后归还页表与页目录。
- * 只对 paging_create_user_space() 造出来的空间调用；不能传内核那份。 */
+/* 释放一个地址空间：遍历全部用户页表（PD[1..511]）归还所有页框，最后归还
+ * 页表与页目录。只对 paging_create_user_space() 造出来的空间调用；不能传内核那份。 */
 void paging_destroy_user_space(uint32_t directory);
 
 /* [address, address+length) 是否整段可被 ring 3 访问。

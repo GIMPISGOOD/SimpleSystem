@@ -55,22 +55,29 @@ quote them) and are case insensitive:
 
 The programs are PE32 images linked at 0x400000, built from
 programs/: hello.exe prints, more.exe reads this file, grep.exe and
-wc.exe stream stdin, ed.exe edits text files, libctest.exe checks the C library, and
-crash/fault/guard/spin deliberately misbehave. In every case only the
-program dies, the kernel keeps running.
+wc.exe stream stdin, ed.exe edits text files, libctest.exe checks the C library,
+mmaptest.exe exercises mmap/COW and large malloc, and crash/fault/guard/spin
+deliberately misbehave. In every case only the program dies, the kernel keeps
+running.
 
 Programs link a small C library in userlib/: string, ctype, stdlib
 (malloc/calloc/realloc, rand, atexit, getenv, system), stdio (FILE,
 stdin/stdout/stderr, fseek, ungetc, tmpfile, remove, rename), time
-(UTC, 32-bit), math (x87), signal (raise only), standard headers,
-setjmp/longjmp, assert and positive errno codes.
-There are no threads, fork/exec, sockets or asynchronous signals.
+(UTC, 32-bit), math (x87), signal (raise only), anonymous mmap/munmap/
+mprotect (sys/mman.h), standard headers, setjmp/longjmp, assert and
+positive errno codes. malloc uses the SYS_BRK heap for small blocks and
+anonymous mmap for blocks of 128 KiB and up.
+There are no threads, fork/exec, file-backed/shared mappings, sockets or
+asynchronous signals.
 
 Memory is paged per process: the kernel owns the first 4 MiB (1-4
-MiB is the low frame pool), each program gets its own 512 KiB window
-at 0x400000, a 64 KiB stack under 0x800000 and a heap from 0x480000
-(malloc uses SYS_BRK). Pages of the stack and heap are faulted in on
-demand; the image is mapped for its real size. Nothing else is
-mapped, so a bad pointer is a page fault, not slow corruption.
+MiB is the low frame pool), each program gets its own 512 KiB image
+window at 0x400000, a 64 KiB stack at 0x7FFF0000 under 0x80000000, and
+the rest of 0x400000-0x80000000 is available to a heap from 0x480000
+(SYS_BRK) and anonymous mmap (VMA-tracked, allocated top-down below the
+stack guard). Pages are faulted in on demand; the image is mapped for
+its real size. COW pages are shared with per-frame reference counts.
+Anything outside a VMA (including the guard page) is unmapped, so a bad
+pointer is a page fault, not slow corruption.
 
 See DOCS/NOTES.TXT for the design notes.

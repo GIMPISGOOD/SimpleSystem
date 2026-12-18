@@ -13,22 +13,24 @@ M2 把"信任程序"换成"不信任程序"。页目录 + 两张页表放在 `.b
 | `0x00084000`–`0x00085000` | 1 | **不映射** | 内核栈 guard |
 | `0x00085000`–`0x00400000` | 891 | 内核 rw | 内核栈（44 KiB）、VGA `0xB8000`、字形平面 `0xA0000`、**物理页框池**（1–4 MiB） |
 | `0x00400000`–`0x00480000` | 每进程 | **用户 rw** | 程序镜像窗口（只映射文件真正占用的页） |
-| `0x007F0000`–`0x00800000` | 16 / 进程 | **用户 rw** | 用户栈（栈顶 `0x800000`） |
-| `0x007EF000`–`0x007F0000` | 1 | **不映射** | 用户栈 guard |
-| 其余 | — | 无页表项 | 访问即 `#PF` |
+| `0x00480000`–`0x7FFEF000` | 每进程 | **用户按需** | 堆 + 匿名 mmap 区（VMA 描述，PTE 按需预留/兑现） |
+| `0x7FFEF000`–`0x7FFF0000` | 1 | **不映射** | 用户栈 guard |
+| `0x7FFF0000`–`0x80000000` | 16 / 进程 | **用户 rw** | 用户栈（栈顶 `0x80000000`） |
+| 其余 | — | 无页表项 | 访问即 `#PF`；`0x80000000` 起不再有用户页表 |
 
 映射是**恒等**的（虚拟地址 == 物理地址）：没有物理页分配器，"把某页映射到别处"
 这件事本身没有意义。恒等映射的好处是打开 `CR0.PG` 的前后逐字节等价——除了权限，
 什么都没变——风险最小。
 
 M4b 之后页表是**每进程一份**的：页目录的 0 号项（内核区）在所有人那里都指向同一张
-内核页表，1 号项（`0x400000`–`0x7FFFFF`）指向各自的用户页表——程序窗口与用户栈
-恰好同属这一个 4 MiB 项，所以每个进程只需要一张用户页表。这条"省一张页表"的巧合
-被写成了编译期断言：哪天上限一改就会编不过，而不是静默映射到别处。详见
-[06-processes.md](06-processes.md)。
+内核页表。M4b 时用户区只有一个 4 MiB 项（1 号项，`0x400000`–`0x7FFFFF`），所以每进程
+只需一张用户页表。阶段 27 把用户区扩到 `0x400000`–`0x80000000`（页目录项 1–511），
+每张用户页表按需从低池 `frame_alloc_low()` 分配、区间为空时释放；0 号项（内核）、
+`0xF0000000` 窗口项（window_table）仍是所有空间共享的。详见
+[06-processes.md](06-processes.md) 与 [09-memory-window.md](09-memory-window.md)。
 
-pid 0（内核线程）的地址空间里**没有**用户窗口——`0x400000` 在它那里是空的。
-`paging` 命令的头部就是证据，也是自检的第一条断言。
+pid 0（内核线程）的地址空间里**没有**整个用户区——`0x400000`–`0x80000000` 在它那里
+都是空的。`paging` 命令的头部就是证据，也是自检的第一条断言。
 
 ## ring 3 写内核地址会怎样
 
@@ -50,14 +52,15 @@ system> ls
 ```
 system> run guard.exe
 about to set esp below the user stack...
-[user] page fault: CR2=0x007ef000 (page not present, write, user)
+[user] page fault: CR2=0x7ffef000 (page not present, write, user)
 [user] program terminated: Page Fault (#14) at eip=0x0040001a
 program exited with status -15
 ```
 
-`guard.exe` 把 `esp` 挪到 `0x7EF000`（用户栈下面那一页，故意不映射）再写。这就是
+`guard.exe` 把 `esp` 挪到 `0x7FFEF000`（用户栈下面那一页，故意不映射）再写。这就是
 "栈溢出"的终点：真实的溢出一帧一帧压下去，第一页越界就撞在这里，而不是静默改写
-别的内存。
+别的内存。阶段 27 把用户栈搬到高地址 `0x7FFF0000`–`0x80000000` 后，guard 也随之
+移到 `0x7FFEF000`。
 
 内核自己踩到未映射地址则是另一种收场——没有"杀掉内核再继续"这回事：
 
@@ -95,20 +98,41 @@ system> paging
 paging: CR3=0x00020000  CR0=0x80010011  (PG=1, WP=1)
   0x00000000-0x00084000  supervisor rw     132 pages
   0x00084000-0x00085000  not mapped          1 page
-  0x00085000-0x00100000  supervisor rw     123 pages
-  0x00100000-0x00400000  not mapped        768 pages
+  ...
   0x00400000-0x00480000  user rw           128 pages
-  0x00480000-0x007f0000  not mapped        880 pages
-  0x007f0000-0x00800000  user rw            16 pages
-  above 0x00800000: no page tables at all
-paging checks: 24 passed, 0 failed
+  0x00480000-0x80000000  not mapped    ... pages
+paging checks: 63 passed, 0 failed
 ```
 
 上半段是从页表里**扫出来**的（不是把上面那张表抄一遍），所以它和实际生效的映射
-不可能不一致。下半段是 24 条自检：3 条状态（`CR0.PG`、`CR3` 对齐、软件标志）、
-13 条按地址的探针（每段的第一页/最后一页/紧挨着的下一页、两处 guard、1 MiB 以上）、
-8 条区间检查（整个窗口可写、跨页缓冲区、内核地址必须被拒、`0xFFFFFFF0 + 0x20`
-不能因为回绕而被当成合法区间……）。
+不可能不一致；具体行随当前进程（pid 0 没有用户区）和预留区而变。下半段是
+**63 条**自检：3 条状态（`CR0.PG`、`CR3` 对齐、软件标志）、11 条按地址的探针、
+7 条每空间探针、6 条区间检查、1 条状态检查、7 条 VMA、18 条 COW、6 条
+`mprotect`/权限、4 条 OOM（`check_vma`/`check_cow`/`check_protect`/`check_oom`）。
+加探针时只改计数，不要固定整行输出。
+
+## 阶段 27：用户地址空间、VMA、匿名 mmap 与 COW
+
+- **用户区布局**：`0x400000`–`0x480000` 程序镜像，`0x480000`–`0x7FFEF000` 堆与匿名
+  mmap，guard `0x7FFEF000`，栈 `0x7FFF0000`–`0x80000000`；页目录项 1–511 由
+  `paging_user_entry(pd, va, create)` 按需分配/复用用户页表，`paging_destroy_user_space`
+  回收仍有边的页框后也归还空页表。
+- **VMA 层**：`vma.h`/`vma.c` 为每进程维护按 start 排序的 `[start,end)` 区间
+  （`IMAGE`/`STACK`/`HEAP`/`ANON`），节点来自 32 字节页框支撑对象池（每页 127 个），
+  不占 `.bss`。`proc_spawn` 建 IMAGE+STACK，`proc_brk` 可变地维护 HEAP（支持收缩），
+  `proc_mmap` 自顶向下找洞建 ANON；`mmap` 区域 PTE 为 `PAGE_SOFT_RESERVED`（含权限位），
+  `#PF` 的 `paging_fault_in()` 兑现；`mprotect`/`munmap` 只操作 ANON VMA。
+- **COW**：页框池有 16 位引用计数表（`frame_get()`/`frame_free()`，低池预留 16 帧）。
+  `PAGE_SOFT_COW`（bit 10）标 present+user+只读共享页；用户写触发 `#PF` 时
+  `paging_cow_break()` 复制新页、替换 PTE（新帧计数 1，旧帧减引用），返回 1 让指令重跑。
+  `paging_user_range_ok()` 对可写检查允许 COW 页（内核写它会走同一复制路径）。
+- **系统调用**：`SYS_MMAP 17` / `SYS_MUNMAP 18` / `SYS_MPROTECT 19`，参数或区间非法
+  返回 `SYS_ERR_INVAL (-501)`（不是未知调用 -201），内存不足返回 `PROC_ERR_MEM (-302)`。
+- **坑**：(1) `paging_reserve_user()` 必须保存写权限位，否则 `#PF` 兑现后仍只读；
+  (2) 页面权限变化后要 `invalidate_page`（更新 PTE 的路径都做）；
+  (3) 分页自检的静态数组/大缓冲会把内核镜像顶过 `0x84000` guard——测试用链表/页框，
+  不要往 `.bss` 加大表；(4) `paging_destroy_user_space` 要按 PTE 引用计数释放，
+  不能无条件 `frame_free`（共享/COW 页）；(5) 用户页表节点也是对象池，注意低池压力。
 
 ## 两个只有动手才会发现的坑
 
@@ -138,11 +162,9 @@ paging checks: 24 passed, 0 failed
 
 > **注**：下面这张表是 README 早期的快照（页表还固定在 `.bss`、用户页表还只有一张
 > 的时候）。现在 pid 0 的页目录与内核页表仍住在 `.bss`，但地址每次构建都可能变；
-> 用户页表已改成每进程从页框池分配。以 AGENTS.md §4 和构建输出的 `page tables:`
-> 行为准。当前构建（2026-12-15）的实际值：`kernel.bin` 覆盖到 `0x81B24`，guard 在
-> `0x84000`（还剩 9436 字节）；`kernel_table@0x41000`、`page_directory@0x42000`、
-> 字符镜像 `g_display_mirror@0x2FD40`。地址每次构建都可能变，以构建输出与
-> `build/layout.json` 为准。
+> 用户页表已改成每进程从页框池分配，用户地址空间扩到 `0x80000000`（阶段 27）。
+> 以 AGENTS.md §4 和构建输出的 `page tables:` / `image:` 行为准；当前 `.bss` 距
+> guard 只剩约 7.5 KiB（`build/layout.json` 的 `kernel_headroom`），大表不要静态开。
 
 下面是 M2 时的布局快照（当时用户页表还是静态的 `0x1E000`）：
 

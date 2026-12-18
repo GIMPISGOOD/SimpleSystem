@@ -456,6 +456,12 @@ $cases = @(
     # 阶段 26：setjmp/longjmp 与 64 位运行时辅助函数在目标机上也要跑通
     @{ tag = "libctest_setjmp";    input = "run libctest"; expect = "setjmp: ok" },
     @{ tag = "libctest_runtime64"; input = "run libctest"; expect = "runtime64: ok" },
+    # ---- 阶段 27：匿名 mmap、mprotect/munmap、超过 3.4 MiB 的大块 malloc ----
+    @{ tag = "mmaptest_malloc"; input = "run mmaptest"; expect = "mmaptest: malloc ok" },
+    @{ tag = "mmaptest_big";    input = "run mmaptest"; expect = "mmaptest: big map ok" },
+    @{ tag = "mmaptest_protect"; input = "run mmaptest"; expect = "mmaptest: mprotect ok" },
+    @{ tag = "mmaptest_errors"; input = "run mmaptest"; expect = "mmaptest: error paths ok" },
+    @{ tag = "mmaptest_pass";   input = "run mmaptest"; expect = "mmaptest: ok" },
     # strerror：系统调用的负错误码要翻成人话
     # libc 文件流：fopen/fread/ftell 的端到端例子
     # 管道：D1 的端到端验证（cat 读文件 -> grep 从 stdin 过滤）
@@ -510,8 +516,8 @@ $cases = @(
     @{ tag = "run_pf_cr2";  input = "run fault.exe";   expect = "CR2=0x00009000" },
     @{ tag = "run_pf_cause";input = "run fault.exe";   expect = "protection violation, write, user" },
     @{ tag = "run_pf_exit"; input = "run fault.exe";   expect = "program exited with status -15" },
-    # guard.exe 把 esp 挪到用户栈下面那一页（0x7EF000，没映射）：bit0=0
-    @{ tag = "run_guard_cr2";   input = "run guard.exe"; expect = "CR2=0x007ef000" },
+    # guard.exe 把 esp 挪到用户栈下面那一页（0x7FFEF000，没映射）：bit0=0
+    @{ tag = "run_guard_cr2";   input = "run guard.exe"; expect = "CR2=0x7ffef000" },
     @{ tag = "run_guard_cause"; input = "run guard.exe"; expect = "page not present, write, user" },
     @{ tag = "run_guard_exit";  input = "run guard.exe"; expect = "program exited with status -15" },
     # ---- 阶段 7：时间片。spin.exe 是死循环且不做系统调用，唯一的出路是 IRQ0。
@@ -526,7 +532,7 @@ $cases = @(
     @{ tag = "paging_mode"; input = "paging";          expect = "(PG=1, WP=1)" },
     # M4b 之后用户窗口是每进程的：pid 0 的空间里 0x400000 必须是空的
     @{ tag = "paging_kernel"; input = "paging";        expect = "0x00000000-0x00084000" },
-    @{ tag = "paging_nowindow"; input = "paging";      expect = "0x00400000-0x00800000  not mapped" },
+    @{ tag = "paging_nowindow"; input = "paging";      expect = "0x00400000-0x80000000  not mapped" },
     @{ tag = "paging_pass"; input = "paging";          expect = "paging checks:" },
     @{ tag = "paging_fail"; input = "paging";          expect = ", 0 failed" },
     # ---- 阶段 8：进程表、后台程序、回收。两个 spin 会让 CPU 在 3 个可运行实体

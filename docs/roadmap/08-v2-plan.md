@@ -1,6 +1,6 @@
 # 下一大版本规划：V2（阶段 26–43）
 
-> 状态：**阶段 26 已完成（2026-12-18）**；阶段 27 起仍在规划中，尚未开始实施。
+> 状态：**阶段 26–27 已完成（2026-12-18）**；阶段 28 起仍在规划中，尚未开始实施。
 > 决定记录日期：2026-12-17。
 > 本文件是阶段 26 起步的依据；实施时每个阶段仍按惯例在对应路线图文件补
 > “实现结果”和踩过的坑，不把计划当成已经完成的事实。
@@ -212,6 +212,43 @@ VT100/备用屏、PS/2 鼠标与全屏程序的终端增强可作为阶段 34 �
   `fork` 未完成，先测 COW 模拟）；布局断言仍要求离 guard 至少 4 KiB。至少验证：
   单进程匿名分配明显超过 3.4 MiB（例如几十 MiB）、超出物理页框时干净返回 OOM、
   两个进程共享物理页框预算。
+
+#### 阶段 27 实现结果（2026-12-18）
+
+- 用户虚拟地址空间扩到 `0x400000`–`0x80000000`：每进程页目录项 1–511 按需从低池
+  分配页表，保留内核 0–4 MiB 恒等映射和 `0xF0000000` 窗口。程序 `0x400000`–`0x480000`、
+  堆 `0x480000`–`0x7FFEF000`、栈 guard `0x7FFEF000`、栈 `0x7FFF0000`–`0x80000000`
+  （`kernel/include/program.h`、`kernel/include/proc.h`），guard 用例 CR2 改为
+  `0x7ffef000`，`paging_nowindow` 断言 `0x00400000-0x80000000  not mapped`。
+- VMA 层：`kernel/include/vma.h` + `kernel/mm/vma.c`，每进程按 start 排序的
+  `IMAGE/STACK/HEAP/ANON` 区间（`[start,end)`、页对齐、不重叠）；节点来自页框支撑的
+  32 字节对象池（每张低池页 127 个，**不进 `.bss`**），由 `proc_spawn` 建 IMAGE/STACK、
+  `proc_brk` 建/扩 HEAP、`proc_mmap` 建 ANON，`release_slot` 用 `vma_destroy` 释放。
+- 新系统调用 `SYS_MMAP 17`、`SYS_MUNMAP 18`、`SYS_MPROTECT 19`
+  （`kernel/include/syscall.h`、`kernel/core/syscall.c`、`kernel/proc/proc_mmap.c`）：
+  匿名映射在 `0x480000`–`0x7FFEF000` 自顶向下找洞，PTE 以 `PAGE_SOFT_RESERVED`
+  预留、触碰时 `#PF` 兑现；`mprotect`/`munmap` 只作用于 ANON VMA；参数/区间非法返回
+  `SYS_ERR_INVAL (-501)`，分配失败返回 `PROC_ERR_MEM (-302)`。`PAGE_SOFT_COW`
+  （bit 10）与 `frame.c` 的 16 位页框引用计数（低池预留 16 页框）一起支撑 COW；
+  `paging_cow_break()` 在写 `#PF` 时复制新页。
+- `SYS_BRK` 支持收缩：`proc_brk` 改页对齐处理、维护 HEAP VMA（含 `brk` 回退释放页）；
+  `userlib/malloc.c` 去掉固定 `HEAP_LIMIT`，`>=128 KiB` 走匿名 mmap（16 字节头、魔数
+  `0x4D4D4150`），`free/realloc` 按魔数区分两种块；新增 `userlib/sys/mman.h`、
+  `userlib/mmap.c`。
+- 自检与用户测试：`paging_selftest` 扩到 **63** 条（VMA 7、COW 18、保护 6、OOM 4 等），
+  新增 `programs/mmaptest.c` 与 5 个 smoke tag（`mmaptest_malloc/big/protect/errors/pass`）；
+  `tools/smoke_test.ps1` 用例数 182 → **187**。
+- 验证：`mingw32-make -j8` 零警告，主机单测 **277** 条通过；按用户要求阶段内只跑
+  受影响用例，FAT32/FAT16 目标子集（分页自检、guard/fault、libctest、mmaptest 等）
+  全过；全量 187 项留到大阶段收尾再跑。
+- 坑：(1) `paging_test.c` 里静态 `uint32_t held[900]` 把内核镜像顶过 `0x84000` guard
+  （`kernel image ends at 0x84020`），测试必须省 `.bss`，改为 `next` 链表；
+  (2) `paging_reserve_user` 必须保留 `PAGE_PROT_WRITE` 位，否则 `#PF` 兑现后写入仍
+  只读；(3) `kernel/include/syscall.h` 的内联 asm 约束用 `"b"(address)`，不要按
+  指针/整数强转（主机 64 位单测会报 `cast from pointer to integer of different size`）；
+  (4) `SYS_ERR_INVALID` 是 -201，mmap 参数错误必须用新加的 `SYS_ERR_INVAL`（-501），
+  否则用户看到 `ENOSYS`；(5) `-Only` 是精确 tag 不是通配，且 `ed_*` 等有状态依赖；
+  (6) 内核 `.bss` 余量只剩约 7.5 KiB，新表/测试数组不要静态开。
 
 ### 阶段 28 — 文件对象、fd、目录与旁路权限
 

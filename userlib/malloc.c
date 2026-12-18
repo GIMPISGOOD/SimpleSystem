@@ -1,22 +1,49 @@
-/* malloc.c — 建在 SYS_BRK 上的堆（free list，见 alloc.c）
+/* malloc.c — 建在 SYS_BRK 上的堆（free list，见 alloc.c）+ 大块匿名 mmap
  *
- * 堆从 0x480000 起（内核的 PROC_HEAP_BASE），每次要更多内存就 sys_brk 推一段、
- * 再把新段 alloc_expand 接到分配器尾部。分配器本身是纯函数，主机侧有单测。
+ * 小块从 0x480000 起（内核的 PROC_HEAP_BASE），每次要更多内存就 sys_brk 推一段、
+ * 再把新段 alloc_expand 接到分配器尾部；分配器本身是纯函数，主机侧有单测。
+ * 阶段 27 起内核把堆上限放到用户栈 guard 之下（0x7FFEF000），用户侧不再写死
+ * 旧的 5 MiB HEAP_LIMIT，扩堆失败直接由 sys_brk 返回 ENOMEM。
  *
- * 打包的节奏：首次 32 KiB，之后不够就按需扩（至少 32 KiB，或比请求多一点）。
- * 这样 hello 这种"临时要 96 KiB"的程序只会在真正用到时才占页框。
+ * >=128 KiB 的分配不碰 brk 堆：走内核匿名 mmap，布局是
+ *   [页对齐的映射起点][16 字节头][payload...]
+ * 头里记映射总长，free/munmap 靠它区分。这样大分配不会把堆顶顶到 mmap 区，
+ * 也避免堆里的大块碎片长期占着页框。分配器（alloc.c）不知道 mmap 的存在。
  */
 #include "alloc.h"
+#include "sys/mman.h"
 #include "syscall.h"
 #include "userlib.h"
 
 #define HEAP_CHUNK   (32u * 1024u)
-#define HEAP_LIMIT   0x00500000u        /* 与内核的 PROC_HEAP_LIMIT 一致 */
+#define MMAP_THRESHOLD (128u * 1024u)
+#define MMAP_MAGIC     0x4D4D4150u          /* "MMAP" */
+#define PAGE_BYTES     4096u
+
+typedef struct {
+    uint32_t magic;
+    uint32_t total;                         /* 整个映射的字节数（页对齐） */
+    uint32_t size;                          /* 用户请求的载荷字节数 */
+    uint32_t reserved;
+} mmap_header_t;
 
 static allocator_t heap;
 static int heap_ready;
 
-/* 把堆尾往前推 want 字节（成功返回新的 brk，失败 -1） */
+static int pointer_in_heap(const void *pointer)
+{
+    const uint8_t *p = (const uint8_t *)pointer;
+
+    return heap_ready && heap.arena != NULL &&
+           p >= heap.arena && p < heap.arena + heap.arena_size;
+}
+
+static mmap_header_t *mmap_header_of(void *pointer)
+{
+    return (mmap_header_t *)((uint8_t *)pointer - sizeof(mmap_header_t));
+}
+
+/* 把堆尾往前推 want 字节（成功返回旧的 brk，失败 -1） */
 static int heap_extend(size_t want)
 {
     int current = sys_brk(0);                   /* 0 = 查询当前末尾 */
@@ -24,20 +51,47 @@ static int heap_extend(size_t want)
     if (current <= 0) {
         return -1;
     }
-    if ((size_t)current + want > HEAP_LIMIT) {
-        want = (size_t)(HEAP_LIMIT - (uint32_t)current);
-    }
-    if (want < sizeof(alloc_block_t) + ALLOC_ALIGN) {
+    if (want > (size_t)-1 - (size_t)current) {
         return -1;
     }
-    if (sys_brk((uint32_t)current + (uint32_t)want) < 0) {
+    if (sys_brk((uint32_t)((size_t)current + want)) < 0) {
         return -1;
     }
     return current;
 }
 
+static void *malloc_mmap(size_t size)
+{
+    size_t total = size + sizeof(mmap_header_t);
+    uint32_t rounded;
+    int result;
+    mmap_header_t *header;
+
+    if (total < size || total > (size_t)-1 - (PAGE_BYTES - 1u)) {
+        errno = ENOMEM;
+        return NULL;
+    }
+    rounded = (uint32_t)((total + PAGE_BYTES - 1u) & ~(size_t)(PAGE_BYTES - 1u));
+    result = sys_mmap(NULL, rounded, SYS_PROT_READ | SYS_PROT_WRITE,
+                      SYS_MAP_PRIVATE | SYS_MAP_ANONYMOUS);
+    if (result < 0) {
+        errno = ENOMEM;                         /* malloc 失败统一报 ENOMEM */
+        return NULL;
+    }
+    header = (mmap_header_t *)(uintptr_t)result;
+    header->magic = MMAP_MAGIC;
+    header->total = rounded;
+    header->size = (uint32_t)size;
+    header->reserved = 0;
+    return (uint8_t *)header + sizeof(mmap_header_t);
+}
+
 void *malloc(size_t size)
 {
+    if (size >= MMAP_THRESHOLD) {
+        return malloc_mmap(size);
+    }
+
     if (!heap_ready) {
         int base = heap_extend(HEAP_CHUNK);
         if (base < 0) {
@@ -71,8 +125,20 @@ void *malloc(size_t size)
 
 void free(void *pointer)
 {
-    if (heap_ready) {
+    if (pointer == NULL) {
+        return;
+    }
+    if (pointer_in_heap(pointer)) {
         alloc_free(&heap, pointer);
+        return;
+    }
+    if ((uintptr_t)pointer < sizeof(mmap_header_t)) {
+        return;
+    }
+    mmap_header_t *header = mmap_header_of(pointer);
+    if (header->magic == MMAP_MAGIC) {
+        header->magic = 0;
+        sys_munmap((void *)header, header->total);
     }
 }
 
@@ -93,7 +159,7 @@ void *calloc(size_t count, size_t size)
 }
 
 /* realloc：没有原地缩/扩（改成新块 + 拷贝 + 释放旧块，语义等价）。
- * 旧块大小来自分配器的块头；指针非法时返回 NULL 且不动 errno（标准没规定）。 */
+ * 小块的大小来自 brk 分配器的块头，大块来自 mmap 头；非法指针返回 NULL。 */
 void *realloc(void *pointer, size_t size)
 {
     if (pointer == NULL) {
@@ -105,8 +171,19 @@ void *realloc(void *pointer, size_t size)
     }
 
     size_t old_size = 0;
-    if (!heap_ready || !alloc_size(&heap, pointer, &old_size)) {
-        return NULL;
+    if (pointer_in_heap(pointer)) {
+        if (!alloc_size(&heap, pointer, &old_size)) {
+            return NULL;
+        }
+    } else {
+        if ((uintptr_t)pointer < sizeof(mmap_header_t)) {
+            return NULL;
+        }
+        mmap_header_t *header = mmap_header_of(pointer);
+        if (header->magic != MMAP_MAGIC) {
+            return NULL;
+        }
+        old_size = header->size;
     }
     void *fresh = malloc(size);
     if (fresh == NULL) {

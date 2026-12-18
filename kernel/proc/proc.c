@@ -193,6 +193,8 @@ static void block_current(void)
  * 结果 `run hello.exe` 每次漏 48 个页框，被新加的 frames_clean 断言抓到。 */
 static void release_slot(process_t *p)
 {
+    vma_destroy(&p->vmas);
+    p->vmas = NULL;
     paging_destroy_user_space(p->directory);
     p->directory = 0;
     p->frames = 0;
@@ -339,16 +341,29 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
 
     uint32_t frames_before = frame_used();
     uint32_t directory = 0;
+    vma_t *vmas = NULL;
+
     if (paging_create_user_space(image_size, &directory) != 0) {
         return PROC_ERR_MEM;
     }
-    uint32_t frames_used = frame_used() - frames_before;
+    uint32_t image_end = PROGRAM_BASE +
+        (((image_size + PAGE_BYTES - 1u) / PAGE_BYTES) * PAGE_BYTES);
+    if (vma_add(&vmas, PROGRAM_BASE, image_end,
+                VMA_PROT_READ | VMA_PROT_WRITE | VMA_PROT_EXEC,
+                VMA_KIND_IMAGE) != 0 ||
+        vma_add(&vmas, PROGRAM_STACK_BASE, PROGRAM_STACK_TOP,
+                VMA_PROT_READ | VMA_PROT_WRITE, VMA_KIND_STACK) != 0) {
+        vma_destroy(&vmas);
+        paging_destroy_user_space(directory);
+        return PROC_ERR_MEM;
+    }
 
     paging_activate(directory);
     /* 现在问的就是**这个进程**的空间：窗口里那几页是不是真的 ring 3 可写 */
     if (!paging_user_range_ok(PROGRAM_BASE, image_size, 1) ||
         !paging_user_range_ok(PROGRAM_STACK_BASE, PROGRAM_STACK_BYTES, 1)) {
         paging_activate(paging_kernel_directory());
+        vma_destroy(&vmas);
         paging_destroy_user_space(directory);
         return PROC_ERR_MEM;
     }
@@ -361,12 +376,15 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
     paging_activate(paging_kernel_directory());
 
     if (result != 0) {
+        vma_destroy(&vmas);
         paging_destroy_user_space(directory);
         if (load_error != NULL) {
             *load_error = result;
         }
         return PROC_ERR_LOAD;
     }
+    /* 镜像可能按需建表/页框，栈的 argv 也会兑现页；等全部建完再统计页框。 */
+    uint32_t frames_used = frame_used() - frames_before;
 
     process_t *p = &table[pid];
     uint32_t *sp = p->stack + (PROC_STACK_BYTES / 4);
@@ -392,6 +410,7 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
     p->directory = directory;
     p->frames = frames_used;
     p->brk = 0;
+    p->vmas = vmas;
     memset(p->fds, 0, sizeof(p->fds));
     p->pipe_in = -1;
     p->pipe_out = -1;

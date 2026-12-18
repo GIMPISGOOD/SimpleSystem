@@ -37,6 +37,15 @@ uint32_t frame_alloc(void);
 uint32_t frame_alloc_low(void);
 void frame_free(uint32_t address);
 
+/* ---- 页框引用计数（阶段 27，COW / 共享映射用）----
+ *
+ * 新分配的页框引用计数为 1；frame_get() 增加一个引用并返回 1（成功）；
+ * frame_free() 先把引用计数减一，只有减到 0 才真正把页框还回池子。
+ * 引用计数表本身占用低池的若干页框（由 frame_init 预留，不经过 alloc 接口）。
+ * frame_refcount() 返回当前引用计数（0 = 不在池子里/未使用）。 */
+int frame_get(uint32_t address);
+uint32_t frame_refcount(uint32_t address);
+
 /* 分配一个页框；失败返回 0（页框 0 永远不属于池子）。
  * 返回的物理地址可能 > 4 MiB —— 直接当指针用会 #PF，要用 paging_window_map 访问。 */
 uint32_t frame_total(void);

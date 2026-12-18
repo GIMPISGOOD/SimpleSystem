@@ -25,8 +25,15 @@
 /* 低池上界：恒等映射只到 4 MiB，页表只能住在这下面 */
 #define FRAME_LOW_LIMIT  0x00400000u
 
+/* 引用计数表：65280 个页框各一个 uint8_t = 65280 字节，正好 16 个低池页框。
+ * 这些页框由 frame_init() 自己从低池划走（位图里标 used，但不计入对外的
+ * `used` 计数——它们不是分配出去的数据页）。 */
+#define REF_BYTES_PER_PAGE FRAME_BYTES
+#define REF_PAGES          ((FRAME_COUNT_MAX + REF_BYTES_PER_PAGE - 1u) / REF_BYTES_PER_PAGE)
+
 static uint32_t usable_bitmap[BITMAP_WORDS];
 static uint32_t used_bitmap[BITMAP_WORDS];
+static uint32_t ref_pages[REF_PAGES];
 static uint32_t total;
 static uint32_t used;
 static uint32_t limit = FRAME_BASE;
@@ -43,6 +50,49 @@ static void bit_set(uint32_t *bitmap, uint32_t index, int value)
     } else {
         bitmap[index / 32u] &= ~(1u << (index % 32u));
     }
+}
+
+/* 引用计数字节。表页框恒等映射在低池里，所以可以直接当指针用。 */
+static uint8_t *ref_at(uint32_t index)
+{
+    return (uint8_t *)(uintptr_t)ref_pages[index / REF_BYTES_PER_PAGE] +
+           (index % REF_BYTES_PER_PAGE);
+}
+
+static int is_ref_page(uint32_t address)
+{
+    for (uint32_t i = 0; i < REF_PAGES; i++) {
+        if (ref_pages[i] == address) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int frame_index_of(uint32_t address, uint32_t *index_out)
+{
+    if ((address & (FRAME_BYTES - 1u)) != 0u) {
+        return 0;
+    }
+    if (address < FRAME_BASE || address >= FRAME_BASE + FRAME_COUNT_MAX * FRAME_BYTES) {
+        return 0;
+    }
+    *index_out = (address - FRAME_BASE) / FRAME_BYTES;
+    return 1;
+}
+
+/* 从低池拿一页作元数据：标位图（不让 alloc 再发出去），但不计 used。 */
+static uint32_t alloc_meta_low(void)
+{
+    uint32_t count = (FRAME_LOW_LIMIT - FRAME_BASE) / FRAME_BYTES;
+
+    for (uint32_t index = 0; index < count; index++) {
+        if (bit_test(usable_bitmap, index) && !bit_test(used_bitmap, index)) {
+            bit_set(used_bitmap, index, 1);
+            return FRAME_BASE + index * FRAME_BYTES;
+        }
+    }
+    return 0;
 }
 
 /* 把一个 [base, end) 区间标成"可用"（两端都按页对齐，且已经夹在池子里） */
@@ -68,6 +118,7 @@ int frame_init(void)
 
     memset(usable_bitmap, 0, sizeof(usable_bitmap));
     memset(used_bitmap, 0, sizeof(used_bitmap));
+    memset(ref_pages, 0, sizeof(ref_pages));
     total = 0;
     used = 0;
     limit = FRAME_BASE;
@@ -108,16 +159,33 @@ int frame_init(void)
     if (total < 256u) {
         return -1;                             /* 连 1 MiB 都凑不出来，别继续了 */
     }
+
+    /* 预留引用计数表所需的低池页框。16 页在 1 MiB 的低池里很便宜，且必须
+     * 在返回前就位——之后任何 frame_alloc 返回的页框都要写引用计数。 */
+    for (uint32_t i = 0; i < REF_PAGES; i++) {
+        uint32_t page = alloc_meta_low();
+        if (page == 0) {
+            return -1;
+        }
+        ref_pages[i] = page;
+        memset((void *)(uintptr_t)page, 0, FRAME_BYTES);
+    }
     return 0;
+}
+
+static uint32_t alloc_frame_at(uint32_t index)
+{
+    bit_set(used_bitmap, index, 1);
+    used++;
+    *ref_at(index) = 1;
+    return FRAME_BASE + index * FRAME_BYTES;
 }
 
 uint32_t frame_alloc(void)
 {
     for (uint32_t index = 0; index < FRAME_COUNT_MAX; index++) {
         if (bit_test(usable_bitmap, index) && !bit_test(used_bitmap, index)) {
-            bit_set(used_bitmap, index, 1);
-            used++;
-            return FRAME_BASE + index * FRAME_BYTES;
+            return alloc_frame_at(index);
         }
     }
     return 0;
@@ -130,25 +198,59 @@ uint32_t frame_alloc_low(void)
 
     for (uint32_t index = 0; index < count; index++) {
         if (bit_test(usable_bitmap, index) && !bit_test(used_bitmap, index)) {
-            bit_set(used_bitmap, index, 1);
-            used++;
-            return FRAME_BASE + index * FRAME_BYTES;
+            return alloc_frame_at(index);
         }
     }
     return 0;
 }
 
+int frame_get(uint32_t address)
+{
+    uint32_t index;
+
+    if (!frame_index_of(address, &index) || is_ref_page(address)) {
+        return 0;
+    }
+    if (!bit_test(usable_bitmap, index) || !bit_test(used_bitmap, index)) {
+        return 0;
+    }
+    uint8_t *ref = ref_at(index);
+    if (*ref == 0 || *ref == 255) {
+        return 0;
+    }
+    (*ref)++;
+    return 1;
+}
+
+uint32_t frame_refcount(uint32_t address)
+{
+    uint32_t index;
+
+    if (!frame_index_of(address, &index) || is_ref_page(address)) {
+        return 0;
+    }
+    if (!bit_test(usable_bitmap, index) || !bit_test(used_bitmap, index)) {
+        return 0;
+    }
+    return *ref_at(index);
+}
+
 void frame_free(uint32_t address)
 {
-    if (address < FRAME_BASE || address >= FRAME_BASE + FRAME_COUNT_MAX * FRAME_BYTES) {
+    uint32_t index;
+
+    if (!frame_index_of(address, &index) || is_ref_page(address)) {
         return;
     }
-
-    uint32_t index = (address - FRAME_BASE) / FRAME_BYTES;
-
     if (!bit_test(usable_bitmap, index) || !bit_test(used_bitmap, index)) {
         return;                                /* 不是池子里的页，或者重复释放 */
     }
+    uint8_t *ref = ref_at(index);
+    if (*ref > 1) {
+        (*ref)--;
+        return;                                /* 还有其他映射在用这一页 */
+    }
+    *ref = 0;
     bit_set(used_bitmap, index, 0);
     used--;
 }

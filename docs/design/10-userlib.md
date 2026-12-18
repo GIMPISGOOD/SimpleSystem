@@ -1,9 +1,10 @@
-# 用户侧 libc 与文件写入（M6a / M6b / M6c / 阶段 25 / 阶段 26）
+# 用户侧 libc 与文件写入（M6a / M6b / M6c / 阶段 25 / 阶段 26 / 阶段 27）
 
 > 这一篇讲 `userlib/` 为什么按"能不能在主机上测"分层、`printf`/`malloc` 怎样接到
 > 系统调用上、文件写入从整文件覆盖到流式 `pwrite` 的演进，阶段 25 补全的
-> stdio/time/math/signal，以及阶段 26 的标准头/正 errno/setjmp/64 位运行时辅助
-> 函数。要加用户侧函数、改 `FILE` 流，或排查 `cp`/`grep` 的行为时读它。
+> stdio/time/math/signal、阶段 26 的标准头/正 errno/setjmp/64 位运行时辅助函数，
+> 以及阶段 27 的匿名 `mmap` 与大块 `malloc`。要加用户侧函数、改 `FILE` 流，或排查
+> `cp`/`grep`/`mmaptest` 的行为时读它。
 
 ## 用户侧 libc：分层
 
@@ -36,7 +37,8 @@
 | `process.c` | `_exit()/exit()/abort()`、`atexit()`（32 槽，`exit` 逆序跑）、`getenv()`（恒 NULL）、`system()`（恒 -1） | ❌ 要系统调用 |
 | `limits.h` / `stddef.h` | 数值边界、`offsetof`、把 `types.h` 转出来 | ✅ |
 | `alloc.c` | 区域分配器：首次适配 + 切分 + 相邻合并 + 重复释放检测、`alloc_size()` | ✅ |
-| `malloc.c` | 把 `alloc.c` 接到 `SYS_BRK` 上（按 32 KiB 扩堆）、`malloc/calloc/realloc/free/strdup` | ❌ 要 `SYS_BRK` |
+| `malloc.c` | 小块把 `alloc.c` 接到 `SYS_BRK` 堆上（按 32 KiB 扩堆）；`>=128 KiB` 走匿名 `mmap`（16 字节头、魔数 `0x4D4D4150`）；`malloc/calloc/realloc/free/strdup` | ❌ 要 `SYS_BRK`/`SYS_MMAP` |
+| `mmap.c` / `sys/mman.h` | `mmap/munmap/mprotect` 包装（`SYS_MMAP/MUNMAP/MPROTECT`）；`PROT_NONE/READ/WRITE/EXEC`、`MAP_PRIVATE/ANONYMOUS/FIXED/SHARED` | ❌ 要系统调用 |
 
 **阶段 25 补全的边界**（这些是刻意不做或做不到的，不是遗漏）：
 
@@ -204,10 +206,27 @@ Makefile 的 `-include` 原先只挂了 `$(KERNEL_OBJ:.o=.d)` 与 `$(PROG_OBJ:.o
 `syscall.h`）时 userlib 的 `.o` 不会重编，程序会静默链到旧语义——阶段 26 就出现过：
 `libctest` 的 `fopen` 失败断言仍看到负的 errno。现在三组 `.d` 全部 include。
 
+## 阶段 27：匿名 mmap 与大块 malloc
+
+- 新头 `userlib/sys/mman.h`（含 `PROT_NONE/READ/WRITE/EXEC`、`MAP_SHARED/PRIVATE/
+  FIXED/ANONYMOUS`），新包装 `userlib/mmap.c` 调 `SYS_MMAP 17`/`SYS_MUNMAP 18`/
+  `SYS_MPROTECT 19`；失败经标准 errno 返回 `MAP_FAILED`（-1）。只支持匿名私有映射，
+  `mprotect`/`munmap` 只作用于 ANON VMA。参数/越界错误是 `EINVAL`（内核 `-501`），
+  内存不足是 `ENOMEM`（`-302`）。
+- `userlib/malloc.c` 去掉固定 `HEAP_LIMIT`：`heap_extend()` 用 `sys_brk(0)` 查询当前
+  堆顶再向上扩；小块仍走 `alloc.c` 空闲链表；`size >= MMAP_THRESHOLD (128 KiB)` 时
+  用 `mmap` 直接分配 `size + 16` 向上取整的匿名区，头部 `mmap_header_t`
+  `{magic=0x4D4D4150, total, size, reserved}`，`free/realloc` 先看头部魔数和地址是否
+  落在堆段来区分两种块（`realloc` 跨阈值时拷贝旧数据、释放旧块）。这样单进程可分配
+  几十 MiB，OOM 由内核页框池如实返回。
+- `programs/mmaptest.c` 端到端覆盖：小块 realloc 跨 128 KiB 阈值、6 MiB malloc 逐页
+  写读、48 MiB 匿名 mmap、数据保持、`mprotect` 只读→恢复写、非法参数与 `MAP_FIXED`
+  的 `errno`；smoke tag 为 `mmaptest_malloc/big/protect/errors/pass`。
+
 ---
 
 相关：PE32 与 `crt0`/`argv`/`SYS_BRK` 的起点见 [07-pe32.md](07-pe32.md)；系统调用
 入口与用户指针检查见 [03-user-mode-syscalls.md](03-user-mode-syscalls.md)；文件流
 用例见 [13-testing.md](13-testing.md)；阶段 25 的实现结果在
-[roadmap/06-stages-21-25.md](../roadmap/06-stages-21-25.md) 阶段 25；阶段 26 的
-实现结果见 [roadmap/08-v2-plan.md](../roadmap/08-v2-plan.md) 阶段 26。
+[roadmap/06-stages-21-25.md](../roadmap/06-stages-21-25.md) 阶段 25；阶段 26 与阶段 27
+的实现结果见 [roadmap/08-v2-plan.md](../roadmap/08-v2-plan.md) 阶段 26/27。

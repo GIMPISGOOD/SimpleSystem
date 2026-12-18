@@ -154,6 +154,9 @@ paging_activate(kernel_directory)       切回来
 | `SYS_RENAME` | 14 | 旧路径 | 新路径 | — | 0 |
 | `SYS_TIME` | 15 | — | — | — | Unix 秒（UTC） |
 | `SYS_TICKS` | 16 | — | — | — | 开机以来的节拍 |
+| `SYS_MMAP` | 17 | 期望地址（0 = 自动） | 长度 | prot（esi=flags） | 映射地址，或负错误码 |
+| `SYS_MUNMAP` | 18 | 地址 | 长度 | — | 0，或负错误码 |
+| `SYS_MPROTECT` | 19 | 地址 | 长度 | prot | 0，或负错误码 |
 
 `SYS_OPEN` 的 flags（阶段 25 之后）是位组合：`SYS_O_RDONLY/WRONLY/RDWR` +
 `SYS_O_CREAT/TRUNC/APPEND`；裸 `1` 兼容旧的"新建/清空后写"。fd 记录
@@ -170,6 +173,20 @@ paging_activate(kernel_directory)       切回来
 M4b 之后有两种地址空间要验：pid 0 的内核地图（0–4 MiB + guard、没有用户窗口），
 以及**现造一个用户空间**再逐条探针（镜像页、镜像之后、栈、guard），最后销毁并断言
 页框一个不少地回来。后一半顺带把 `frame_alloc`/`paging_destroy_user_space` 也测了。
+
+### 阶段 27：VMA、匿名 mmap 与 COW
+
+- 用户区扩到 `0x400000`–`0x80000000`，程序镜像、堆/匿名 mmap、栈 guard、栈
+  （`0x7FFEF000` / `0x7FFF0000`–`0x80000000`）都在每进程页目录项 1–511 下。
+- `process_t` 增加 `vmas`（`vma_t *`）：`proc_spawn` 建 IMAGE+STACK，`proc_brk` 维护
+  HEAP（可收缩），`proc_mmap` 自顶向下找洞建 ANON；`release_slot` 调 `vma_destroy`
+  释放节点。VMA 节点来自低池页框支撑的 32 字节对象池，不进 `.bss`。
+- `paging_create_user_space()` 改为用 `paging_map_user/reserve_user` 建镜像页、栈预留页
+  （16 页、带写权限），页表按需分配；`paging_destroy_user_space()` 按 PTE 释放帧并归还
+  空页表。COW 页与共享页靠 `frame.c` 引用计数安全回收。
+- 堆不再固定 3.4 MiB：`PROC_HEAP_LIMIT = PROGRAM_STACK_GUARD`，由 VMA/mmap 与物理
+  页框池共同限制；`SYS_MMAP/MUNMAP/MPROTECT` 只支持匿名私有映射。
+- `paging_selftest` 后来扩到 **63** 条（VMA/COW/mprotect/OOM），M4b 时是 26 条。
 
 ---
 

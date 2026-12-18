@@ -12,6 +12,7 @@
 #include "fat16.h"
 #include "proc.h"
 #include "types.h"
+#include "vma.h"
 
 /* 进程内打开的文件：只有路径、偏移和长度。内核不缓存数据，
  * 每次 SYS_READ 都走 fs_read_at（单卷、顺序读，够用）。
@@ -34,6 +35,7 @@ typedef struct {
     uint32_t directory;      /* 这个进程的 CR3（pid 0 = 内核那份） */
     uint32_t frames;         /* 它为镜像与栈占了多少页框（ps 里显示） */
     uint32_t brk;            /* 堆末尾（0 = 还没用过堆） */
+    vma_t   *vmas;           /* 用户地址空间布局（堆/映射/栈/镜像），阶段 27 */
     int      pipe_in;        /* 标准输入接的管道号；-1 = 没有 */
     int      pipe_out;       /* 标准输出接的管道号；-1 = 控制台 */
     int      status;         /* 退出码（EXITED 时有效） */

@@ -54,7 +54,7 @@ paging_window_unmap(0);
 |----|------|------|
 | 页框池 | 768（3 MiB） | 32480（127 MiB，上限 256 MiB） |
 | 进程槽 | 8 | 16 |
-| 每进程堆 | 512 KiB | 3.4 MiB（`0x7E0000`，用户栈 guard 之下） |
+| 每进程堆 | 512 KiB | 阶段 26 前 3.4 MiB（`0x7E0000`）；阶段 27 起可到 `0x7FFEF000`，另有匿名 mmap |
 
 ## 按需分页（B2）
 
@@ -90,6 +90,16 @@ ps
 只预留）。所以内核态也会遇到预留页的 `#PF`——`paging_fault_in()` 因此不区分
 CPL，只要地址是预留区就兑现。预留位只存在于用户窗口的 PTE 上，内核别处的
 `#PF` 仍然 panic，不会被这条掩盖。
+
+### 阶段 27 之后
+
+用户区扩到 `0x400000`–`0x80000000`，堆（`0x480000` 起）与匿名 mmap 区到
+`0x7FFEF000` guard；不再有 `0x7E0000` 的固定堆上限。PTE 预留时带权限位
+（`PAGE_PROT_*`），`#PF` 兑现后保留读写权限；`PAGE_SOFT_COW` 页在写 `#PF` 时由
+`paging_cow_break()` 复制，页框引用计数（`frame_get()`/`frame_free()`）保证共享页
+不被提前回收。匿名 mmap 与堆都由每进程 VMA 记录，`munmap`/`mprotect` 只操作 ANON
+区间；LIFO 的页表在区间为空时归还低池（`paging_destroy_user_space` 与
+`paging_unmap_user_range`）。
 
 ---
 

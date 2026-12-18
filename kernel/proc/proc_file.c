@@ -266,6 +266,11 @@ int proc_fd_close(int fd)
 
 /* ------------------------------------------------------------ 堆 */
 
+static uint32_t page_up(uint32_t address)
+{
+    return (address + PAGE_BYTES - 1u) & PAGE_FRAME_MASK;
+}
+
 int proc_brk(uint32_t address)
 {
     process_t *p = proc_current;
@@ -279,18 +284,42 @@ int proc_brk(uint32_t address)
     if (address == 0) {
         return (int)p->brk;                    /* 只查询 */
     }
-    if (address < p->brk || address > PROC_HEAP_LIMIT) {
-        return -1;                             /* 不支持缩回，也不许越过上限 */
-    }
 
-    /* B2 按需分页：这里只**预留**，不分配页框。真正写到哪一页，由 #PF 兑现，
-     * 所以"malloc 了 1 MiB 但只写了 4 KiB"只占一页。 */
-    uint32_t page = (p->brk + PAGE_BYTES - 1u) & PAGE_FRAME_MASK;
-    uint32_t last = (address - 1u) & PAGE_FRAME_MASK;
+    uint32_t old_end = page_up(p->brk);
+    uint32_t new_end = page_up(address);
 
-    for (; page <= last; page += PAGE_BYTES) {
-        if (paging_reserve_user(page) != 0) {
-            return -1;                         /* 越过用户窗口，或者已经映射过 */
+    if (address > p->brk) {
+        if (new_end > PROC_HEAP_LIMIT ||
+            vma_overlaps(p->vmas, old_end, new_end)) {
+            return -1;                         /* 撞上已有映射或用户栈 guard */
+        }
+        uint32_t page = old_end;
+        for (; page < new_end; page += PAGE_BYTES) {
+            if (paging_reserve_user(page, PAGE_PROT_READ | PAGE_PROT_WRITE) != 0) {
+                paging_unmap_user_range(old_end, page);
+                return -1;
+            }
+        }
+
+        /* 堆只有一个 VMA（从 PROC_HEAP_BASE 到 new_end）；第一次扩堆时创建。 */
+        vma_t *heap = NULL;
+        for (vma_t *v = p->vmas; v != NULL; v = v->next) {
+            if (v->kind == VMA_KIND_HEAP) {
+                heap = v;
+                break;
+            }
+        }
+        if (heap != NULL) {
+            heap->end = new_end;
+        } else if (vma_add(&p->vmas, PROC_HEAP_BASE, new_end,
+                           PAGE_PROT_READ | PAGE_PROT_WRITE, VMA_KIND_HEAP) != 0) {
+            paging_unmap_user_range(old_end, new_end);
+            return -1;
+        }
+    } else if (address < p->brk) {
+        if (new_end < old_end) {
+            vma_remove_range(&p->vmas, new_end, old_end);
+            paging_unmap_user_range(new_end, old_end);
         }
     }
 

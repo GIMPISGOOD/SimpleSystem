@@ -14,11 +14,16 @@ Memory
     page tables and page directories
   * E820 RAM above 1 MiB (up to 256 MiB) is the data frame pool; it
     is reached only through the 0xF0000000 high-memory window
-  * every process has its own page directory and user page table
-  * program image 0x400000..0x480000, user stack 0x7F0000..0x800000
+  * every process has its own page directory and user page tables
+    (directory entries 1..511; PID0 has no user area)
+  * program image 0x400000..0x480000, heap and anonymous mmap area
+    0x480000..0x7FFEF000, user stack 0x7FFF0000..0x80000000
   * only the pages the image really uses are mapped (escape = #PF)
-  * stack and heap pages are reserved and faulted in on demand
-  * one guard page below each stack; everything else is unmapped
+  * stack, heap and mmap pages are reserved and faulted in on demand
+  * a 64 KiB stack plus a guard page at 0x7FFEF000 below it; VMA ranges
+    (image/stack/heap/anon) keep allocations disjoint
+  * COW pages use PAGE_SOFT_COW and per-frame reference counts; a write
+    fault copies the page
   * a #PF prints CR2, kills the program if CPL=3, halts if CPL=0
 
 Console
@@ -52,9 +57,12 @@ Userland
   * programs are PE32 images loaded at ImageBase 0x400000, found in
     /BIN (or the directories set by the shell 'path' command)
   * userlib provides crt0 (main/argv), printf, string, ctype, stdlib,
-    stdio streams, time, math (x87), signal, standard headers,
-    setjmp/longjmp, assert and positive errno codes
-  * malloc is a free-list allocator on SYS_BRK (heap at 0x480000, 512 KiB)
+    stdio streams, time, math (x87), signal, anonymous mmap/munmap/
+    mprotect, standard headers, setjmp/longjmp, assert and positive
+    errno codes
+  * malloc is a free-list allocator on SYS_BRK for small blocks (heap at
+    0x480000, grows up to the stack guard); blocks >= 128 KiB use
+    anonymous mmap with a 16-byte header (magic 0x4D4D4150)
   * int main(int argc, char **argv) and return; crt0 calls _exit, which
     runs atexit handlers
   * pipes: 'a.exe | b.exe' connects a 512-byte ring buffer
@@ -64,15 +72,17 @@ Processes
   * 16 slots: pid 0 is the shell (kernel thread), 1..15 are ring 3
   * 4 KiB kernel stack each; a switch swaps esp, CR3 and TSS.esp0
   * system calls: exit, write, open, read, close, brk, fwrite, pwrite,
-    pipe, pipe_close, read_in, seek, delete, rename, time, ticks;
-    4 fds per process, with read/write modes
+    pipe, pipe_close, read_in, seek, delete, rename, time, ticks, mmap,
+    munmap, mprotect; 4 fds per process, with read/write modes
+  * mmap/munmap/mprotect act on anonymous private VMA ranges only;
+    invalid arguments return EINVAL, allocation failure returns ENOMEM
   * x87 state is saved per process on every switch (fnsave/frstor)
   * syscall buffers are validated against the page tables, not a range
   * each process has its own window, so different programs coexist
 
 Deliberate non-goals for now
   * locks, SMP, priority scheduling
-  * swap, memory-mapped files
+  * swap, file-backed or shared memory mappings
   * journaling, more than one volume, FAT12, exFAT
 
 Why no crash consistency?

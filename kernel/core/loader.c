@@ -18,6 +18,7 @@
 #include "loader.h"
 #include "boot_info.h"
 #include "fat16.h"
+#include "frame.h"
 #include "paging.h"
 #include "program.h"
 #include "string.h"
@@ -148,38 +149,17 @@ int program_load(const char *path, uint32_t *entry)
     return 0;
 }
 
-/* [base, base + length) 是否完整落在同一条 E820 可用内存里 */
-static int range_is_usable(uint32_t base, uint32_t length)
-{
-    const boot_info_t  *info    = boot_info();
-    const e820_entry_t *entries = boot_info_e820();
-    uint64_t end = (uint64_t)base + length;
-
-    for (uint32_t i = 0; i < info->e820_count; i++) {
-        if (entries[i].type != 1) {
-            continue;
-        }
-        if ((uint64_t)base >= entries[i].base &&
-            end <= entries[i].base + entries[i].length) {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 int program_init(void)
 {
     if (boot_info()->magic != BOOT_INFO_MAGIC) {
         return -1;
     }
 
-    /* 只核对物理内存：程序窗口是**每进程**的，pid 0 的地址空间里 0x400000
-     * 本来就是空的（这是 paging 自检的第一条断言）。所以"窗口可用"这件事
-     * 改成在 proc_spawn() 里验——那里刚建好地址空间，正好有道理问它。 */
-    if (!range_is_usable(PROGRAM_BASE, PROGRAM_MAX_BYTES)) {
-        return -1;
-    }
-    if (!range_is_usable(PROGRAM_STACK_BASE, PROGRAM_STACK_BYTES)) {
+    /* 程序窗口和用户栈现在是**每进程的虚拟地址**（阶段 27 起栈在 0x7FFF0000，
+     * 不在 E820 里），所以不能再拿它们当物理地址查 E820。真正要保证的是物理
+     * 页框池存在且不是小到连一个进程镜像+栈都装不下；窗口本身的有效性仍由
+     * proc_spawn() 在新建的地址空间里验证。 */
+    if (frame_total() < 256u) {
         return -1;
     }
     return 0;

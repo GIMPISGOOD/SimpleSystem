@@ -310,6 +310,17 @@ static int syscall_dispatch(registers_t *regs)
     case SYS_TICKS:
         regs->eax = (uint32_t)handle_ticks();
         break;
+    case SYS_MMAP:
+        /* ebx = 提示地址，ecx = 长度，edx = prot，esi = flags */
+        regs->eax = (uint32_t)proc_mmap(regs->ebx, regs->ecx, regs->edx,
+                                        regs->esi);
+        break;
+    case SYS_MUNMAP:
+        regs->eax = (uint32_t)proc_munmap(regs->ebx, regs->ecx);
+        break;
+    case SYS_MPROTECT:
+        regs->eax = (uint32_t)proc_mprotect(regs->ebx, regs->ecx, regs->edx);
+        break;
     default:
         regs->eax = (uint32_t)SYS_ERR_INVALID;
         break;

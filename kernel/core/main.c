@@ -232,10 +232,10 @@ void kernel_main(void)
     }
 
     int program_status = program_init();
-    report("user program area (E820)", program_status);
+    report("user program area (frames)", program_status);
     if (program_status != 0) {
-        kprintf("       hint: the E820 map must cover the 512 KiB program window\n");
-        kprintf("             at 0x400000 and the 64 KiB user stack at 0x7F0000.\n");
+        kprintf("       hint: the E820 frame pool must provide enough free frames\n");
+        kprintf("             for the program window at 0x400000.\n");
     }
 
     /* x87 开关必须在 proc_init() 之前：proc_init 里的 fpu_init_state() 会执行

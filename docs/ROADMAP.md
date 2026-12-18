@@ -1,6 +1,6 @@
 # 路线图（索引）
 
-阶段 0–26 已全部完成。本文件只做索引；各阶段的计划、实现结果和踩过的坑拆在
+阶段 0–27 已全部完成。本文件只做索引；各阶段的计划、实现结果和踩过的坑拆在
 `docs/roadmap/` 下。当前事实（命令、内存布局、构建/测试方法、设计取舍）以
 [README.md](../README.md)、[AGENTS.md](../AGENTS.md) 和 [docs/design/](design/)
 为准，路线图里的旧快照只作历史记录。
@@ -22,7 +22,7 @@
 | [05-stages-17-20.md](roadmap/05-stages-17-20.md) | 阶段 17–20：高内存窗口、终端回看、按需分页、文件流与管道 |
 | [06-stages-21-25.md](roadmap/06-stages-21-25.md) | 阶段 21–25：管道/stdin、VBE、卷一致性、`/BIN` 与 PATH、libc 补全 |
 | [07-reference.md](roadmap/07-reference.md) | 旧附录的替代：当前事实该看哪里 |
-| [08-v2-plan.md](roadmap/08-v2-plan.md) | V2 规划（阶段 26–43，决定记录、阶段分解与阶段 26 实现结果） |
+| [08-v2-plan.md](roadmap/08-v2-plan.md) | V2 规划（阶段 26–43，决定记录、阶段分解与阶段 26–27 实现结果） |
 
 ## 相关入口
 

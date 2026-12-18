@@ -68,23 +68,30 @@ static uint32_t window_table[WINDOW_SLOTS] __attribute__((aligned(4096)));
 
 #define WINDOW_INDEX (WINDOW_BASE >> 22)
 
+/* 用户区分 511 个页目录项：1..511 覆盖 0x00400000--0x7FFFFFFF。
+ * 0x80000000 以上（除 0xF0000000 窗口）一个页表都不该有。 */
+#define USER_PD_FIRST  1u
+#define USER_PD_LAST   ((PROGRAM_STACK_TOP - 1u) >> 22)
+
 static int paging_active;
 
-/* 编译期断言：程序窗口与用户栈必须同属 PD[1]（0x400000--0x7FFFFF）。
- * 只有那样它们才能共用一张页表；若哪天上限改了而跨过 4 MiB 边界，
- * 下面的索引计算会静默映射到错误的地址。 */
-typedef char paging_user_span_check[
-    (PD_INDEX(PROGRAM_BASE) == PD_INDEX(PROGRAM_STACK_TOP - 1u)) ? 1 : -1];
+/* 编译期断言：用户区必须从页目录 1 开始、到 511 结束（2 GiB 上界），并且
+ * 程序/栈/guard 都页对齐；否则下面的索引计算会静默映射到错误地址。 */
+typedef char paging_user_top_check[
+    (PD_INDEX(PROGRAM_BASE) == USER_PD_FIRST &&
+     PD_INDEX(PROGRAM_STACK_TOP - 1u) == USER_PD_LAST &&
+     USER_PD_LAST == 511u) ? 1 : -1];
 
-/* 编译期断言：两段用户区都必须按页对齐，否则第一段会盖住前一页 */
 typedef char paging_user_align_check[
     ((PROGRAM_BASE % PAGE_BYTES) == 0u &&
      (PROGRAM_STACK_BASE % PAGE_BYTES) == 0u &&
-     (PROGRAM_STACK_TOP % PAGE_BYTES) == 0u) ? 1 : -1];
+     (PROGRAM_STACK_TOP % PAGE_BYTES) == 0u &&
+     (PROGRAM_STACK_GUARD % PAGE_BYTES) == 0u) ? 1 : -1];
 
-/* 用户栈下界必须留得出一页 guard */
+/* 栈下方必须留得出一页 guard，且 guard 不能和栈顶重叠 */
 typedef char paging_user_guard_check[
-    ((PROGRAM_STACK_BASE - PROGRAM_BASE) >= PAGE_BYTES) ? 1 : -1];
+    ((PROGRAM_STACK_BASE - PROGRAM_STACK_GUARD) == PAGE_BYTES &&
+     (PROGRAM_STACK_GUARD > PROGRAM_BASE)) ? 1 : -1];
 
 /* ------------------------------------------------------------ 建表 */
 
@@ -98,14 +105,79 @@ static void map_run(uint32_t *table, uint32_t base, uint32_t first, uint32_t las
     }
 }
 
-static uint32_t user_stack_first(void)
+/* 在页目录 pd 里找 address 对应的 PTE（create=1 时按需从低池分配一张用户
+ * 页表）。address 必须在用户区 [PROGRAM_BASE, PROGRAM_STACK_TOP) 内；内核区、
+ * guard 与保留的 0x80000000 以上都返回 NULL。 */
+static uint32_t *user_entry_in(uint32_t *pd, uint32_t address, int create)
 {
-    return (PROGRAM_STACK_BASE - PROGRAM_BASE) / PAGE_BYTES;
+    uint32_t pd_index;
+    uint32_t pde;
+    uint32_t pt_phys;
+
+    if (address < PROGRAM_BASE || address >= PROGRAM_STACK_TOP) {
+        return NULL;
+    }
+    pd_index = PD_INDEX(address);
+    if (pd_index < USER_PD_FIRST || pd_index > USER_PD_LAST) {
+        return NULL;
+    }
+    pde = pd[pd_index];
+    if ((pde & PAGE_PRESENT) == 0) {
+        if (!create) {
+            return NULL;
+        }
+        pt_phys = frame_alloc_low();
+        if (pt_phys == 0) {
+            return NULL;
+        }
+        memset((void *)(uintptr_t)pt_phys, 0, PAGE_BYTES);
+        pd[pd_index] = pt_phys | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+        pde = pd[pd_index];
+    }
+    if ((pde & PAGE_USER) == 0 || (pde & PAGE_SIZE_4M) != 0) {
+        return NULL;
+    }
+    return (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK) + PT_INDEX(address);
 }
 
-static uint32_t user_stack_last(void)
+static const uint32_t *active_directory(void);
+
+static uint32_t *active_pd(void)
 {
-    return (PROGRAM_STACK_TOP - PROGRAM_BASE) / PAGE_BYTES - 1u;
+    return (uint32_t *)(uintptr_t)active_directory();
+}
+
+static uint32_t *user_entry(uint32_t address, int create)
+{
+    return user_entry_in(active_pd(), address, create);
+}
+
+/* 预留页的 PTE：PRESENT=0；PROT_NONE 清 USER；可写时置 WRITE。 */
+static uint32_t reserved_flags(uint32_t prot)
+{
+    uint32_t flags = PAGE_SOFT_RESERVED;
+
+    if ((prot & (PAGE_PROT_READ | PAGE_PROT_WRITE | PAGE_PROT_EXEC)) != 0) {
+        flags |= PAGE_USER;
+    }
+    if ((prot & PAGE_PROT_WRITE) != 0) {
+        flags |= PAGE_WRITE;
+    }
+    return flags;
+}
+
+/* present 页的 PTE（不含帧地址）：同样按 prot 决定 U/W；PROT_NONE 只给内核。 */
+static uint32_t present_flags(uint32_t prot)
+{
+    uint32_t flags = PAGE_PRESENT;
+
+    if ((prot & (PAGE_PROT_READ | PAGE_PROT_WRITE | PAGE_PROT_EXEC)) != 0) {
+        flags |= PAGE_USER;
+    }
+    if ((prot & PAGE_PROT_WRITE) != 0) {
+        flags |= PAGE_WRITE;
+    }
+    return flags;
 }
 
 static void build_tables(void)
@@ -123,9 +195,10 @@ static void build_tables(void)
     map_run(kernel_table, 0, guard_index + 1u, KERNEL_MAP_LIMIT / PAGE_BYTES - 1u,
             supervisor);
 
-    /* 页目录只装 0 号项（内核区）。1 号项（0x400000--0x7FFFFF）留给用户进程：
-     * pid 0 自己**没有**用户窗口，每进程的页表由 paging_create_user_space() 建。
-     * 其余 1022 项全为零 —— 任何别的地址都没有页表，访问即 #PF。 */
+    /* 页目录只装 0 号项（内核区）。1..511 号项（0x00400000--0x7FFFFFFF）
+     * 留给用户进程：pid 0 自己**没有**用户窗口，每进程的页表由
+     * paging_create_user_space() 按需建。其余项全为零 —— 任何别的地址都
+     * 没有页表，访问即 #PF。 */
     page_directory[0] = (uint32_t)(uintptr_t)kernel_table | PAGE_PRESENT | PAGE_WRITE;
 
     /* 高内存窗口：4 MiB 的 VA 对应 1024 个可换的物理页。初始全部不映射。 */
@@ -145,8 +218,17 @@ static int tables_sane(void)
         return 0;                                  /* 内核区不能给用户 */
     }
 
-    if (page_directory[1] != 0) {
-        return 0;                                  /* pid 0 不该有用户窗口 */
+    /* pid 0 不该有任何用户页表；PD[512..] 除窗口外也必须为空。 */
+    for (uint32_t index = 1; index < 1024u; index++) {
+        if (index == WINDOW_INDEX) {
+            if ((page_directory[index] & (PAGE_PRESENT | PAGE_USER)) != PAGE_PRESENT) {
+                return 0;
+            }
+            continue;
+        }
+        if (page_directory[index] != 0) {
+            return 0;
+        }
     }
 
     if (kernel_table[0] != (0u | PAGE_PRESENT | PAGE_WRITE)) {
@@ -300,76 +382,149 @@ void paging_window_unmap(uint32_t slot)
     invalidate_page(WINDOW_BASE + slot * PAGE_BYTES);
 }
 
-int paging_map_user(uint32_t address, uint32_t frame)
+int paging_map_user(uint32_t address, uint32_t frame, uint32_t prot)
 {
-    const uint32_t *pd = active_directory();
-    uint32_t pde = pd[1];
-    uint32_t *pt;
-    uint32_t index;
+    uint32_t *pte = user_entry(address, 1);
 
-    if (address < PROGRAM_BASE || address >= PROGRAM_STACK_BASE) {
-        return -1;                             /* 只有 4--8 MiB 那一段是用户区 */
-    }
-    if ((pde & PAGE_PRESENT) == 0 || (pde & PAGE_USER) == 0 ||
-        (pde & PAGE_SIZE_4M) != 0) {
+    if (pte == NULL || (frame & (PAGE_BYTES - 1u)) != 0u) {
         return -1;
     }
-
-    pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
-    index = PT_INDEX(address);
-    if ((pt[index] & PAGE_PRESENT) != 0) {
-        return -1;                             /* 已经映射过了 */
+    if (*pte != 0) {
+        return -1;                             /* 已经映射/预留过了 */
     }
-
-    pt[index] = (frame & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    *pte = (frame & PAGE_FRAME_MASK) | present_flags(prot);
     invalidate_page(address);
     return 0;
 }
 
-int paging_reserve_user(uint32_t address)
+int paging_reserve_user(uint32_t address, uint32_t prot)
 {
-    const uint32_t *pd = active_directory();
-    uint32_t pde = pd[1];
-    uint32_t *pt;
-    uint32_t index;
+    uint32_t *pte = user_entry(address, 1);
 
-    if (address < PROGRAM_BASE || address >= PROGRAM_STACK_TOP) {
-        return -1;                             /* 整个用户窗口：程序 + 堆 + 栈 */
-    }
-    if ((pde & PAGE_PRESENT) == 0 || (pde & PAGE_USER) == 0 ||
-        (pde & PAGE_SIZE_4M) != 0) {
+    if (pte == NULL) {
         return -1;
     }
-    pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
-    index = PT_INDEX(address);
-    if ((pt[index] & PAGE_PRESENT) != 0) {
-        return -1;                             /* 已经映射了，不用预留 */
+    if (*pte != 0) {
+        return -1;                             /* 已经映射/预留过了 */
     }
-    pt[index] = PAGE_SOFT_RESERVED | PAGE_USER;
+    *pte = reserved_flags(prot);
     invalidate_page(address);
     return 0;
+}
+
+int paging_map_cow_user(uint32_t address, uint32_t frame)
+{
+    uint32_t *pte;
+    uint32_t value;
+
+    if ((frame & (PAGE_BYTES - 1u)) != 0u || !frame_get(frame)) {
+        return -1;
+    }
+    pte = user_entry(address, 1);
+    if (pte == NULL || *pte != 0) {
+        frame_free(frame);
+        return -1;
+    }
+    value = (frame & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_USER | PAGE_SOFT_COW;
+    *pte = value;
+    invalidate_page(address);
+    return 0;
+}
+
+int paging_protect_cow(uint32_t address)
+{
+    uint32_t *pte = user_entry(address, 0);
+    uint32_t entry;
+    uint32_t frame;
+
+    if (pte == NULL) {
+        return -1;
+    }
+    entry = *pte;
+    if ((entry & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER) ||
+        (entry & PAGE_SOFT_COW) != 0) {
+        return -1;
+    }
+    frame = entry & PAGE_FRAME_MASK;
+    if (frame_refcount(frame) <= 1u) {
+        return -1;                             /* 没共享的页不需要 COW */
+    }
+    *pte = (entry & ~PAGE_WRITE) | PAGE_SOFT_COW;
+    invalidate_page(address);
+    return 0;
+}
+
+int paging_cow_break(uint32_t address)
+{
+    uint32_t *pte = user_entry(address, 0);
+    uint32_t entry;
+    uint32_t frame;
+    uint32_t refs;
+    uint32_t fresh;
+    void *old_window;
+    void *new_window;
+
+    if (pte == NULL) {
+        return 0;
+    }
+    entry = *pte;
+    if ((entry & (PAGE_PRESENT | PAGE_USER | PAGE_SOFT_COW)) !=
+        (PAGE_PRESENT | PAGE_USER | PAGE_SOFT_COW)) {
+        return 0;
+    }
+    frame = entry & PAGE_FRAME_MASK;
+    refs = frame_refcount(frame);
+    if (refs <= 1u) {
+        /* 只剩这一份映射了：不用复制，直接把只读的 COW 页升级成可写。 */
+        *pte = (entry & ~(PAGE_SOFT_COW | PAGE_WRITE)) | PAGE_WRITE;
+        invalidate_page(address);
+        return 1;
+    }
+
+    fresh = frame_alloc();
+    if (fresh == 0) {
+        return 0;
+    }
+    old_window = paging_window_map(1, frame);
+    new_window = paging_window_map(0, fresh);
+    if (old_window == NULL || new_window == NULL) {
+        if (old_window != NULL) {
+            paging_window_unmap(1);
+        }
+        if (new_window != NULL) {
+            paging_window_unmap(0);
+        }
+        frame_free(fresh);
+        return 0;
+    }
+    memcpy(new_window, old_window, PAGE_BYTES);
+    paging_window_unmap(0);
+    paging_window_unmap(1);
+
+    frame_free(frame);                         /* 放弃旧页的一个引用（别的映射还在） */
+    *pte = (fresh & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_USER | PAGE_WRITE;
+    invalidate_page(address);
+    return 1;
 }
 
 /* 按需分页的核心：检查 PTE，如果是预留区就兑现成真页框。
  * 返回 1 = 已处理（调用者重试那条指令）；0 = 不是预留区，交给上层报错。 */
 int paging_fault_in(uint32_t address)
 {
-    const uint32_t *pd = active_directory();
-    uint32_t pde = pd[1];
-    uint32_t *pt;
-    uint32_t index;
+    uint32_t *pte = user_entry(address, 0);
+    uint32_t entry;
     uint32_t frame;
 
-    if (address < PROGRAM_BASE || address >= PROGRAM_STACK_TOP) {
-        return 0;                              /* 整个用户窗口：程序 + 堆 + 栈 */
-    }
-    if ((pde & PAGE_PRESENT) == 0 || (pde & PAGE_SIZE_4M) != 0) {
+    if (pte == NULL) {
         return 0;
     }
-    pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
-    index = PT_INDEX(address);
-    if ((pt[index] & (PAGE_PRESENT | PAGE_SOFT_RESERVED)) != PAGE_SOFT_RESERVED) {
+    entry = *pte;
+    if ((entry & (PAGE_PRESENT | PAGE_SOFT_RESERVED)) != PAGE_SOFT_RESERVED) {
         return 0;                              /* 没预留过：这是真的越界/野指针 */
+    }
+    /* 预留但 PROT_NONE（没有 USER 位）：页不兑现，交给上层按真错误处理。 */
+    if ((entry & PAGE_USER) == 0) {
+        return 0;
     }
 
     frame = frame_alloc();
@@ -379,9 +534,124 @@ int paging_fault_in(uint32_t address)
     memset(paging_window_map(0, frame), 0, PAGE_BYTES);
     paging_window_unmap(0);
 
-    pt[index] = frame | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
+    /* 保留预留页是否可写：堆/栈预留时写了 WRITE，PAGE_PROT_WRITE 之外的读页
+     * 兑现后也不该突然变得可写。 */
+    *pte = (frame & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_USER |
+           (entry & PAGE_WRITE);
     invalidate_page(address);
     return 1;
+}
+
+/* 批量设置一个页区的权限。调用者（mprotect）已经用 VMA 保证覆盖；
+ * 这里碰到 PTE 为 0（未映射）就失败，不主动造页。 */
+int paging_protect_user_range(uint32_t start, uint32_t end, uint32_t prot)
+{
+    if ((start & (PAGE_BYTES - 1u)) != 0u || (end & (PAGE_BYTES - 1u)) != 0u ||
+        start > end) {
+        return -1;
+    }
+    if (start < PROGRAM_BASE || end > PROGRAM_STACK_TOP) {
+        return -1;
+    }
+
+    int want_user = (prot & (PAGE_PROT_READ | PAGE_PROT_WRITE | PAGE_PROT_EXEC)) != 0;
+    int want_write = (prot & PAGE_PROT_WRITE) != 0;
+
+    for (uint32_t page = start; page < end; page += PAGE_BYTES) {
+        uint32_t *pte = user_entry(page, 0);
+        uint32_t entry;
+        uint32_t value;
+
+        if (pte == NULL) {
+            return -1;
+        }
+        entry = *pte;
+        if (entry == 0) {
+            return -1;
+        }
+        if ((entry & PAGE_PRESENT) != 0) {
+            value = entry;
+            if (want_user) {
+                value |= PAGE_USER;
+            } else {
+                value &= ~PAGE_USER;
+            }
+            if (!want_write) {
+                value &= ~(PAGE_WRITE | PAGE_SOFT_COW);
+            } else if ((entry & PAGE_SOFT_COW) != 0 ||
+                       frame_refcount(entry & PAGE_FRAME_MASK) > 1u) {
+                value |= PAGE_SOFT_COW;
+                value &= ~PAGE_WRITE;
+            } else {
+                value &= ~PAGE_SOFT_COW;
+                value |= PAGE_WRITE;
+            }
+        } else if ((entry & PAGE_SOFT_RESERVED) != 0) {
+            value = PAGE_SOFT_RESERVED |
+                    (want_user ? PAGE_USER : 0u) |
+                    (want_write ? PAGE_WRITE : 0u);
+        } else {
+            return -1;
+        }
+        if (value != entry) {
+            *pte = value;
+            invalidate_page(page);
+        }
+    }
+    return 0;
+}
+
+static int table_empty(const uint32_t *pt)
+{
+    for (uint32_t index = 0; index < 1024u; index++) {
+        if (pt[index] != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void paging_unmap_user_range(uint32_t start, uint32_t end)
+{
+    if ((start & (PAGE_BYTES - 1u)) != 0u || (end & (PAGE_BYTES - 1u)) != 0u ||
+        start >= end) {
+        return;
+    }
+    if (start < PROGRAM_BASE || end > PROGRAM_STACK_TOP) {
+        return;
+    }
+
+    uint32_t *pd = active_pd();
+
+    for (uint32_t page = start; page < end; page += PAGE_BYTES) {
+        uint32_t pd_index = PD_INDEX(page);
+        uint32_t pde = pd[pd_index];
+        uint32_t *pt;
+        uint32_t index;
+        uint32_t entry;
+
+        if (pd_index < USER_PD_FIRST || pd_index > USER_PD_LAST ||
+            (pde & PAGE_PRESENT) == 0 || (pde & PAGE_USER) == 0 ||
+            (pde & PAGE_SIZE_4M) != 0) {
+            continue;
+        }
+        pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
+        index = PT_INDEX(page);
+        entry = pt[index];
+        if (entry == 0) {
+            continue;
+        }
+        if ((entry & PAGE_PRESENT) != 0) {
+            frame_free(entry & PAGE_FRAME_MASK);
+        }
+        pt[index] = 0;
+        invalidate_page(page);
+
+        if (table_empty(pt)) {
+            pd[pd_index] = 0;
+            frame_free(pde & PAGE_FRAME_MASK);
+        }
+    }
 }
 
 uint32_t paging_kernel_directory(void)
@@ -398,61 +668,60 @@ void paging_activate(uint32_t directory)
 
 int paging_create_user_space(uint32_t image_bytes, uint32_t *directory)
 {
-    const uint32_t user = PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
-    /* 页目录与页表必须住在恒等映射区（< 4 MiB）：内核直接把它们当指针写 */
-    uint32_t pd_phys = frame_alloc_low();
-    uint32_t pt_phys = frame_alloc_low();
+    uint32_t pd_phys;
     uint32_t *pd;
-    uint32_t *pt;
     uint32_t image_pages;
     uint32_t index;
-
-    if (pd_phys == 0 || pt_phys == 0) {
-        if (pd_phys != 0) {
-            frame_free(pd_phys);
-        }
-        if (pt_phys != 0) {
-            frame_free(pt_phys);
-        }
-        return -1;
-    }
 
     if (image_bytes == 0) {
         image_bytes = 1;
     }
     image_pages = (image_bytes + PAGE_BYTES - 1u) / PAGE_BYTES;
     if (image_pages > PROGRAM_MAX_BYTES / PAGE_BYTES) {
-        frame_free(pd_phys);
-        frame_free(pt_phys);
         return -1;
     }
 
-    /* 页框的物理地址 == 虚拟地址，所以可以直接清零（恒等映射的用处）。 */
+    /* 页目录与页表必须住在恒等映射区（< 4 MiB）：内核直接把它们当指针写 */
+    pd_phys = frame_alloc_low();
+    if (pd_phys == 0) {
+        return -1;
+    }
     pd = (uint32_t *)(uintptr_t)pd_phys;
-    pt = (uint32_t *)(uintptr_t)pt_phys;
     memset(pd, 0, PAGE_BYTES);
-    memset(pt, 0, PAGE_BYTES);
-
     pd[0] = page_directory[0];                 /* 内核区：与 pid 0 共用一个页表 */
     pd[WINDOW_INDEX] = page_directory[WINDOW_INDEX];   /* 高内存窗口也共用 */
-    pd[1] = pt_phys | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
 
-    /* 程序镜像：只映射文件真正占用的页。窗口里其余部分保持未映射，
-     * 所以"程序跑到自己镜像之外"会立刻 #PF，而不是静静读到零。 */
+    /* 程序镜像：只映射文件真正占用的页。用户页表在 user_entry_in() 里按需
+     * 分配；镜像跨过 4 MiB 边界时会用到第二张表。 */
     for (index = 0; index < image_pages; index++) {
+        uint32_t address = PROGRAM_BASE + index * PAGE_BYTES;
         uint32_t frame = frame_alloc();
+        uint32_t *pte;
+
         if (frame == 0) {
             paging_destroy_user_space(pd_phys);
             return -1;
         }
-        pt[index] = frame | user;
+        pte = user_entry_in(pd, address, 1);
+        if (pte == NULL) {
+            frame_free(frame);
+            paging_destroy_user_space(pd_phys);
+            return -1;
+        }
+        *pte = (frame & PAGE_FRAME_MASK) | PAGE_PRESENT | PAGE_WRITE | PAGE_USER;
         memset(paging_window_map(0, frame), 0, PAGE_BYTES);
     }
 
     /* 用户栈：16 页，独立于镜像；下面那一页不映射 = 栈溢出 guard。
      * B2 之后只**预留**不分配：真正压到哪页，由 #PF 兑现（16 页 -> 常常只用 1 页）。 */
-    for (index = user_stack_first(); index <= user_stack_last(); index++) {
-        pt[index] = PAGE_SOFT_RESERVED | PAGE_USER;
+    for (uint32_t address = PROGRAM_STACK_BASE; address < PROGRAM_STACK_TOP;
+         address += PAGE_BYTES) {
+        uint32_t *pte = user_entry_in(pd, address, 1);
+        if (pte == NULL) {
+            paging_destroy_user_space(pd_phys);
+            return -1;
+        }
+        *pte = reserved_flags(PAGE_PROT_READ | PAGE_PROT_WRITE);
     }
     paging_window_unmap(0);
 
@@ -463,14 +732,17 @@ int paging_create_user_space(uint32_t image_bytes, uint32_t *directory)
 void paging_destroy_user_space(uint32_t directory)
 {
     uint32_t *pd = (uint32_t *)(uintptr_t)(directory & PAGE_FRAME_MASK);
-    uint32_t pde;
 
     if (directory == 0 || directory == paging_kernel_directory()) {
         return;                                /* 内核那份不归这里管 */
     }
-    pde = pd[1];
-    if ((pde & PAGE_PRESENT) != 0 && (pde & PAGE_USER) != 0 &&
-        (pde & PAGE_SIZE_4M) == 0) {
+    for (uint32_t pd_index = USER_PD_FIRST; pd_index <= USER_PD_LAST; pd_index++) {
+        uint32_t pde = pd[pd_index];
+
+        if ((pde & PAGE_PRESENT) == 0 || (pde & PAGE_USER) == 0 ||
+            (pde & PAGE_SIZE_4M) != 0) {
+            continue;
+        }
         uint32_t *pt = (uint32_t *)(uintptr_t)(pde & PAGE_FRAME_MASK);
         for (uint32_t index = 0; index < 1024u; index++) {
             if ((pt[index] & PAGE_PRESENT) != 0) {
@@ -478,14 +750,13 @@ void paging_destroy_user_space(uint32_t directory)
             }
         }
         frame_free((uint32_t)(uintptr_t)pt);
+        pd[pd_index] = 0;
     }
     frame_free(directory);
 }
 
 int paging_user_range_ok(uint32_t address, uint32_t length, int need_write)
 {
-    const uint32_t required = PAGE_PRESENT | PAGE_USER |
-                              (need_write ? PAGE_WRITE : 0u);
     uint32_t page;
     uint32_t last;
 
@@ -509,14 +780,24 @@ int paging_user_range_ok(uint32_t address, uint32_t length, int need_write)
         if (!raw_entry(page, &entry)) {
             return 0;
         }
-        /* 预留页（只有软件位、没有 present）也是合法缓冲：内核写它之前
-         * #PF 会先把它兑现成真页框。 */
-        if ((entry & PAGE_SOFT_RESERVED) != 0 && (entry & PAGE_PRESENT) == 0) {
+        if ((entry & PAGE_PRESENT) == 0 && (entry & PAGE_SOFT_RESERVED) != 0) {
+            /* 预留页（只有软件位、没有 present）也是合法缓冲：内核写它之前
+             * #PF 会先把它兑现成真页框。PROT_NONE 的预留页没有 USER，不算。 */
             if ((entry & PAGE_USER) == 0) {
                 return 0;
             }
-        } else if ((entry & required) != required) {
-            return 0;
+            if (need_write && (entry & PAGE_WRITE) == 0) {
+                return 0;
+            }
+        } else {
+            if ((entry & (PAGE_PRESENT | PAGE_USER)) != (PAGE_PRESENT | PAGE_USER)) {
+                return 0;
+            }
+            /* COW 只读页对用户来说是可写的：写故障会先复制再放行。 */
+            if (need_write && (entry & PAGE_WRITE) == 0 &&
+                (entry & PAGE_SOFT_COW) == 0) {
+                return 0;
+            }
         }
         if (page >= last) {
             return 1;
@@ -557,10 +838,17 @@ static uint32_t page_flags(uint32_t address)
     return flags;
 }
 
+static void report_run(uint32_t start, uint32_t end, uint32_t flags)
+{
+    uint32_t pages = (end - start) / PAGE_BYTES;
+
+    kprintf("  0x%08x-0x%08x  ", start, end);
+    console_write_padded(flags_text(flags), 16);
+    kprintf("%5u %s\n", pages, (pages == 1) ? "page " : "pages");
+}
+
 void paging_report(void)
 {
-    /* 内核只用到 8 MiB 以内的地址，扫这一段就够；再上面一个页表都没有 */
-    const uint32_t limit = 8u * 1024u * 1024u;
     uint32_t start = 0;
 
     kprintf("paging: CR3=0x%08x  CR0=0x%08x  (PG=%u, WP=%u)\n",
@@ -568,34 +856,68 @@ void paging_report(void)
             (read_cr0() & CR0_PG) ? 1u : 0u,
             (read_cr0() & CR0_WP) ? 1u : 0u);
 
-    while (start < limit) {
+    /* 内核区 0--4 MiB 逐页报告（guard 页必须显示 not mapped）。 */
+    while (start < KERNEL_MAP_LIMIT) {
         uint32_t flags = page_flags(start);
         uint32_t end   = start + PAGE_BYTES;
 
-        while (end < limit && page_flags(end) == flags) {
+        while (end < KERNEL_MAP_LIMIT && page_flags(end) == flags) {
             end += PAGE_BYTES;
         }
-        kprintf("  0x%08x-0x%08x  ", start, end);
-        console_write_padded(flags_text(flags), 16);
-        uint32_t pages = (end - start) / PAGE_BYTES;
-        kprintf("%5u %s\n", pages, (pages == 1) ? "page " : "pages");
+        report_run(start, end, flags);
         start = end;
     }
 
-    /* 8 MiB 以上应当一个页表都没有。真有的话就是有人在 init 之后动了页目录，
-     * 这种"悄悄多映射了一段"的事必须说出来，而不是让它藏在扫描范围之外。 */
+    /* 用户区 0x00400000--0x80000000：页目录项为 0 的部分合成一段 not mapped；
+     * 只有真正有页表的 4 MiB 段才逐页展开（每进程按需建表，通常只有一两张）。 */
+    const uint32_t *pd = active_directory();
+    uint32_t unmapped_start = 0;
+
+    for (uint32_t pd_index = USER_PD_FIRST; pd_index <= USER_PD_LAST; pd_index++) {
+        uint32_t base = pd_index << 22;
+        uint32_t pde = pd[pd_index];
+
+        if (pde == 0) {
+            if (unmapped_start == 0) {
+                unmapped_start = base;
+            }
+            continue;
+        }
+        if (unmapped_start != 0) {
+            report_run(unmapped_start, base, 0);
+            unmapped_start = 0;
+        }
+        uint32_t end = base + PAGE_BYTES;
+        uint32_t flags = page_flags(base);
+        while (end < base + (1024u * PAGE_BYTES)) {
+            uint32_t next = page_flags(end);
+            if (next != flags) {
+                report_run(base, end, flags);
+                base = end;
+                flags = next;
+            }
+            end += PAGE_BYTES;
+        }
+        report_run(base, end, flags);
+    }
+    if (unmapped_start != 0) {
+        report_run(unmapped_start, PROGRAM_STACK_TOP, 0);
+    }
+
+    /* 0x80000000 以上除窗口外应当一个页表都没有。真有的话就是有人在 init 之后
+     * 动了页目录，这种"悄悄多映射了一段"的事必须说出来。 */
     uint32_t extra = 0;
-    for (uint32_t index = PD_INDEX(limit); index < 1024u; index++) {
+    for (uint32_t index = PD_INDEX(PROGRAM_STACK_TOP); index < 1024u; index++) {
         if (index == WINDOW_INDEX) {
             continue;                          /* 高内存窗口是常驻的，不算异常 */
         }
-        if (page_directory[index] != 0) {
+        if (pd[index] != 0) {
             extra++;
         }
     }
     if (extra != 0) {
-        kprintf("  WARNING: %u page-directory entries above 8 MiB are set\n", extra);
+        kprintf("  WARNING: %u page-directory entries above 0x80000000 are set\n", extra);
     } else {
-        kprintf("  above 0x%08x: no page tables at all\n", limit);
+        kprintf("  above 0x%08x: no page tables at all\n", PROGRAM_STACK_TOP);
     }
 }
