@@ -12,8 +12,14 @@
  * 不能漏掉 errors.c）；printf.c、file*.c、malloc.c、process.c、timesys.c、
  * math*.c、signal.c 建立在 int 0x80 或 x87 之上，只能在 QEMU 里验。
  *
+ * 阶段 26：新增标准头文件入口（<stdio.h>/<stdlib.h>/<string.h>/<ctype.h>/
+ * <time.h>/<math.h>/<signal.h>/<stdint.h>/<stdbool.h>/<stdarg.h>/<setjmp.h>/
+ * <assert.h>）。每个标准头都转到本文件，所以 `#include <stdio.h>` 与
+ * `#include "userlib.h"` 看到的是同一套声明；旧程序不必改源码。
+ *
  * 与 C 标准库的差异（有意为之）：
- *   - 错误码是负数：`errno` 存的是内核返回的负数，E* 宏也是负数（见 errno.h）；
+ *   - 内核错误码仍是负数（ULIB_ERR_*），但 `errno` 改为标准正数：系统调用
+ *     包装层失败时把负内核码转成正 errno（见 errors.h / errno.h）；
  *   - FILE 来自一个 4 槽的静态池（stdin/stdout/stderr 是三个额外静态对象）；
  *   - printf 支持 %d %i %u %x %X %c %s %p %%，`l` 长度、宽度、`0`/`-` 填充；
  *     没有精度、浮点、%n；
@@ -28,12 +34,10 @@
 #include "errno.h"
 #include "limits.h"
 #include "stddef.h"
-
-/* 没有 <stdarg.h>：直接用编译器的内建类型。这样程序里也能写自己的可变参数函数。 */
-typedef __builtin_va_list va_list;
-#define va_start(ap, last) __builtin_va_start(ap, last)
-#define va_arg(ap, type)   __builtin_va_arg(ap, type)
-#define va_end(ap)         __builtin_va_end(ap)
+#include "stdarg.h"
+#include "stdint.h"
+#include "stdbool.h"
+#include "setjmp.h"
 
 /* ---- string.c（纯函数，主机侧有单元测试）---- */
 void  *memset(void *dst, int value, size_t count);

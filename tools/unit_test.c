@@ -23,6 +23,21 @@ extern int printf(const char *format, ...);
 #include "syscall.h"
 #include "path.h"
 
+/* runtime64.c 提供的编译器辅助符号（不属于 libc 公开头文件，单测直接声明）。 */
+extern uint64_t __udivmoddi4(uint64_t num, uint64_t den, uint64_t *rem);
+extern uint64_t __udivdi3(uint64_t num, uint64_t den);
+extern uint64_t __umoddi3(uint64_t num, uint64_t den);
+extern int64_t __divdi3(int64_t num, int64_t den);
+extern int64_t __moddi3(int64_t num, int64_t den);
+extern double __floatdidf(int64_t value);
+extern double __floatundidf(uint64_t value);
+extern float __floatdisf(int64_t value);
+extern float __floatundisf(uint64_t value);
+extern int64_t __fixdfdi(double value);
+extern uint64_t __fixunsdfdi(double value);
+extern int64_t __fixsfdi(float value);
+extern uint64_t __fixunssfdi(float value);
+
 static int failures;
 static int checks;
 
@@ -502,22 +517,183 @@ static void test_errors_lib(void)
     check(ULIB_ERR_FORMAT == PROG_ERR_FORMAT, "ULIB_ERR_FORMAT mirrors the kernel");
 
     check(strcmp(strerror(ULIB_ERR_NOT_FOUND), "no such file or directory") == 0,
-          "strerror for a missing file");
-    check(strcmp(strerror(101), "no such file or directory") == 0,
-          "strerror accepts positive codes too");
+          "strerror for a negative kernel code");
+    check(strcmp(strerror(ENOENT), "no such file or directory") == 0,
+          "strerror for standard positive errno");
+    check(strcmp(strerror(9999), "unknown error") == 0,
+          "strerror rejects bare numbers that are not standard errno");
     check(strcmp(strerror(ULIB_ERR_INVALID), "invalid system call") == 0,
           "system call errors have their own text");
-    check(strcmp(strerror(ULIB_ERR_NO_SLOT), "process table full") == 0,
-          "process errors have their own text");
+    check(strcmp(strerror(ULIB_ERR_NO_SLOT), "resource temporarily unavailable") == 0,
+          "process errors map to standard wording");
     check(strcmp(strerror(0), "success") == 0, "strerror(0)");
     check(strcmp(strerror(-9999), "unknown error") == 0, "strerror falls back");
+
+    /* 负内核码 -> 正 errno 的完整对照表；反方向除 LOAD 的歧义外应往返 */
+    {
+        static const struct { int kernel; int standard; } pairs[] = {
+            { ULIB_ERR_NOT_FOUND, ENOENT },
+            { ULIB_ERR_IS_DIR, EISDIR },
+            { ULIB_ERR_NO_SPACE, ENOSPC },
+            { ULIB_ERR_IO, EIO },
+            { ULIB_ERR_BAD_NAME, ENAMETOOLONG },
+            { ULIB_ERR_NOT_MOUNTED, ENODEV },
+            { ULIB_ERR_ACCESS, EACCES },
+            { ULIB_ERR_EXISTS, EEXIST },
+            { ULIB_ERR_NOT_EMPTY, ENOTEMPTY },
+            { ULIB_ERR_NOT_DIR, ENOTDIR },
+            { ULIB_ERR_READONLY_DIR, EROFS },
+            { ULIB_ERR_INVALID, ENOSYS },
+            { ULIB_ERR_FAULT, EFAULT },
+            { ULIB_ERR_NO_FD, EMFILE },
+            { ULIB_ERR_NO_SLOT, EAGAIN },
+            { ULIB_ERR_NO_MEMORY, ENOMEM },
+            { ULIB_ERR_PROC_NO_FD, EBADF },
+            { ULIB_ERR_FORMAT, ENOEXEC },
+            { ULIB_ERR_INVAL, EINVAL },
+            { ULIB_ERR_RANGE, ERANGE },
+            { ULIB_ERR_DOMAIN, EDOM },
+        };
+        size_t index;
+
+        check(ENOENT > 0 && EINVAL > 0 && ENOSYS > 0 && EIO > 0,
+              "standard errno macros are positive");
+        check(ULIB_ERR_NOT_FOUND < 0 && ULIB_ERR_INVALID < 0,
+              "kernel error mirrors stay negative");
+        for (index = 0; index < sizeof(pairs) / sizeof(pairs[0]); index++) {
+            check(ulib_errno_from_kernel(pairs[index].kernel) == pairs[index].standard,
+                  "kernel code converts to standard errno");
+            check(ulib_kernel_from_errno(pairs[index].standard) == pairs[index].kernel,
+                  "standard errno converts back to kernel code");
+        }
+        check(ulib_errno_from_kernel(ULIB_ERR_LOAD) == ENOEXEC,
+              "load failures map to ENOEXEC");
+        check(ulib_errno_from_kernel(0) == 0 && ulib_errno_from_kernel(-9999) == 0,
+              "unknown kernel codes map to 0");
+        check(ulib_errno_from_kernel(ENOENT) == 0,
+              "positive errno is not a kernel code");
+        check(ulib_kernel_from_errno(EPERM) == 0 && ulib_kernel_from_errno(0) == 0,
+              "errno without a kernel equivalent maps to 0");
+
+        errno = 0;
+        errno_set_kernel(ULIB_ERR_NOT_FOUND);
+        check(errno == ENOENT, "errno_set_kernel stores positive errno");
+        errno = 0;
+        errno_set_kernel(0);
+        check(errno == 0, "errno_set_kernel ignores success");
+        errno = 0;
+        errno_set_kernel(-9999);
+        check(errno == EIO, "errno_set_kernel falls back to EIO");
+    }
 
     check(CHAR_BIT == 8 && INT_MAX == 2147483647 && UINT_MAX == 4294967295u,
           "limits.h matches this ABI");
     check(PATH_MAX == FS_PATH_MAX && NAME_MAX == FS_NAME_MAX, "limits.h path caps");
+    check(LLONG_MAX == 9223372036854775807LL && LLONG_MIN == -LLONG_MAX - 1,
+          "limits.h long long caps");
+    check(INT64_MAX == 9223372036854775807LL && UINT64_MAX == 18446744073709551615ULL,
+          "stdint.h 64-bit caps");
 
     struct sample { int first; char second; };
     check(offsetof(struct sample, second) == sizeof(int), "offsetof");
+}
+
+
+/* ---------------------------------------------------------------- setjmp */
+
+static void jump_away(jmp_buf env)
+{
+    longjmp(env, 5);
+}
+
+static void test_setjmp_lib(void)
+{
+    jmp_buf env;
+    volatile int touched;
+    int value;
+
+    touched = 0;
+    value = setjmp(env);
+    if (value == 0) {
+        touched = 1;
+        longjmp(env, 7);
+    }
+    check(value == 7, "longjmp returns its value");
+    check(touched == 1, "longjmp restores local state");
+
+    value = setjmp(env);
+    if (value == 0) {
+        jump_away(env);
+    }
+    check(value == 5, "longjmp crosses a call boundary");
+
+    value = setjmp(env);
+    if (value == 0) {
+        longjmp(env, 0);
+    }
+    check(value == 1, "longjmp(0) returns 1");
+}
+
+
+/* ---------------------------------------------------------------- runtime64 */
+
+static void test_runtime64_lib(void)
+{
+    static const struct { uint64_t num; uint64_t den; } unsigned_cases[] = {
+        { 0, 1 },
+        { 100, 7 },
+        { 0xFFFFFFFFFFFFFFFFULL, 1 },
+        { 0xFFFFFFFFFFFFFFFFULL, 2 },
+        { 0xFFFFFFFFFFFFFFFFULL, 0x100000000ULL },
+        { 0xFFFFFFFFFFFFFFFFULL, 0xFFFFFFFFFFFFFFFFULL },
+        { 0x123456789ABCDEF0ULL, 0x100000001ULL },
+        { 0x8000000000000000ULL, 3 },
+        { 0x8000000000000000ULL, 0x8000000000000000ULL },
+    };
+    static const struct { int64_t num; int64_t den; } signed_cases[] = {
+        { 0, 1 },
+        { -7, 2 },
+        { 7, -2 },
+        { -7, -2 },
+        { -1000000000000LL, 1000000LL },
+        { INT64_MAX, -7 },
+        { INT64_MIN, 3 },
+    };
+    size_t index;
+
+    for (index = 0; index < sizeof(unsigned_cases) / sizeof(unsigned_cases[0]); index++) {
+        uint64_t num = unsigned_cases[index].num;
+        uint64_t den = unsigned_cases[index].den;
+        uint64_t quotient = __udivdi3(num, den);
+        uint64_t remainder = __umoddi3(num, den);
+        uint64_t wanted_remainder = 0;
+        uint64_t both = __udivmoddi4(num, den, &wanted_remainder);
+
+        check(quotient == (num / den) && remainder == (num % den),
+              "unsigned 64-bit div/mod");
+        check(both == quotient && wanted_remainder == remainder,
+              "__udivmoddi4 returns quotient and remainder");
+    }
+
+    for (index = 0; index < sizeof(signed_cases) / sizeof(signed_cases[0]); index++) {
+        int64_t num = signed_cases[index].num;
+        int64_t den = signed_cases[index].den;
+
+        check(__divdi3(num, den) == (num / den) && __moddi3(num, den) == (num % den),
+              "signed 64-bit div/mod truncates toward zero");
+    }
+
+    check(__floatdidf(-1234567890123LL) == (double)-1234567890123LL,
+          "int64 to double");
+    check(__floatundidf(UINT64_MAX) == (double)UINT64_MAX,
+          "uint64 to double");
+    check(__fixdfdi(-123.75) == -123, "double to int64 truncates");
+    check(__fixunsdfdi(4000000000.0) == 4000000000ULL,
+          "double to uint64");
+    check(__floatdisf(16777216) == (float)16777216, "int64 to float");
+    check(__floatundisf(UINT64_MAX) == (float)UINT64_MAX, "uint64 to float");
+    check(__fixsfdi(-7.5f) == -7, "float to int64 truncates");
+    check(__fixunssfdi(4000000000.0f) == 4000000000ULL, "float to uint64");
 }
 
 
@@ -658,6 +834,8 @@ int main(void)
     test_stdlib_lib();
     test_format_lib();
     test_errors_lib();
+    test_setjmp_lib();
+    test_runtime64_lib();
     test_alloc_lib();
     test_time_lib();
 

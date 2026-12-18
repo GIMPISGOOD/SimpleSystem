@@ -453,6 +453,9 @@ $cases = @(
     @{ tag = "libctest_atexit"; input = "run libctest"; expect = "atexit ran" },
     @{ tag = "libctest_time";   input = "run libctest"; expect = "time and gmtime: ok" },
     @{ tag = "libctest_math";   input = "run libctest"; expect = "math: ok" },
+    # 阶段 26：setjmp/longjmp 与 64 位运行时辅助函数在目标机上也要跑通
+    @{ tag = "libctest_setjmp";    input = "run libctest"; expect = "setjmp: ok" },
+    @{ tag = "libctest_runtime64"; input = "run libctest"; expect = "runtime64: ok" },
     # strerror：系统调用的负错误码要翻成人话
     # libc 文件流：fopen/fread/ftell 的端到端例子
     # 管道：D1 的端到端验证（cat 读文件 -> grep 从 stdin 过滤）

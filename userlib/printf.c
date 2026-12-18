@@ -129,7 +129,7 @@ void putchar(int ch)
 
 /* perror：按 errno 打印一行到 stderr（无缓冲，立刻出）。
  * s 非空：`s: strerror(errno)\n`；s 为 NULL 或空串：`strerror(errno)\n`。
- * errno 是负数错误码，strerror 正负都认；打印前后保存/恢复 errno，避免
+ * errno 是标准正数（strerror 仍兼容旧的负内核码）；打印前后保存/恢复 errno，避免
  * 调用者紧接着再查 errno 时被 perror 自己改掉。 */
 void perror(const char *text)
 {

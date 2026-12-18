@@ -26,9 +26,9 @@
  *  - append 模式：内核只在打开时把 fd 偏移放到末尾，之后 SYS_PWRITE 按当前偏移
  *    写（不会每次强制回末尾）；所以每次落盘前（file_flush_write/file_write_direct）
  *    先 sys_seek(fd, 0, SEEK_END)。这样即使换成"每次强制末尾"的内核也正确。
- *  - 错误：sys_* 失败时 errno 已由内核包装成负数；用户层只补 EINVAL（参数/
- *    方向/不可 seek）与 EACCES（方向不匹配）。errno 是负的错误码（见 errno.h）。
- *    fopen 的失败判定是 sys_open 返回 < 0，errno 原样透传 FS_ERR_*。
+ *  - 错误：sys_* 失败时 errno 已由 syscall.h 的包装层设成标准正数；用户层只补
+ *    EINVAL（参数/方向/不可 seek）与 EACCES（方向不匹配）。见 errno.h。
+ *    fopen 的失败判定是 sys_open 返回 < 0（负的 FS_ERR_*），errno 已转成正数。
  *  - fseek 限制：位置是 32 位 long（与内核 fd 偏移一致）；SEEK_CUR 做溢出
  *    检查；SEEK_END 交给内核按真实大小算（结果 < 0/溢出由内核返回 -201）。
  *  - tmpfile 在根目录建 TMPxxxx.TMP；没有 unlink-on-close，fclose 不删文件，
@@ -157,7 +157,7 @@ FILE *fopen(const char *path, const char *mode)
     }
     fd = sys_open(path, (uint32_t)flags);
     if (fd < 0) {
-        /* errno 已由 sys_open 置成负的 FS_ERR_* 码；槽位没动过，直接返回 */
+        /* errno 已由 sys_open 包装层转成标准正数；槽位没动过，直接返回 */
         return NULL;
     }
     reset_slot(file);

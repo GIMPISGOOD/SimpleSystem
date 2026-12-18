@@ -3,7 +3,17 @@
  * 程序自己累计失败数，最后打印 "libc failures: N"，smoke 只匹配这一行和退出码，
  * 避免输出超过一屏被滚掉后无法断言。
  */
-#include "userlib.h"
+#include <assert.h>
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
 static int failures;
 
@@ -25,6 +35,11 @@ static void on_signal(int number)
     printf("signal handler: %d\n", number);
 }
 
+static void jump_away(jmp_buf env)
+{
+    longjmp(env, 3);
+}
+
 int main(void)
 {
     char buffer[64];
@@ -40,6 +55,43 @@ int main(void)
     time_t fixed = (time_t)946684800;   /* 2000-01-01 00:00:00 UTC */
     time_t now;
     clock_t started;
+
+    /* 标准头与 assert 宏能编译、能求值 */
+    assert(1 + 1 == 2);
+
+    /* setjmp/longjmp */
+    {
+        jmp_buf env;
+        int jumped = setjmp(env);
+        if (jumped == 0) {
+            longjmp(env, 9);
+        }
+        CHECK(jumped == 9);
+        jumped = setjmp(env);
+        if (jumped == 0) {
+            jump_away(env);
+        }
+        CHECK(jumped == 3);
+        printf("setjmp: ok\n");
+    }
+
+    /* 64 位运行时辅助函数（volatile 防止常量折叠；-nostdlib 下靠 runtime64.c） */
+    {
+        volatile unsigned long long big = 0xFFFFFFFFFFFFFFFFULL;
+        volatile unsigned long long den = 1000ULL;
+        volatile long long signed_num = -1000000000000LL;
+        volatile long long signed_den = 7LL;
+        volatile double double_value = 4000000000.0;
+        volatile unsigned long long from_double = (unsigned long long)double_value;
+
+        CHECK(big / den == 18446744073709551ULL);
+        CHECK(big % den == 615ULL);
+        CHECK(signed_num / signed_den == -142857142857LL);
+        CHECK(signed_num % signed_den == -1LL);
+        CHECK(from_double == 4000000000ULL);
+        CHECK((double)big == 18446744073709551616.0);
+        printf("runtime64: ok\n");
+    }
 
     /* string / ctype */
     strcpy(buffer, "a,b,,c");

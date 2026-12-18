@@ -16,7 +16,7 @@
 #include "userlib.h"
 
 /* 读 RTC 的 Unix 秒。成功（>= 0）时转成 time_t 并在 result 非 NULL 时写回；
- * 失败返回 (time_t)-1，errno 已由 sys_time() 写成负数错误码（不要在这里覆盖，
+ * 失败返回 (time_t)-1，errno 已由 sys_time() 转成标准正数（不要在这里覆盖，
  * 调用方要看 errno 时还能拿到内核原来的那一个）。 */
 time_t time(time_t *result)
 {

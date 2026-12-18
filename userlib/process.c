@@ -59,6 +59,6 @@ int system(const char *command)
     if (command == NULL) {
         return 0;                            /* 没有命令处理器 */
     }
-    errno = ULIB_ERR_INVALID;                /* ENOSYS */
+    errno = ENOSYS;
     return -1;
 }

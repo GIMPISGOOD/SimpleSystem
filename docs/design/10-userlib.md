@@ -1,8 +1,9 @@
-# 用户侧 libc 与文件写入（M6a / M6b / M6c / 阶段 25）
+# 用户侧 libc 与文件写入（M6a / M6b / M6c / 阶段 25 / 阶段 26）
 
 > 这一篇讲 `userlib/` 为什么按"能不能在主机上测"分层、`printf`/`malloc` 怎样接到
-> 系统调用上、文件写入从整文件覆盖到流式 `pwrite` 的演进，以及阶段 25 补全的
-> stdio/time/math/signal。要加用户侧函数、改 `FILE` 流，或排查 `cp`/`grep` 的行为时读它。
+> 系统调用上、文件写入从整文件覆盖到流式 `pwrite` 的演进，阶段 25 补全的
+> stdio/time/math/signal，以及阶段 26 的标准头/正 errno/setjmp/64 位运行时辅助
+> 函数。要加用户侧函数、改 `FILE` 流，或排查 `cp`/`grep` 的行为时读它。
 
 ## 用户侧 libc：分层
 
@@ -20,8 +21,13 @@
 | `stdlib.c` | `atoi/atol/strtol/strtoul`（含 `0x`/八进制前缀；非法 base 返回 0 并置 `EINVAL`；越界钳位并置 `ERANGE`，`endptr` 指向数字末尾；`atoi` 在 64 位主机上也钳到 `INT_MAX/INT_MIN`）、`abs/labs`、`qsort`（Lomuto + 小数组插入排序）、`bsearch`、`rand/srand`（15 位 LCG，`RAND_MAX=0x7FFF`） | ✅ |
 | `format.c` | 格式化核心（`%d %i %u %x %X %c %s %p %%`、`l` 修饰、宽度/`0`/`-`），回调式 `format_run()`，`vsnprintf/snprintf/sprintf` | ✅ |
 | `printf.c` | `printf/fprintf/vfprintf/puts/putchar/perror`：接到 `SYS_WRITE`（512 字节一块，流式不截断） | ❌ 要 QEMU |
-| `errors.c` | `errno`、`strerror()`（内核负错误码 → 一句话） | ✅ |
-| `errno.h` | `E*` 宏，映射到负的 `ULIB_ERR_*`（`EINVAL`/`EPERM`/`ENOENT`/`ESRCH`/`EIO`/`ENOMEM`/`ERANGE`/`EDOM`/`ENOSYS`…） | ✅ |
+| `errors.c` | `errno`（标准正数）、`strerror()`（正 errno 文案，也兼容负内核码）、`ulib_errno_from_kernel()`/`ulib_kernel_from_errno()`/`errno_set_kernel()` | ✅ |
+| `errno.h` / `errors.h` | `errno.h` 是标准正 errno（Linux/i386 编号，含 `ENOTMOUNT` 兼容别名）；`errors.h` 保留负的 `ULIB_ERR_*`（内核 ABI 镜像）与转换函数 | ✅ |
+| `stdio.h`/`stdlib.h`/`string.h`/`ctype.h`/`time.h`/`math.h`/`signal.h` | 标准头入口，全是薄包装（`#include "userlib.h"`），旧程序仍可直接用 `userlib.h` | ✅ |
+| `stdarg.h`/`stdint.h`/`stdbool.h`/`stddef.h`/`limits.h`/`setjmp.h`/`assert.h` | 编译器/标准类型入口；`stddef.h` 补 `ptrdiff_t`，`limits.h` 补 `LLONG_*`，`setjmp.h` 声明 `jmp_buf`/`setjmp`/`longjmp`，`assert.h` 在非 `NDEBUG` 时展开到 `__assert_fail()` | ✅ |
+| `setjmp.c` | 手写内联汇编实现 `setjmp/longjmp`（目标 i386 与主机 x86_64 Windows 两套）；主机单测会真的跳转 | ✅ |
+| `assert.c` | `__assert_fail()`：`printf` 位置与断言文本后 `abort()` | ❌ 要系统调用 |
+| `runtime64.c` | 替代 libgcc 的 64 位运行时辅助函数：`__udivmoddi4/__udivdi3/__umoddi3/__divdi3/__moddi3`（32 位数字对逐位长除法，避免自递归）与整数↔double/float 转换 | ✅ |
 | `file.c` / `file_io.c` / `file_read.c` / `file_write.c` / `file_pos.c` | `FILE` 流：`fopen/fclose/fflush/fread/fwrite/fgets/fputs/fgetc/fputc/getc/putc/ungetc/fseek/rewind/fgetpos/fsetpos/ftell/feof/ferror/clearerr/setvbuf/remove/rename/tmpfile`、`stdin/stdout/stderr`；按池/底层、读、写、定位拆分 | ❌ 要系统调用 |
 | `time.c` / `time_strftime.c` | 纯日期转换：`gmtime/localtime/mktime/asctime/ctime/difftime` 与 `strftime`（UTC，1970..2100） | ✅ |
 | `timesys.c` | `time()`（`SYS_TIME`）、`clock()`（`SYS_TICKS`，`CLOCKS_PER_SEC=100`） | ❌ 要系统调用 |
@@ -147,9 +153,61 @@ grep: 1 line matched
 `128+n` 退出，`SIG_IGN` 忽略，非法信号/无处理器返回 `SIG_ERR`）。没有内核态
 异步信号投递（没有 `kill` 注入、没有信号栈）。
 
+## 阶段 26：ABI 与运行库基座
+
+### 内核仍返回负码，errno 只转一次
+
+`kernel/include/syscall.h` 的返回值约定不变：文件系统仍是 `FS_ERR_*`（-101..-111）、
+系统调用 -201..-203、进程 -301..-304、程序加载 -401，内核不引入第二套错误码。
+转换只发生在用户侧内联包装（`sys_write/sys_open/sys_read/...`）失败时：它们调
+`errno_set_kernel(result)`，由 `userlib/errors.c` 的同一张表把负码转成标准正
+`errno`（`ULIB_ERR_NOT_FOUND → ENOENT`、`ULIB_ERR_INVALID → ENOSYS`、
+`ULIB_ERR_NO_SLOT → EAGAIN`、`ULIB_ERR_LOAD/ULIB_ERR_FORMAT → ENOEXEC` 等），
+未知负码兜底 `EIO`。`ulib_kernel_from_errno()` 做反向转换（`ENOEXEC` 的歧义取
+`ULIB_ERR_FORMAT`），`ULIB_ERR_*` 名字保留给需要比较系统调用原始返回值的程序。
+`strerror()` 接受正 errno，也仍接受旧负内核码；`errno_set_kernel(0)` 与任何非负码
+都不改 `errno`——成功调用不清错，保持旧语义。
+
+### 标准头与兼容层
+
+`userlib.h` 仍是伞头（旧程序一行 include 不变，`gets`/`getchar` 等旧接口保留）；
+新增的 `<stdio.h>` `<stdlib.h>` `<string.h>` `<ctype.h>` `<time.h>` `<math.h>`
+`<signal.h>` 只是 `#include "userlib.h"` 的薄入口，不做两套声明。真正有内容的
+头是纯类型/宏层：`stdarg.h`（`__builtin_va_*` 定义 `va_list`/`va_copy` 等）、
+`stdint.h`（固定宽度与 `INT*/UINT*_MIN/MAX`）、`stdbool.h`、`stddef.h`
+（`offsetof`/`ptrdiff_t`）、`limits.h`（含 `LLONG_*`）、`setjmp.h`、`assert.h`。
+
+### setjmp / longjmp：为什么手写汇编
+
+**主机侧不能用 `__builtin_setjmp` 测**：Windows x86_64 的 GCC 15 把它优化成恢复
+函数入口地址，`longjmp` 回去后原地重进函数 → 无限栈溢出。所以在 `userlib/setjmp.c`
+里用内联汇编自己写：目标 i386 分支保存 ebx/esi/edi/ebp、入口 esp 与返回地址（6 个
+32 位字），`longjmp` 恢复后把 `val==0` 改成 1 再跳到保存的 eip；主机 x86_64
+Windows 分支按 ABI 保存 rbx/rbp/rdi/rsi/r12-r15、rsp/rip 与 xmm6-xmm15（30 个
+qword）。`setjmp` 带 `returns_twice`、`longjmp` 带 `noreturn` 属性，主机单测因此能
+真正跨函数跳转。`assert` 失败路径 `__assert_fail()` 打印文件/行/函数/表达式后
+`abort()`。
+
+### 64 位运行时辅助函数
+
+用户程序仍用 `-nostdlib` 链接，不链 libgcc。`userlib/runtime64.c` 提供 GCC 在
+i386 上为 64 位除法/取模生成的 `__udivdi3` 等符号，核心只用 32 位（hi,lo）对做
+逐位长除法，文件自身在 i386 上不产生会递归回自己的 64 位运算；整数↔double/float
+的 `__floatdidf`/`__fixdfdi` 等转换辅助函数用 C 强转提供（GCC 15 i386 实测内联
+x87，但显式提供以防换编译选项后缺符号）。构建后 `nm -u build/obj/userlib/runtime64.o`
+为空，表示对象没有额外外部依赖。
+
+### 一个构建坑：userlib 头文件依赖
+
+Makefile 的 `-include` 原先只挂了 `$(KERNEL_OBJ:.o=.d)` 与 `$(PROG_OBJ:.o=.d)`，
+没有 `$(USERLIB_OBJ:.o=.d)`。改了 `userlib/` 的头（尤其是 `errno.h`/`userlib.h`/
+`syscall.h`）时 userlib 的 `.o` 不会重编，程序会静默链到旧语义——阶段 26 就出现过：
+`libctest` 的 `fopen` 失败断言仍看到负的 errno。现在三组 `.d` 全部 include。
+
 ---
 
 相关：PE32 与 `crt0`/`argv`/`SYS_BRK` 的起点见 [07-pe32.md](07-pe32.md)；系统调用
 入口与用户指针检查见 [03-user-mode-syscalls.md](03-user-mode-syscalls.md)；文件流
 用例见 [13-testing.md](13-testing.md)；阶段 25 的实现结果在
-[roadmap/06-stages-21-25.md](../roadmap/06-stages-21-25.md) 阶段 25。
+[roadmap/06-stages-21-25.md](../roadmap/06-stages-21-25.md) 阶段 25；阶段 26 的
+实现结果见 [roadmap/08-v2-plan.md](../roadmap/08-v2-plan.md) 阶段 26。

@@ -108,7 +108,7 @@ kernel/
   fs/                    mount/table/dir/name/api（FAT16/32）
   drivers/               console/font/keyboard/ata/display/vbe
   lib/                   string/path/pe
-userlib/                 crt0 + libc（string/ctype/stdlib/stdio/time/math/signal/alloc）
+userlib/                 crt0 + libc（string/ctype/stdlib/stdio/time/math/signal/alloc、标准头、setjmp/assert、64 位运行时辅助）
 programs/                hello/crash/fault/guard/spin/more/cp/wc/grep/sort/ask/ed/libctest
 tools/                   mkdisk/mkfont/mkiso/check_layout/unit_test/smoke_test
 fsroot/                  数据盘内容（DOCS/）；程序镜像由构建装进只读的 /BIN
@@ -164,7 +164,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 `w` 写回、`q` 退出（有修改时需先写，`q!` 丢弃）、`h` 帮助。最多 128 行，
 每行最多 159 个 ASCII 字符；文件不存在时从空缓冲区新建。
 
-用户侧 libc 在 `userlib/`（不用 libm/libgcc）：string/ctype/stdlib/stdio（`FILE*`、`fseek`、`stdin`、`tmpfile`）/time（UTC，无时区）/math（x87，float 子集）/signal（同步 `raise`）与 `errno` 宏。没有线程、`fork`/`exec`、socket、异步信号；`tmpfile` 不会自动删除，`time_t` 32 位（2038 后 `time()` 失败）；细节见 [10-userlib.md](docs/design/10-userlib.md)。
+用户侧 libc 在 `userlib/`（不用 libm/libgcc）：string/ctype/stdlib/stdio（`FILE*`、`fseek`、`stdin`、`tmpfile`）/time（UTC，无时区）/math（x87，float 子集）/signal（同步 `raise`），标准头 `<stdio.h>` 等与伞头 `userlib.h` 并存；`errno` 是标准正数（内核仍返回负码，包装层转一次），另有 `setjmp/longjmp`、`assert` 与 64 位运行时辅助（不用 libgcc）。没有线程、`fork`/`exec`、socket、异步信号；`tmpfile` 不会自动删除，`time_t` 32 位（2038 后 `time()` 失败）；细节见 [10-userlib.md](docs/design/10-userlib.md)。
 
 ## 文档索引
 
@@ -181,7 +181,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 - [11-display.md](docs/design/11-display.md) — 文本/像素两套显示后端、LFB 基址；改显示时读。
 - [12-decisions.md](docs/design/12-decisions.md) — 刻意的设计决定与非目标；想知道"为什么不那样做"时读。
 - [13-testing.md](docs/design/13-testing.md) — 冒烟测试、`fstest`、`paging` 自检、7-Zip 校验；加用例或判断跑哪一档时读。
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 路线图索引；阶段 0–25 的记录按主题拆在 [docs/roadmap/](docs/roadmap/)（查历史计划、实现结果和踩过的坑）。
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 路线图索引；阶段 0–26 的记录按主题拆在 [docs/roadmap/](docs/roadmap/)（查历史计划、实现结果和踩过的坑）。
 - [AGENTS.md](AGENTS.md) — agent 入口：命令、内存表、约定、坑、改哪里；动手前先读。
 
 ## 截图
@@ -222,8 +222,8 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真敲命令，再读
-字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **173 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
-主机侧 `mingw32-make unit` 是 **173 条**纯函数断言，不到一秒，每次构建都跑。
+字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **182 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
+主机侧 `mingw32-make unit` 是 **277 条**纯函数断言，不到一秒，每次构建都跑。
 
 ```powershell
 .\tools\smoke_test.ps1                          # 全量（约 6 分钟）

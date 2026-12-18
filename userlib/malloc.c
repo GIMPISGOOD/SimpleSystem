@@ -80,7 +80,7 @@ void free(void *pointer)
 void *calloc(size_t count, size_t size)
 {
     if (size != 0 && count > (size_t)-1 / size) {
-        errno = ULIB_ERR_RANGE;
+        errno = ENOMEM;
         return NULL;
     }
     size_t total = count * size;

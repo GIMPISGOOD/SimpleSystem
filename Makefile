@@ -105,7 +105,9 @@ unit: $(UNIT_BIN)
 
 $(UNIT_BIN): tools/unit_test.c kernel/lib/path.c kernel/fs/name.c \
              userlib/string.c userlib/ctype.c userlib/stdlib.c userlib/format.c \
-             userlib/format.h userlib/errors.c userlib/errors.h userlib/limits.h \
+             userlib/format.h userlib/errors.c userlib/errors.h userlib/errno.h \
+             userlib/limits.h userlib/stddef.h userlib/stdarg.h userlib/stdint.h \
+             userlib/stdbool.h userlib/setjmp.h userlib/setjmp.c userlib/runtime64.c \
              userlib/alloc.c userlib/alloc.h userlib/time.c userlib/time_strftime.c \
              kernel/include/loader.h kernel/include/path.h kernel/fs/fs_internal.h \
              userlib/userlib.h | $(BUILD)
@@ -115,6 +117,7 @@ $(UNIT_BIN): tools/unit_test.c kernel/lib/path.c kernel/fs/name.c \
 	       kernel/fs/name.c kernel/lib/pe.c \
 	       userlib/string.c userlib/ctype.c userlib/stdlib.c userlib/format.c \
 	       userlib/errors.c userlib/alloc.c userlib/time.c userlib/time_strftime.c \
+	       userlib/setjmp.c userlib/runtime64.c \
 	       -Wl,--gc-sections -o $@
 
 # ---- 目录 ----
@@ -251,4 +254,7 @@ help:
 	@echo   run   构建并用 FAT32 盘启动 QEMU
 	@echo   run16 构建并用 FAT16 旧盘启动 QEMU
 
--include $(KERNEL_OBJ:.o=.d) $(PROG_OBJ:.o=.d)
+# userlib 的头文件也是共享的（userlib.h / 标准头 / syscall.h）：漏掉 userlib 的
+# 依赖文件会让改了 errno/头文件之后 userlib 目标文件不重编，程序静默链到旧语义
+# （阶段 26 踩过：fopen 失败时 errno 仍是负内核码，libctest 两条断言红）。
+-include $(KERNEL_OBJ:.o=.d) $(PROG_OBJ:.o=.d) $(USERLIB_OBJ:.o=.d)

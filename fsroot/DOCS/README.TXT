@@ -62,7 +62,8 @@ program dies, the kernel keeps running.
 Programs link a small C library in userlib/: string, ctype, stdlib
 (malloc/calloc/realloc, rand, atexit, getenv, system), stdio (FILE,
 stdin/stdout/stderr, fseek, ungetc, tmpfile, remove, rename), time
-(UTC, 32-bit), math (x87), signal (raise only) and errno macros.
+(UTC, 32-bit), math (x87), signal (raise only), standard headers,
+setjmp/longjmp, assert and positive errno codes.
 There are no threads, fork/exec, sockets or asynchronous signals.
 
 Memory is paged per process: the kernel owns the first 4 MiB (1-4

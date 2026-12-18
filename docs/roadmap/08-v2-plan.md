@@ -1,6 +1,7 @@
 # 下一大版本规划：V2（阶段 26–43）
 
-> 状态：**规划中，尚未开始实施**。决定记录日期：2026-12-17。
+> 状态：**阶段 26 已完成（2026-12-18）**；阶段 27 起仍在规划中，尚未开始实施。
+> 决定记录日期：2026-12-17。
 > 本文件是阶段 26 起步的依据；实施时每个阶段仍按惯例在对应路线图文件补
 > “实现结果”和踩过的坑，不把计划当成已经完成的事实。
 
@@ -168,6 +169,30 @@ VT100/备用屏、PS/2 鼠标与全屏程序的终端增强可作为阶段 34 �
   （除法、取模、整数/浮点转换），避免再缺 libgcc 符号。
 - 验收：主机单测覆盖 errno 正负转换、setjmp/longjmp、64 位辅助函数；旧程序
   重新构建后仍能跑通核心回归。
+
+#### 阶段 26 实现结果（2026-12-18）
+
+- 用户侧 errno 改为标准正数（Linux/i386 编号）：`userlib/errno.h` 定义 `E*`，
+  `userlib/errors.h` 保留负的 `ULIB_ERR_*` 内核 ABI 镜像；`userlib/syscall.h` 的
+  内联包装失败时调用 `errno_set_kernel()` 一次转换（未知负码兜底 `EIO`），
+  `strerror()` 正负都认，成功调用不清 errno。旧 `E*` 负值别名移除（`ENOTMOUNT`
+  保留兼容别名）。
+- 标准头入口：`stdio.h/stdlib.h/string.h/ctype.h/time.h/math.h/signal.h` 薄包装到
+  `userlib.h`；新增 `stdarg.h/stdint.h/stdbool.h/setjmp.h/assert.h`，`stddef.h`
+  补 `ptrdiff_t`、`limits.h` 补 `LLONG_*`；`userlib.h` 继续保留旧接口（含 `gets`）。
+- `setjmp/longjmp` 手写内联汇编（目标 i386 与主机 x86_64 Windows），`assert` 失败经
+  `__assert_fail()` 打印后 `abort()`。
+- `userlib/runtime64.c` 提供 `__udivdi3/__umoddi3/__divdi3/__moddi3/__udivmoddi4`
+  与整数↔浮点转换辅助函数；不依赖 libgcc。
+- 验证：`mingw32-make -j8` 零警告，`unit: 277 checks passed`（新增正负 errno 转换、
+  setjmp/longjmp、64 位除/模/转换断言）；QEMU `libctest` 新增 `setjmp: ok` 与
+  `runtime64: ok`，FAT32 全量 182/182、FAT16 同样全过（VBE 模式）。
+- 坑：(1) `__builtin_setjmp` 在主机 x86_64 Windows GCC 15 下被优化成恢复入口地址、
+  `longjmp` 回去原地重进函数（无限栈溢出），所以 `setjmp.c` 手写汇编；(2) Makefile
+  的 `-include` 漏了 userlib 的 `.d`，改 `errno.h` 后旧 `.o` 仍带负 errno 语义，
+  `libctest` 的 `fopen` 失败断言报 `errno != ENOENT`；已把
+  `$(USERLIB_OBJ:.o=.d)` 加入 `-include`；(3) edit 工具会剥掉 `tools/smoke_test.ps1`
+  的 UTF-8 BOM，改后必须恢复。
 
 ### 阶段 27 — VMA、匿名 mmap、COW 与用户地址空间
 

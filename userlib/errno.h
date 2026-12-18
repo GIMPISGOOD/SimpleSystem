@@ -1,35 +1,103 @@
-/* errno.h — 标准 errno 名字到内核错误码的映射
+/* errno.h — 标准正数 errno（阶段 26 起）
  *
- * 这个 libc 的错误码是**负数**（内核直接返回负数，`int 0x80` 的返回值就是
- * 错误码），`errno` 保存的也是负数。所以这里的 E* 宏都映射到负值：
- * 判断失败原因写 `if (errno == ENOENT)` 即可，`strerror(errno)` 正负号都认。
+ * 内核仍然返回负的错误码（见 errors.h 的 ULIB_ERR_*，那是内核 ABI 的一部分），
+ * 但在用户侧边界上由 errno_set_kernel()/sys_* 包装层统一转换成这里的正数：
+ *     if (errno == ENOENT) ...
+ * 旧代码里 errno 存负数、E* 宏也是负数的写法已废弃；需要直接比较系统调用
+ * 返回值时仍然用 ULIB_ERR_*（负），两者不要混用。
  *
- * 全部来自 errors.h 的 ULIB_ERR_*（那才是唯一数据源），不另起一套数字。
+ * 数值采用 Linux/i386 的常见编号，便于以后接 socket/线程等接口。
  */
 #ifndef USERLIB_ERRNO_H
 #define USERLIB_ERRNO_H
 
-#include "errors.h"
+#define EPERM            1
+#define ENOENT           2
+#define ESRCH            3
+#define EINTR            4
+#define EIO              5
+#define ENXIO            6
+#define E2BIG            7
+#define ENOEXEC          8
+#define EBADF            9
+#define ECHILD           10
+#define EAGAIN           11
+#define ENOMEM           12
+#define EACCES           13
+#define EFAULT           14
+#define EBUSY            16
+#define EEXIST           17
+#define EXDEV            18
+#define ENODEV           19
+#define ENOTDIR          20
+#define EISDIR           21
+#define EINVAL           22
+#define ENFILE           23
+#define EMFILE           24
+#define ENOTTY           25
+#define ETXTBSY          26
+#define EFBIG            27
+#define ENOSPC           28
+#define ESPIPE           29
+#define EROFS            30
+#define EMLINK           31
+#define EPIPE            32
+#define EDOM             33
+#define ERANGE           34
+#define EDEADLK          35
+#define ENAMETOOLONG     36
+#define ENOLCK           37
+#define ENOSYS           38
+#define ENOTEMPTY        39
+#define ELOOP            40
+#define ENOMSG           42
+#define EIDRM            43
+#define ENOSTR           60
+#define ENODATA          61
+#define ETIME            62
+#define ENOSR            63
+#define EPROTO           71
+#define EBADMSG          74
+#define EOVERFLOW        75
+#define EILSEQ           84
+#define ENOTSOCK         88
+#define EDESTADDRREQ     89
+#define EMSGSIZE         90
+#define EPROTOTYPE       91
+#define ENOPROTOOPT      92
+#define EPROTONOSUPPORT  93
+#define ESOCKTNOSUPPORT  94
+#define EOPNOTSUPP       95
+#define EPFNOSUPPORT     96
+#define EAFNOSUPPORT     97
+#define EADDRINUSE       98
+#define EADDRNOTAVAIL    99
+#define ENETDOWN         100
+#define ENETUNREACH      101
+#define ENETRESET        102
+#define ECONNABORTED     103
+#define ECONNRESET       104
+#define ENOBUFS          105
+#define EISCONN          106
+#define ENOTCONN         107
+#define ESHUTDOWN        108
+#define ETOOMANYREFS     109
+#define ETIMEDOUT        110
+#define ECONNREFUSED     111
+#define EHOSTDOWN        112
+#define EHOSTUNREACH     113
+#define EALREADY         114
+#define EINPROGRESS      115
+#define ECANCELED        125
+#define EOWNERDEAD       130
+#define ENOTRECOVERABLE  131
 
-#define EINVAL       ULIB_ERR_INVAL
-#define ERANGE       ULIB_ERR_RANGE
-#define EDOM         ULIB_ERR_DOMAIN
-#define ENOENT       ULIB_ERR_NOT_FOUND
-#define EISDIR       ULIB_ERR_IS_DIR
-#define ENOSPC       ULIB_ERR_NO_SPACE
-#define EIO          ULIB_ERR_IO
-#define ENAMETOOLONG ULIB_ERR_BAD_NAME
-#define ENOTMOUNT    ULIB_ERR_NOT_MOUNTED
-#define EACCES       ULIB_ERR_ACCESS
-#define EEXIST       ULIB_ERR_EXISTS
-#define ENOTEMPTY    ULIB_ERR_NOT_EMPTY
-#define ENOTDIR      ULIB_ERR_NOT_DIR
-#define EROFS        ULIB_ERR_READONLY_DIR
-#define ENOSYS       ULIB_ERR_INVALID
-#define EFAULT       ULIB_ERR_FAULT
-#define EMFILE       ULIB_ERR_NO_FD
-#define ENOMEM       ULIB_ERR_NO_MEMORY
-#define EBADF        ULIB_ERR_PROC_NO_FD
-#define ENOTSUP      ULIB_ERR_INVAL
+/* 常见同义名 */
+#define EWOULDBLOCK      EAGAIN
+#define EDEADLOCK        EDEADLK
+#define ENOTSUP          EOPNOTSUPP
+
+/* 阶段 25 的兼容别名：旧名字没有直接对应的标准 errno，映射到语义最近的。 */
+#define ENOTMOUNT        ENODEV
 
 #endif /* USERLIB_ERRNO_H */

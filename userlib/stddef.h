@@ -12,6 +12,8 @@
 #define NULL ((void *)0)
 #endif
 
+typedef int ptrdiff_t;
+
 #define offsetof(type, member) __builtin_offsetof(type, member)
 
 #endif /* USERLIB_STDDEF_H */

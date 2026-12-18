@@ -65,8 +65,13 @@
 int syscall_init(void);
 
 /* 用户侧的 errno：定义在 userlib/errors.c。内核从不定义也不使用它——只是同一个
- * 头被两边共享，所以这里只声明（内核链接不会因为一个未使用的声明变胖）。 */
+ * 头被两边共享，所以这里只声明（内核链接不会因为一个未使用的声明变胖）。
+ *
+ * 阶段 26 起 errno 是标准正数：下面的内联包装在调用失败时调 errno_set_kernel()，
+ * 把负的内核错误码转成正 errno（转换表与兜底都在 userlib/errors.c）。内核本身
+ * 仍然返回负数，不引入第二套错误码；这些内联函数只在用户程序里实例化。 */
 extern int errno;
+void errno_set_kernel(int code);
 
 /* ---- 用户侧：程序直接调用这两个包装，编译器会内联成一条 int 0x80 ---- */
 static inline int sys_write(const char *buffer, uint32_t length)
@@ -78,7 +83,7 @@ static inline int sys_write(const char *buffer, uint32_t length)
                          : "a"(SYS_WRITE), "b"(buffer), "c"(length)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -92,7 +97,7 @@ static inline int sys_open(const char *path, uint32_t flags)
                          : "a"(SYS_OPEN), "b"(path), "c"(flags)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -106,7 +111,7 @@ static inline int sys_read(int fd, void *buffer, uint32_t length)
                          : "a"(SYS_READ), "b"((uint32_t)fd), "c"(buffer), "d"(length)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -120,7 +125,7 @@ static inline int sys_close(int fd)
                          : "a"(SYS_CLOSE), "b"((uint32_t)fd)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -136,7 +141,7 @@ static inline int sys_open_write(const char *path)
                            "c"(SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -150,7 +155,7 @@ static inline int sys_seek(int fd, int offset, int whence)
                          : "a"(SYS_SEEK), "b"(fd), "c"(offset), "d"(whence)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -164,7 +169,7 @@ static inline int sys_delete(const char *path)
                          : "a"(SYS_DELETE), "b"(path)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -178,7 +183,7 @@ static inline int sys_rename(const char *old_path, const char *new_path)
                          : "a"(SYS_RENAME), "b"(old_path), "c"(new_path)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -189,7 +194,7 @@ static inline int sys_time(void)
 
     __asm__ __volatile__("int $0x80" : "=a"(result) : "a"(SYS_TIME) : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -212,7 +217,7 @@ static inline int sys_pwrite(int fd, const void *buffer, uint32_t length)
                          : "a"(SYS_PWRITE), "b"(fd), "c"(buffer), "d"(length)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -259,7 +264,7 @@ static inline int sys_fwrite(const char *path, const void *buffer, uint32_t leng
                          : "a"(SYS_FWRITE), "b"(path), "c"(buffer), "d"(length)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
@@ -273,7 +278,7 @@ static inline int sys_brk(uint32_t address)
                          : "a"(SYS_BRK), "b"(address)
                          : "memory");
     if (result < 0) {
-        errno = result;
+        errno_set_kernel(result);
     }
     return result;
 }
