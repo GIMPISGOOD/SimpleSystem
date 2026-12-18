@@ -8,11 +8,11 @@
 x86-32 玩具内核（freestanding C + NASM，无 libc/运行时）：两阶段 El Torito 引导 →
 保护模式 → GDT/TSS(ring 3) → IDT/8259A → 自己的 FAT16/FAT32 驱动（ATA PIO）→
 VGA 文本控制台（启动时上传 8×16 字形）→ 页表与 guard page → `int 0x80` 用户态。
-当前进度：**阶段 0–27 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
+当前进度：**阶段 0–27 与 28a 全部完成**（引导/FS/字体/命令/分页/进程/PE32、时间片、
 每进程地址空间、libc、高内存与按需分页、文件流/管道/stdin/RTC、VBE 显示后端、
 fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补全、ABI 与运行库
-基座、VMA/匿名 mmap/COW 与用户地址空间）。下一步由用户排（V2 规划阶段 28 起见
-`docs/roadmap/08-v2-plan.md`）；
+基座、VMA/匿名 mmap/COW 与用户地址空间、文件对象/fd/目录/cwd）。下一步由用户排
+（V2 规划阶段 28b 起见 `docs/roadmap/08-v2-plan.md`）；
 路线图索引见 `docs/ROADMAP.md`，正文按阶段拆在 `docs/roadmap/`；设计散文按主题拆在
 `docs/design/`（清单见下）。
 
@@ -26,12 +26,14 @@ fsck 卷一致性与磁盘等待、`/BIN` 程序目录 + shell PATH、libc 补�
   time/math/signal + 新系统调用 seek/delete/rename/time/ticks）、阶段 26（ABI 与
   运行库基座：标准头入口、正 errno 边界转换、setjmp/longjmp、assert、64 位运行时
   辅助函数）、阶段 27（VMA、匿名 mmap/mprotect/munmap、COW 页、用户地址空间扩到
-  `0x400000`–`0x80000000`、页框引用计数）。
-- **最近一次验证**：阶段 27 按用户要求只跑受影响用例（FAT32/FAT16 目标子集全过），
-  主机单测 277 条通过；阶段 26 收尾时全量 182/182。新矩阵共 187 项，全量留到
-  大阶段收尾再跑（用户明确要求不要在每阶段末尾跑全量）。
-- **下一步**：由用户定。阶段 27 已完成并提交；V2 下一阶段 28 是文件对象、fd、
-  目录与旁路权限（详见 `docs/roadmap/08-v2-plan.md`）。
+  `0x400000`–`0x80000000`、页框引用计数）、阶段 28a（引用计数文件对象、fd 扩到
+  16 个、dup/dup2/fcntl/stat/fstat/getdents、每进程 cwd 与子进程继承、等待队列）。
+- **最近一次验证**：阶段 28a 按用户要求只跑受影响用例（FAT32 6+25 项、FAT16 19 项
+  目标子集全过），主机单测 277 条通过；阶段 26 收尾时全量 182/182。新矩阵共
+  194 项（`-Fast` 182），全量留到大阶段收尾再跑（用户明确要求不要在每阶段末尾
+  跑全量）。
+- **下一步**：由用户定。阶段 28a 已完成并提交；V2 下一阶段 28b 是旁路权限元数据
+  与进程凭证（详见 `docs/roadmap/08-v2-plan.md`）。
 - **工具链习惯**：日常 `-Only`（**精确 tag，不支持通配符**；有状态依赖要把前置
   用例连在一起）；回归 `-Fast`；全量只在大阶段收尾跑一次。
 - **布局/字符镜像教训（2026-12-15）**：字符镜像不再占固定地址保留区，而是普通
@@ -78,8 +80,8 @@ qemu 在 C:\Program Files\qemu\qemu-system-i386.exe（不在 PATH）
 | 场景                           | 命令                | 耗时              |
 | ------------------------------ | ------------------- | ----------------- |
 | 改一处、只碰一条命令           | `-Only "tag,..."` | 十几秒            |
-| 日常回归（跳过开机横幅与满盘） | `-Fast`           | ~5 分钟（175 项） |
-| 大阶段收尾（全量）             | 不加参数            | ~6 分钟（187 项） |
+| 日常回归（跳过开机横幅与满盘） | `-Fast`           | ~5 分钟（182 项） |
+| 大阶段收尾（全量）             | 不加参数            | ~6 分钟（194 项） |
 
 `-Fast` = 跳过 `boot*`（开机横幅每次开机都一样）+ 满盘测试（`-SkipFill`）。
 `-Skip "tag,*pattern"` 可以显式排除任意 tag（支持 `*`）。
@@ -149,8 +151,18 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   `frame_get()` 增引用、`frame_free()` 减到 0 才还池。`PAGE_SOFT_COW`（bit 10）标记
   present+user+只读的共享页，写 `#PF` 时 `paging_cow_break()` 复制新页再开写。
   `paging_user_range_ok()` 对 COW 页按可写放行（内核写它会走 `#PF` 复制路径）。
-- 内核 `.bss` 离 guard 非常紧（阶段 27 构建只剩 ~7.5 KiB）：新的大表/测试数组不要
-  静态放进 `.bss`，用页框 slab 或堆；`check_layout.py` 要求至少 4 KiB 余量。
+- 内核 `.bss` 离 guard 很紧（阶段 27 构建只剩 ~7.5 KiB；阶段 28a 缩 fd 表后约
+  31 KiB）：新的大表/测试数组不要静态放进 `.bss`，用页框 slab/低池页或堆；
+  `check_layout.py` 要求至少 4 KiB 余量。
+- **文件对象与 fd（阶段 28a）**：`kernel/include/file.h` + `kernel/proc/file.c`，
+  `file_obj_t` 来自低池页框（`file_create/file_get/file_put`），引用计数；
+  `proc_file_t` 是 `{file_obj_t *obj; uint32_t flags;}`，`PROC_MAX_FDS=16`；
+  普通文件/目录共用对象，dup/dup2 共享偏移；管道仍用管道表并接到 `pipe_in/out`。
+  `proc_dir.c` 负责词法路径归一化、每进程 `cwd`（低池一页，NULL=`/`）与
+  stat/fstat；`proc_spawn` 接收 shell 传下的 cwd。
+- **等待队列（阶段 28a）**：`kernel/include/wait.h`，实现 `waitq_init/wake_all/
+  wake_one/sleep` 在 `proc.c`；进程 `waiting/wait_ticks/wait_timedout`，
+  `proc_tick` 扫超时；管道读写等待 1000 拍超时，旧轮询兜底保留。
 - 物理页框池：`kernel/mm/frame.c`，**E820 里所有 1 MiB 以上的可用内存**（上限
   256 MiB）。QEMU 默认 128 MiB 时约 32480 个页框。`info` 显示用量，`ps` 显示每
   进程占多少页框。
@@ -198,8 +210,8 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - 管道（D1）：`kernel/core/pipe.c` 是对象层（4 槽 × 512 字节环，读 0 = 暂无数据、-1 = EOF、
   -2 = 无效；写 0 = 满、-1 = 无读者）。进程侧：PCB 的 `pipe_in/pipe_out`（-1 = 没有，
   **复位要显式写 -1**，0 是合法管道号）；`SYS_WRITE` 在 `pipe_out >= 0` 时改写到管道，
-  `SYS_READ_IN` 从 `pipe_in` 读。空/满时用 `proc_yield()` 协作让出（没有新进程状态），
-  最多 10000 次兜底返回，避免真挂死。shell：`run a.exe | b.exe` 建管道、两次
+  `SYS_READ_IN` 从 `pipe_in` 读。阶段 28a 起空/满时先 `waitq_sleep()`（等待队列见上，
+  1000 拍超时），旧 `proc_yield()` 轮询（最多 10000 次）留作兜底。shell：`run a.exe | b.exe` 建管道、两次
   `proc_spawn_piped`、`proc_wait_pid` 等两边。
 - 用户进程读键盘（D2）：`SYS_READ_IN` 在 `pipe_in < 0` 时逐字符读键盘。
   `length == 1`（`getchar()`/`gets()`）由内核回显并处理退格；批量读
@@ -234,6 +246,10 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   `SYS_MMAP/MUNMAP/MPROTECT`；`malloc.c` 仍以 `SYS_BRK` 堆做小块，`>=128 KiB` 走匿名
   mmap（16 字节头、魔数 `0x4D4D4150`），不再有固定 `HEAP_LIMIT`，失败由内核返回
   `ENOMEM`；`free/realloc` 按魔数/址段区分两种块。
+  阶段 28a：`userlib/sys/stat.h` + `userlib/stat.c` 提供 `stat/fstat`（`struct stat`
+  与内核 `sys_stat_t` 同为 6 个 uint32_t）；fd/目录/路径调用在 `syscall.h` 的
+  `sys_open/dup/dup2/fcntl/stat/fstat/getdents/chdir/getcwd` 包装里；管道文件流
+  仍走旧 `FILE*` 池/`SYS_READ_IN`。
 - **x87 状态是每进程的**：`process_t.fpu_state[112]`，`switch.asm` 的
   `fpu_save/fpu_restore/fpu_init_state` 在 `sched_switch_to()` 里每次切换做；
   `main.c` 启动用户态前清 CR0.EM/TS、置 MP（CR0 0x80010011 → 0x80010013）。
@@ -263,11 +279,13 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
   等价。命令名与路径都忽略大小写。`argv[0]` 保持用户敲的词。
 - 系统调用：`int 0x80`，`eax`= 号（1 exit / 2 write / 3 open / 4 read / 5 close /
   6 brk / 7 fwrite / 8 pwrite / 9 pipe / 10 pipe_close / 11 read_in / 12 seek /
-  13 delete / 14 rename / 15 time / 16 ticks / 17 mmap / 18 munmap / 19 mprotect），
-  返回值放 `eax`；
+  13 delete / 14 rename / 15 time / 16 ticks / 17 mmap / 18 munmap / 19 mprotect /
+  20 stat / 21 fstat / 22 dup / 23 dup2 / 24 fcntl / 25 getdents / 26 chdir /
+  27 getcwd），返回值放 `eax`；
   `SYS_OPEN` 的 flags 是 `SYS_O_RDONLY/WRONLY/RDWR/CREAT/TRUNC/APPEND`（裸 `1`
-  兼容旧的"新建/清空后写"）；`SYS_SEEK` 的 whence 0/1/2 = SET/CUR/END；fd 有
-  读/写方向（`proc_file_t.readable`）。
+  兼容旧的"新建/清空后写"）+ `SYS_O_DIRECTORY=32`；`SYS_SEEK` 的 whence 0/1/2 =
+  SET/CUR/END；`SYS_FCNTL` 命令 `SYS_F_GETFD/SETFD/GETFL/SETFL`；fd 的读写方向/
+  append/偏移/大小在文件对象 `file_obj_t` 里，不再内嵌在 `proc_file_t`。
   负数错误码见 `kernel/include/syscall.h`。用户指针一律过
   `paging_user_range_ok()`（逐页查 PTE），不要写"范围检查"。
 
@@ -397,6 +415,13 @@ powershell.exe ... -File tools\smoke_test.ps1 -Only "run,run_ring3,paging_pass" 
 - 36. **`__builtin_setjmp` 不能用来做主机单测**：Windows x86_64 的 GCC 15 把它优化成
       恢复函数入口地址，`longjmp` 回去原地重进函数，无限栈溢出。`userlib/setjmp.c`
       分目标 i386 与主机 x86_64 两套手写内联汇编，改它时两边都要跑单测。
+- 37. **userlib 的 `.c` 编译不带 `-Iuserlib`**（只有程序带）：`userlib/` 里的源文件
+      包含自己的头要用引号形式（如 `"sys/stat.h"`）；写 `<sys/stat.h>` 会命中 MinGW
+      系统头，把 `stat/fstat` 改名成 `_stat64i32`/`__fstat64i32`，程序链接时报错。
+- 38. **根目录 `/` 不是 FAT 目录项**：`fs_stat("/")` 返回 NOT_FOUND，所以 `open("/",
+      O_DIRECTORY)`、`stat("/")`、`chdir("/")` 要按根目录单独处理，别指望 FAT 层给出条目。
+- 39. **等管道/等待队列要设超时兜底**：`waitq_sleep` 设 1000 拍超时，`proc_tick` 扫
+      `wait_ticks` 摘等待位图；不设超时的话对方进程崩了（没关写端）会把读者永远挂住。
 
 ## 7. 改哪里（recipe）
 

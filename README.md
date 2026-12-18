@@ -6,7 +6,7 @@
 
 从裸机引导到带交互式 shell 的 32 位内核：自己的 FAT16/FAT32 驱动（MBR、FSInfo、
 255 字符长名）、启动时上传的 8×16 字形、PS/2 键盘、E820、每进程地址空间与按需分页、
-VMA/匿名 mmap/COW、PIT 100 Hz 时间片、VBE 像素控制台（可退回文本模式）、PE32 加载器、RTC 与真实
+VMA/匿名 mmap/COW、引用计数文件对象与 fd/目录/cwd、PIT 100 Hz 时间片、VBE 像素控制台（可退回文本模式）、PE32 加载器、RTC 与真实
 FAT 时间戳，以及一套 "用户段 + TSS + `int 0x80`" 的 ring 3 运行环境。不用任何
 操作系统或运行时（用户程序链的是仓库自带的 `userlib/`，不是主机 libc）。
 
@@ -63,6 +63,7 @@ VMware 需要先把 raw 盘转成 VMDK：
 | 文件系统 | FAT16 / FAT32，单卷，读/写/目录 | FAT12、exFAT、多卷 |
 | 可执行格式 | PE32，`ImageBase` 固定 `0x400000` | 重定位、ELF |
 | 用户内存 | 每进程 `0x400000`–`0x80000000`：VMA、匿名 `mmap`、`mprotect`/`munmap`、COW 页 | file-backed/共享映射、`fork` |
+| 文件接口 | 引用计数文件对象、每进程 16 个 fd（`dup/dup2/fcntl/stat/fstat`）、`O_DIRECTORY`/`getdents`、`chdir/getcwd` | 旁路权限/`chmod`/`chown`（28b）、socket/tty |
 | 主机工具链 | Windows + MinGW-w64 + NASM + mingw32-make + Python 3 | Linux/macOS 未验证（脚本依赖 MinGW/oscdimg） |
 
 ## 架构一页
@@ -110,8 +111,8 @@ kernel/
   fs/                    mount/table/dir/name/api（FAT16/32）
   drivers/               console/font/keyboard/ata/display/vbe
   lib/                   string/path/pe
-userlib/                 crt0 + libc（string/ctype/stdlib/stdio/time/math/signal/alloc/mmap、标准头、setjmp/assert、64 位运行时辅助）
-programs/                hello/crash/fault/guard/spin/more/cp/wc/grep/sort/ask/ed/libctest/mmaptest
+userlib/                 crt0 + libc（string/ctype/stdlib/stdio/time/math/signal/alloc/mmap、sys/stat、标准头、setjmp/assert、64 位运行时辅助）
+programs/                hello/crash/fault/guard/spin/more/cp/wc/grep/sort/ask/ed/libctest/mmaptest/fdtest
 tools/                   mkdisk/mkfont/mkiso/check_layout/unit_test/smoke_test
 fsroot/                  数据盘内容（DOCS/）；程序镜像由构建装进只读的 /BIN
 docs/                    ROADMAP.md（索引）、roadmap/、design/、screenshots/
@@ -166,7 +167,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 `w` 写回、`q` 退出（有修改时需先写，`q!` 丢弃）、`h` 帮助。最多 128 行，
 每行最多 159 个 ASCII 字符；文件不存在时从空缓冲区新建。
 
-用户侧 libc 在 `userlib/`（不用 libm/libgcc）：string/ctype/stdlib/stdio（`FILE*`、`fseek`、`stdin`、`tmpfile`）/time（UTC，无时区）/math（x87，float 子集）/signal（同步 `raise`）、匿名 `mmap/munmap/mprotect`（`<sys/mman.h>`），标准头 `<stdio.h>` 等与伞头 `userlib.h` 并存；`errno` 是标准正数（内核仍返回负码，包装层转一次），另有 `setjmp/longjmp`、`assert` 与 64 位运行时辅助（不用 libgcc）。`malloc` 小块走 `SYS_BRK` 堆，`>=128 KiB` 走匿名 `mmap`（头 16 字节、魔数 `0x4D4D4150`）。没有线程、`fork`/`exec`、file-backed/共享映射、socket、异步信号；`tmpfile` 不会自动删除，`time_t` 32 位（2038 后 `time()` 失败）；细节见 [10-userlib.md](docs/design/10-userlib.md)。
+用户侧 libc 在 `userlib/`（不用 libm/libgcc）：string/ctype/stdlib/stdio（`FILE*`、`fseek`、`stdin`、`tmpfile`）/time（UTC，无时区）/math（x87，float 子集）/signal（同步 `raise`）、匿名 `mmap/munmap/mprotect`（`<sys/mman.h>`），标准头 `<stdio.h>` 等与伞头 `userlib.h` 并存；`errno` 是标准正数（内核仍返回负码，包装层转一次），另有 `setjmp/longjmp`、`assert` 与 64 位运行时辅助（不用 libgcc）。`malloc` 小块走 `SYS_BRK` 堆，`>=128 KiB` 走匿名 `mmap`（头 16 字节、魔数 `0x4D4D4150`）。文件/目录层经 `<syscall.h>` 的 fd 包装（`open/dup/dup2/fcntl/getdents/chdir/getcwd` 等），`<sys/stat.h>` 提供 `stat/fstat`；fd 指向内核引用计数的文件对象（普通文件/目录共用，管道保留独立槽位）。没有线程、`fork`/`exec`、file-backed/共享映射、socket、异步信号；`tmpfile` 不会自动删除，`time_t` 32 位（2038 后 `time()` 失败）；细节见 [10-userlib.md](docs/design/10-userlib.md)。
 
 ## 文档索引
 
@@ -183,7 +184,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 - [11-display.md](docs/design/11-display.md) — 文本/像素两套显示后端、LFB 基址；改显示时读。
 - [12-decisions.md](docs/design/12-decisions.md) — 刻意的设计决定与非目标；想知道"为什么不那样做"时读。
 - [13-testing.md](docs/design/13-testing.md) — 冒烟测试、`fstest`、`paging` 自检、7-Zip 校验；加用例或判断跑哪一档时读。
-- [docs/ROADMAP.md](docs/ROADMAP.md) — 路线图索引；阶段 0–27 的记录按主题拆在 [docs/roadmap/](docs/roadmap/)（查历史计划、实现结果和踩过的坑）。
+- [docs/ROADMAP.md](docs/ROADMAP.md) — 路线图索引；阶段 0–28a 的记录按主题拆在 [docs/roadmap/](docs/roadmap/)（查历史计划、实现结果和踩过的坑）。
 - [AGENTS.md](AGENTS.md) — agent 入口：命令、内存表、约定、坑、改哪里；动手前先读。
 
 ## 截图
@@ -224,7 +225,7 @@ FAT 只读位，`rm`/`write` 会回答 `read-only file`。路径查找忽略大�
 ## 测试
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真敲命令，再读
-字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **187 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
+字符网格镜像校验屏幕文字（不依赖截图）。两套盘同一份用例，当前 **194 项**；`-Mode text|vbe` 让同一份矩阵在文本与像素两种显示后端下各跑一遍。
 主机侧 `mingw32-make unit` 是 **277 条**纯函数断言，不到一秒，每次构建都跑。
 
 ```powershell

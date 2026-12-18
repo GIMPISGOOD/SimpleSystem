@@ -343,6 +343,8 @@ $cases = @(
     # 用 "换行 + 路径 + 两个空格" 匹配，才不会误中屏幕上别的、以 /a 开头的旧行。
     @{ tag = "pwd_deep";  input = @("cd a/b", "pwd"); expect = "`n/a/b  " },
     @{ tag = "write_rel"; input = "write inside.txt hi"; expect = "wrote 3 bytes to inside.txt" },
+    # 子进程继承 shell 的 cwd：此时在 /a/b，run 的程序用相对路径打开 inside.txt
+    @{ tag = "cwd_inherit"; input = "run wc.exe inside.txt"; expect = "wc: inside.txt" },
     @{ tag = "pwd_parent";input = @("cd ..", "pwd");  expect = "`n/a  " },
     # 现在在 /a，inside.txt 在 /a/b 里：找不到就说明 cwd 真的生效了
     @{ tag = "cd_effect"; input = "cat inside.txt";   expect = "no such file" },
@@ -462,6 +464,13 @@ $cases = @(
     @{ tag = "mmaptest_protect"; input = "run mmaptest"; expect = "mmaptest: mprotect ok" },
     @{ tag = "mmaptest_errors"; input = "run mmaptest"; expect = "mmaptest: error paths ok" },
     @{ tag = "mmaptest_pass";   input = "run mmaptest"; expect = "mmaptest: ok" },
+    # ---- 阶段 28a：文件对象、dup/dup2/fcntl、目录、cwd、stat ----
+    @{ tag = "fdtest_dup";       input = "run fdtest"; expect = "fdtest: dup ok" },
+    @{ tag = "fdtest_stat";      input = "run fdtest"; expect = "fdtest: stat_fcntl ok" },
+    @{ tag = "fdtest_dir";       input = "run fdtest"; expect = "fdtest: dir ok" },
+    @{ tag = "fdtest_cwd";       input = "run fdtest"; expect = "fdtest: cwd ok" },
+    @{ tag = "fdtest_errors";    input = "run fdtest"; expect = "fdtest: errors ok" },
+    @{ tag = "fdtest_pass";      input = "run fdtest"; expect = "fdtest: ok" },
     # strerror：系统调用的负错误码要翻成人话
     # libc 文件流：fopen/fread/ftell 的端到端例子
     # 管道：D1 的端到端验证（cat 读文件 -> grep 从 stdin 过滤）

@@ -1,10 +1,10 @@
-# 用户侧 libc 与文件写入（M6a / M6b / M6c / 阶段 25 / 阶段 26 / 阶段 27）
+# 用户侧 libc 与文件写入（M6a / M6b / M6c / 阶段 25 / 阶段 26 / 阶段 27 / 阶段 28a）
 
 > 这一篇讲 `userlib/` 为什么按"能不能在主机上测"分层、`printf`/`malloc` 怎样接到
 > 系统调用上、文件写入从整文件覆盖到流式 `pwrite` 的演进，阶段 25 补全的
 > stdio/time/math/signal、阶段 26 的标准头/正 errno/setjmp/64 位运行时辅助函数，
-> 以及阶段 27 的匿名 `mmap` 与大块 `malloc`。要加用户侧函数、改 `FILE` 流，或排查
-> `cp`/`grep`/`mmaptest` 的行为时读它。
+> 阶段 27 的匿名 `mmap` 与大块 `malloc`，以及阶段 28a 的 stat/fd/目录/cwd 包装。
+> 要加用户侧函数、改 `FILE` 流，或排查 `cp`/`grep`/`mmaptest`/`fdtest` 的行为时读它。
 
 ## 用户侧 libc：分层
 
@@ -39,6 +39,7 @@
 | `alloc.c` | 区域分配器：首次适配 + 切分 + 相邻合并 + 重复释放检测、`alloc_size()` | ✅ |
 | `malloc.c` | 小块把 `alloc.c` 接到 `SYS_BRK` 堆上（按 32 KiB 扩堆）；`>=128 KiB` 走匿名 `mmap`（16 字节头、魔数 `0x4D4D4150`）；`malloc/calloc/realloc/free/strdup` | ❌ 要 `SYS_BRK`/`SYS_MMAP` |
 | `mmap.c` / `sys/mman.h` | `mmap/munmap/mprotect` 包装（`SYS_MMAP/MUNMAP/MPROTECT`）；`PROT_NONE/READ/WRITE/EXEC`、`MAP_PRIVATE/ANONYMOUS/FIXED/SHARED` | ❌ 要系统调用 |
+| `stat.c` / `sys/stat.h` | `stat/fstat` 包装（`SYS_STAT/FSTAT`）；`struct stat` 与内核 `sys_stat_t` 同布局（6 个 uint32_t） | ❌ 要系统调用 |
 
 **阶段 25 补全的边界**（这些是刻意不做或做不到的，不是遗漏）：
 
@@ -223,10 +224,35 @@ Makefile 的 `-include` 原先只挂了 `$(KERNEL_OBJ:.o=.d)` 与 `$(PROG_OBJ:.o
   写读、48 MiB 匿名 mmap、数据保持、`mprotect` 只读→恢复写、非法参数与 `MAP_FIXED`
   的 `errno`；smoke tag 为 `mmaptest_malloc/big/protect/errors/pass`。
 
+## 阶段 28a：stat、dup 与目录/当前目录
+
+- 内核与用户侧新增系统调用 20–27：`SYS_STAT`（路径元数据 size/mode/uid/gid/mtime）、
+  `SYS_FSTAT`（fd 元数据）、`SYS_DUP`/`SYS_DUP2`（共享文件对象偏移，dup2 先关目标）、
+  `SYS_FCNTL`（`SYS_F_GETFD/SETFD/GETFL/SETFL`、`SYS_FD_CLOEXEC`）、
+  `SYS_GETDENTS`（目录 fd 逐批读 `sys_dirent_t`，一次最多 32 条）、`SYS_CHDIR`、
+  `SYS_GETCWD`（把当前目录 NUL 结尾路径写进用户缓冲）。fd 表 4 → 16，坏 fd 多为
+  `PROC_ERR_NO_FD(-304)`。
+- 新头 `userlib/sys/stat.h` 与新包装 `userlib/stat.c`：`struct stat` 与内核
+  `sys_stat_t` 同布局，`stat(path, &st)` / `fstat(fd, &st)` 经
+  `errno_set_kernel()` 设置标准 errno。mode 由 FAT 属性映射（只读文件 0444、
+  普通文件 0644、只读目录 0555、可写目录 0755）；chmod/chown 属阶段 28b。
+- fd/目录/cwd 的内联包装都在 `kernel/include/syscall.h`：`sys_dup/dup2/fcntl/
+  stat/fstat/getdents/chdir/getcwd`，与旧调用一样失败时设 errno；`SYS_DUP2` 先关
+  目标 fd；`SYS_FCNTL` 的命令/标志常量 `SYS_F_*`/`SYS_FD_CLOEXEC` 也在那里。
+- 用户程序侧并未新增 `dirent.h`/`unistd.h` 之类更大的 POSIX 层：`fdtest.c` 直接
+  用 `sys_*` 包装与 `sys_dirent_t`；`sys_glob`/通配符不在此阶段。
+- 用户侧 `.c` 文件编译时不带 `-Iuserlib`（只有程序才带），所以 `userlib/stat.c`
+  里的头包含要写引号形式 `"sys/stat.h"`；写 `<sys/stat.h>` 会命中 MinGW 系统头，
+  把 `stat/fstat` 改名成 `_stat64i32`/`__fstat64i32`，链接时报未定义符号。
+- `programs/fdtest.c` 端到端覆盖：dup/dup2 共享偏移、fcntl 的 FD/FL 标志、stat/fstat
+  与 append、目录遍历与 `getdents` 批次、chdir/getcwd/相对路径与错误路径；smoke
+  tag 为 `fdtest_dup/stat/dir/cwd/errors/pass`，shell 的 `cwd_inherit` 验证子进程继承 cwd。
+
 ---
 
 相关：PE32 与 `crt0`/`argv`/`SYS_BRK` 的起点见 [07-pe32.md](07-pe32.md)；系统调用
 入口与用户指针检查见 [03-user-mode-syscalls.md](03-user-mode-syscalls.md)；文件流
 用例见 [13-testing.md](13-testing.md)；阶段 25 的实现结果在
 [roadmap/06-stages-21-25.md](../roadmap/06-stages-21-25.md) 阶段 25；阶段 26 与阶段 27
-的实现结果见 [roadmap/08-v2-plan.md](../roadmap/08-v2-plan.md) 阶段 26/27。
+的实现结果见 [roadmap/08-v2-plan.md](../roadmap/08-v2-plan.md) 阶段 26/27；
+阶段 28a 的实现结果在同文件阶段 28a。

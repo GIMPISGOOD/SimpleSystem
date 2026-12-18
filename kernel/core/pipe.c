@@ -19,6 +19,7 @@
 #include "pipe.h"
 #include "string.h"
 #include "types.h"
+#include "wait.h"
 
 #define PIPE_SLOTS 4
 #define PIPE_BYTES 512
@@ -30,6 +31,8 @@ typedef struct {
     uint32_t head;                       /* 下一个要读的位置 */
     uint32_t tail;                       /* 下一个要写的位置 */
     uint32_t count;                      /* 缓冲里有多少字节 */
+    waitq_t  readable;                   /* 读端等"有数据/EOF" */
+    waitq_t  writable;                   /* 写端等"有空间/没读者" */
     uint8_t  buffer[PIPE_BYTES];
 } pipe_t;
 
@@ -53,6 +56,8 @@ int pipe_create(void)
         pool[i].used = 1;
         pool[i].readers = 1;
         pool[i].writers = 1;
+        waitq_init(&pool[i].readable);
+        waitq_init(&pool[i].writable);
         return i;
     }
     return -1;
@@ -71,6 +76,8 @@ void pipe_release_reader(int id)
     if (pipe->readers == 0 && pipe->writers == 0) {
         pipe->used = 0;                  /* 两端都走了：槽位回收 */
     }
+    waitq_wake_all(&pipe->writable);     /* 写端可能在等"有读者" */
+    waitq_wake_all(&pipe->readable);
 }
 
 void pipe_release_writer(int id)
@@ -86,6 +93,8 @@ void pipe_release_writer(int id)
     if (pipe->readers == 0 && pipe->writers == 0) {
         pipe->used = 0;
     }
+    waitq_wake_all(&pipe->readable);     /* 读端可能在等 EOF */
+    waitq_wake_all(&pipe->writable);
 }
 
 int pipe_available(int id)
@@ -112,6 +121,9 @@ int pipe_write(int id, const void *data, uint32_t length)
         pipe->tail = (pipe->tail + 1u) % PIPE_BYTES;
         pipe->count++;
     }
+    if (written > 0) {
+        waitq_wake_all(&pipe->readable);
+    }
     return (int)written;
 }
 
@@ -130,9 +142,24 @@ int pipe_read(int id, void *buffer, uint32_t length)
         pipe->count--;
     }
     if (taken > 0) {
+        waitq_wake_all(&pipe->writable);
         return (int)taken;
     }
     return (pipe->writers > 0) ? 0 : -1;
+}
+
+int pipe_wait_readable(int id, uint32_t timeout_ticks)
+{
+    pipe_t *pipe = lookup(id);
+
+    return (pipe != NULL) ? waitq_sleep(&pipe->readable, timeout_ticks) : 1;
+}
+
+int pipe_wait_writable(int id, uint32_t timeout_ticks)
+{
+    pipe_t *pipe = lookup(id);
+
+    return (pipe != NULL) ? waitq_sleep(&pipe->writable, timeout_ticks) : 1;
 }
 
 int pipe_init(void)

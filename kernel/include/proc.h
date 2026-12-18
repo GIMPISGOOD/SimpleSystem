@@ -24,7 +24,7 @@
 #include "types.h"
 
 #define PROC_MAX          16   /* 8 -> 16（M7 之后页框池够大了） */
-#define PROC_MAX_FDS      4
+#define PROC_MAX_FDS      16   /* 阶段 28：4 -> 16；槽位只存对象指针，不再吃 .bss */
 #define PROC_MAX_ARGS     8
 
 /* 堆：镜像窗口（0x400000--0x480000）之后、mmap 区之前的一段，SYS_BRK 从这里往上推。
@@ -56,15 +56,15 @@ void proc_init(void);
 /* 创建一个用户进程：建它自己的地址空间、把文件读进去、摆好内核栈。
  * 返回 pid；<0 是错误码（见下面的 PROC_ERR_*）。 */
 int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
-               int *load_error);
+               const char *cwd, int *load_error);
 #define PROC_ERR_SLOT -301     /* 进程表满了 */
 #define PROC_ERR_MEM -302     /* 页框不够（3 MiB 池子用完） */
 #define PROC_ERR_LOAD -303     /* 读文件失败：*load_error 是 FS 错误码 */
 #define PROC_ERR_NO_FD -304     /* 文件描述符用完了 */
 
 /* ---- 进程内的文件表（SYS_OPEN / SYS_READ / SYS_CLOSE / SYS_SEEK）----
- * fd 是本进程 fds[] 的下标（0..PROC_MAX_FDS-1）；偏移由内核维护，可用
- * proc_fd_seek 移动（顺序读不再是唯一方式）。
+ * fd 是本进程 fds[] 的下标（0..PROC_MAX_FDS-1）；阶段 28 起 fd 指向引用计数的
+ * 文件对象（file_obj_t），dup/dup2 共享对象的偏移，close 按引用计数回收。
  *
  * 错误码约定（-201..-203 是 SYS_ERR_*，-101..-111 是 FS_ERR_*，-304 是
  * PROC_ERR_NO_FD；syscall.c 原样返回给用户）：
@@ -89,6 +89,17 @@ int proc_fd_write(int fd, const void *buffer, uint32_t length);  /* 返回写入
 int proc_fd_read(int fd, void *buffer, uint32_t length);         /* 返回读到的字节数 */
 int proc_fd_seek(int fd, int32_t offset, int whence);            /* 见上面的返回值约定 */
 int proc_fd_close(int fd);
+int proc_fd_dup(int fd);
+int proc_fd_dup2(int oldfd, int newfd);
+int proc_fd_fcntl(int fd, int command, uint32_t argument);
+int proc_fd_getdents(int fd, void *entries, int max_entries);
+
+/* 目录与路径解析（阶段 28a） */
+int proc_resolve_path(const char *input, char *out, uint32_t capacity);
+int proc_chdir(const char *input);
+int proc_getcwd(char *out, uint32_t capacity);
+int proc_stat_path(const char *path, void *out);
+int proc_fstat_fd(int fd, void *out);
 
 /* 堆末尾（SYS_BRK）：address == 0 时只查询。返回新的末尾，<0 表示失败。 */
 int proc_brk(uint32_t address);
@@ -104,14 +115,14 @@ int proc_mprotect(uint32_t address, uint32_t length, uint32_t prot);
 /* 带管道的 spawn：pipe_in/pipe_out 是管道号（-1 = 不接）。
  * 成功时管道的两端引用计数已经转交给子进程，失败由这里释放。 */
 int proc_spawn_piped(const char *path, int argc, char **argv, uint32_t budget,
-                     int pipe_in, int pipe_out, int *load_error);
+                     const char *cwd, int pipe_in, int pipe_out, int *load_error);
 
 /* 当前进程接的管道号（-1 = 没有） */
 int proc_pipe_in(void);
 int proc_pipe_out(void);
 
-int proc_run_file(const char *path, int argc, char **argv, int *status,
-                  int *load_error);
+int proc_run_file(const char *path, int argc, char **argv, const char *cwd,
+                  int *status, int *load_error);
 
 /* 杀掉一个进程（只对用户进程有效），退出码 PROGRAM_STATUS_KILLED */
 int proc_kill(int pid);

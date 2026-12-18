@@ -136,7 +136,7 @@ paging_activate(kernel_directory)       切回来
 
 ### 文件系统调用
 
-新增三个调用，每个进程有自己的文件表（4 个 fd）：
+新增三个调用，每个进程有自己的文件表（最初 4 个 fd，阶段 28a 起 16 个）：
 
 | 调用 | 号 | ebx | ecx | edx | 返回 |
 |------|----|-----|-----|-----|------|
@@ -157,12 +157,41 @@ paging_activate(kernel_directory)       切回来
 | `SYS_MMAP` | 17 | 期望地址（0 = 自动） | 长度 | prot（esi=flags） | 映射地址，或负错误码 |
 | `SYS_MUNMAP` | 18 | 地址 | 长度 | — | 0，或负错误码 |
 | `SYS_MPROTECT` | 19 | 地址 | 长度 | prot | 0，或负错误码 |
+| `SYS_STAT` | 20 | 路径指针 | 输出 `sys_stat_t` | — | 0，或负错误码 |
+| `SYS_FSTAT` | 21 | fd | 输出 `sys_stat_t` | — | 0，或负错误码 |
+| `SYS_DUP` | 22 | fd | — | — | 新 fd |
+| `SYS_DUP2` | 23 | 旧 fd | 新 fd | — | 新 fd |
+| `SYS_FCNTL` | 24 | fd | 命令 | 参数 | 命令相关 |
+| `SYS_GETDENTS` | 25 | 目录 fd | 输出数组 | 最大条目数 | 条目数（0 = 结束） |
+| `SYS_CHDIR` | 26 | 路径指针 | — | — | 0，或负错误码 |
+| `SYS_GETCWD` | 27 | 缓冲区 | 大小 | — | 0，或负错误码 |
 
 `SYS_OPEN` 的 flags（阶段 25 之后）是位组合：`SYS_O_RDONLY/WRONLY/RDWR` +
-`SYS_O_CREAT/TRUNC/APPEND`；裸 `1` 兼容旧的"新建/清空后写"。fd 记录
-`readable/writable`，读/写方向不对返回 `FS_ERR_ACCESS`。
+`SYS_O_CREAT/TRUNC/APPEND`，阶段 28a 加 `SYS_O_DIRECTORY=32`；裸 `1` 兼容旧的
+"新建/清空后写"。fd 记录读/写方向（在共享文件对象的 flags 里），读/写方向不对返回
+`FS_ERR_ACCESS`。
 
-内核不缓存文件内容：fd 里只有路径、偏移和大小，每次 `SYS_READ` 走 `fs_read_at()`。
+内核不缓存文件内容：fd 只指向文件对象（路径、偏移、大小、读写方向、append、
+`dir_index`、打开 flags），每次 `SYS_READ` 走 `fs_read_at()`。
+
+### 阶段 28a：文件对象、目录与等待队列
+
+- **文件对象**：`kernel/include/file.h` + `kernel/proc/file.c`。`file_obj_t` 分配在低池
+  页框（`frame_alloc_low`），普通文件与目录共用，引用计数；每个 fd 槽是
+  `{file_obj_t *obj; uint32_t flags;}`（`proc_file_t`），fd 表 4 → 16 个。
+  `dup`/`dup2` 共享同一个对象，所以偏移/append/`dir_index` 也共享；`fcntl` 的
+  `GETFL/SETFL` 改对象 flags，`GETFD/SETFD` 改 per-fd 的 `SYS_FD_CLOEXEC`。
+- **目录与 cwd**：`kernel/proc/proc_dir.c` 先把用户路径按词法归一化（合并 `//`、
+  消掉 `.`/`..`，相对路径拼上当前目录），再交给 FAT 层。每进程 `cwd` 用低池一页
+  存路径（NULL 表示根）；`proc_spawn` 接收 shell 给的 cwd，子进程继承。
+  `open` 只允许带 `SYS_O_DIRECTORY` 打开目录；`getdents` 按 `dir_index` 逐批取条目；
+  `stat/fstat` 把 FAT 属性映射成 mode（文件 0444/0644、目录 0555/0755；之后的
+  chmod/chown 属阶段 28b）；根目录 `/` 不是 FAT 目录项，`stat/chdir/open` 单独特判。
+- **阻塞等待**：`kernel/include/wait.h` 提供 `waitq_t`（`mask` 位图）与
+  `waitq_init/wake_all/wake_one/sleep`，实现和进程状态在 `proc.c`
+  （`waiting/wait_ticks/wait_timedout`）。管道示例：读写前 `waitq_sleep` 睡眠并
+  设置超时（1000 拍），对方 `pipe_write`/`pipe_read` 唤醒；`proc_tick` 扫描超时后
+  摘掉等待位图并标记超时。旧 `proc_yield` 轮询仍保留作兜底，但不再走 10000 次空转。
 `SYS_READ` 是内核**写**用户内存，所以缓冲区检查要 `need_write = 1`——比 `SYS_WRITE`
 （只读）更严。路径字符串也逐字符查页表，必须在内核缓冲装满前遇到 `\0`。
 
@@ -187,6 +216,9 @@ M4b 之后有两种地址空间要验：pid 0 的内核地图（0–4 MiB + guar
 - 堆不再固定 3.4 MiB：`PROC_HEAP_LIMIT = PROGRAM_STACK_GUARD`，由 VMA/mmap 与物理
   页框池共同限制；`SYS_MMAP/MUNMAP/MPROTECT` 只支持匿名私有映射。
 - `paging_selftest` 后来扩到 **63** 条（VMA/COW/mprotect/OOM），M4b 时是 26 条。
+- `proc_spawn` 的签名在阶段 28a 变成带 `const char *cwd`（被 shell 的
+  `shell_current_dir` 调用）；子进程 cwd 页在 `release_slot` 里 `frame_free`。
+  fd 表扩大后 `.bss` 余量从约 7.5 KiB 回到约 31 KiB。
 
 ---
 

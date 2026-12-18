@@ -73,7 +73,11 @@ Processes
   * 4 KiB kernel stack each; a switch swaps esp, CR3 and TSS.esp0
   * system calls: exit, write, open, read, close, brk, fwrite, pwrite,
     pipe, pipe_close, read_in, seek, delete, rename, time, ticks, mmap,
-    munmap, mprotect; 4 fds per process, with read/write modes
+    munmap, mprotect, stat, fstat, dup, dup2, fcntl, getdents, chdir,
+    getcwd; 16 fds per process sharing reference-counted file objects
+  * open with O_DIRECTORY + getdents walk directories; dup shares offset
+  * each process has a cwd (inherited by children); pipes block on a
+    wait queue with a 1000-tick fallback timeout
   * mmap/munmap/mprotect act on anonymous private VMA ranges only;
     invalid arguments return EINVAL, allocation failure returns ENOMEM
   * x87 state is saved per process on every switch (fnsave/frstor)

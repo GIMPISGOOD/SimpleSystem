@@ -10,20 +10,18 @@
 #define KERNEL_PROC_INTERNAL_H
 
 #include "fat16.h"
+#include "file.h"
 #include "proc.h"
 #include "types.h"
 #include "vma.h"
+#include "wait.h"
 
-/* 进程内打开的文件：只有路径、偏移和长度。内核不缓存数据，
- * 每次 SYS_READ 都走 fs_read_at（单卷、顺序读，够用）。
- * readable/writable 是 fopen 模式翻译出来的两个独立方向（"r+" 两个都是 1）。 */
+/* fd 槽位只放文件对象指针与 fd 标志；路径、偏移、大小都在引用计数的
+ * file_obj_t 里（dup/dup2 共享同一个对象，close 按引用计数回收）。
+ * 阶段 28 之前这里内嵌 path[512]，4 个槽 × 16 进程就吃掉三十多 KiB 的 .bss。 */
 typedef struct {
-    int      used;
-    int      readable;                   /* 0 = 只写打开 */
-    int      writable;                   /* 0 = 只读打开 */
-    uint32_t offset;
-    uint32_t size;
-    char     path[FS_PATH_MAX];
+    file_obj_t *obj;
+    uint32_t    flags;                   /* FD_CLOEXEC 等 fd 标志 */
 } proc_file_t;
 
 typedef struct {
@@ -38,6 +36,10 @@ typedef struct {
     vma_t   *vmas;           /* 用户地址空间布局（堆/映射/栈/镜像），阶段 27 */
     int      pipe_in;        /* 标准输入接的管道号；-1 = 没有 */
     int      pipe_out;       /* 标准输出接的管道号；-1 = 控制台 */
+    char    *cwd;            /* 当前目录（低池一页 512 字节），NULL = "/" */
+    waitq_t *waiting;        /* 正在等的队列；NULL = 没在等 */
+    uint32_t wait_ticks;     /* 剩余超时节拍；0 = 无限等 */
+    int      wait_timedout;  /* waitq_sleep 返回前记录是否超时 */
     int      status;         /* 退出码（EXITED 时有效） */
     uint32_t cpu_ticks;      /* 累计用户态节拍 */
     uint32_t budget;         /* 0 = 不限；到点就终止 */
@@ -68,5 +70,15 @@ static inline void copy_text(char *dst, const char *src, uint32_t capacity)
 
 /* 当前进程是用户进程吗（内核线程 pid 0 不是） */
 int proc_is_user(void);
+
+/* 关掉一个进程的全部 fd（进程退出/槽位回收时调用，可重复调用）。 */
+void proc_fd_close_all(process_t *p);
+
+/* 目录与路径解析（proc_dir.c） */
+int  proc_resolve_path(const char *input, char *out, uint32_t capacity);
+int  proc_chdir(const char *input);
+int  proc_getcwd(char *out, uint32_t capacity);
+int  proc_stat_path(const char *path, void *out);
+int  proc_fstat_fd(int fd, void *out);
 
 #endif /* KERNEL_PROC_INTERNAL_H */

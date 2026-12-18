@@ -177,6 +177,98 @@ static void wake_shell(void)
     }
 }
 
+/* 把进程从它正在等的队列里摘掉（退出/回收时用） */
+static void wait_detach(process_t *p)
+{
+    if (p->waiting != NULL) {
+        p->waiting->mask &= ~(1u << p->pid);
+        p->waiting = NULL;
+    }
+    p->wait_ticks = 0;
+}
+
+/* ------------------------------------------------------------ 等待队列 */
+
+void waitq_wake_all(waitq_t *q)
+{
+    uint32_t mask;
+
+    if (q == NULL) {
+        return;
+    }
+    mask = q->mask;
+    q->mask = 0;
+    for (int i = 0; i < PROC_MAX; i++) {
+        if ((mask & (1u << i)) == 0) {
+            continue;
+        }
+        process_t *p = &table[i];
+        if (p->state == PROC_BLOCKED && p->waiting == q) {
+            p->waiting = NULL;
+            p->wait_ticks = 0;
+            p->wait_timedout = 0;
+            p->state = PROC_READY;
+        }
+    }
+}
+
+void waitq_wake_one(waitq_t *q)
+{
+    if (q == NULL) {
+        return;
+    }
+    for (int i = 0; i < PROC_MAX; i++) {
+        if ((q->mask & (1u << i)) == 0) {
+            continue;
+        }
+        q->mask &= ~(1u << i);
+        process_t *p = &table[i];
+        if (p->state == PROC_BLOCKED && p->waiting == q) {
+            p->waiting = NULL;
+            p->wait_ticks = 0;
+            p->wait_timedout = 0;
+            p->state = PROC_READY;
+            return;
+        }
+    }
+}
+
+/* 把当前进程挂到队列上并切走；返回 1 = 被唤醒，0 = 超时。
+ * 调用者通常在循环里检查条件：醒来后重新读一次，再看是否超时。 */
+int waitq_sleep(waitq_t *q, uint32_t timeout_ticks)
+{
+    uint32_t flags;
+    process_t *p;
+    int timedout;
+
+    if (q == NULL || !proc_started || proc_current == NULL) {
+        return 1;
+    }
+    flags = cpu_flags();
+    cpu_cli();
+    p = proc_current;
+    if (p->pid < 0 || p->pid >= PROC_MAX) {
+        cpu_restore_flags(flags);
+        return 1;
+    }
+    q->mask |= (1u << p->pid);
+    p->waiting = q;
+    p->wait_ticks = timeout_ticks;
+    p->wait_timedout = 0;
+    p->state = PROC_BLOCKED;
+    sched_switch_away();
+    /* 被唤醒后（或被超时标 READY 后）从这里继续 */
+    if (p->waiting == q) {
+        q->mask &= ~(1u << p->pid);
+        p->waiting = NULL;
+    }
+    timedout = p->wait_timedout;
+    p->wait_ticks = 0;
+    p->wait_timedout = 0;
+    cpu_restore_flags(flags);
+    return timedout ? 0 : 1;
+}
+
 /* 阻塞 pid 0 并让出 CPU。调用者负责 cli：从"检查有没有事可做"到"真正切换"
  * 之间不能让中断插进来，否则会丢掉叫醒（经典的 lost wakeup）。 */
 static void block_current(void)
@@ -193,6 +285,12 @@ static void block_current(void)
  * 结果 `run hello.exe` 每次漏 48 个页框，被新加的 frames_clean 断言抓到。 */
 static void release_slot(process_t *p)
 {
+    wait_detach(p);
+    proc_fd_close_all(p);
+    if (p->cwd != NULL) {
+        frame_free((uint32_t)(uintptr_t)p->cwd);
+        p->cwd = NULL;
+    }
     vma_destroy(&p->vmas);
     p->vmas = NULL;
     paging_destroy_user_space(p->directory);
@@ -302,7 +400,7 @@ static uint32_t build_user_stack(int argc, char **argv)
 }
 
 int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
-               int *load_error)
+               const char *cwd, int *load_error)
 {
     const char *base;
 
@@ -414,6 +512,22 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
     memset(p->fds, 0, sizeof(p->fds));
     p->pipe_in = -1;
     p->pipe_out = -1;
+    p->cwd = NULL;
+    /* 继承 shell 的当前目录：cwd 是每进程状态，不能只在 shell 里记着。
+     * "/" 用 NULL 表示，省一页。 */
+    if (cwd != NULL && !(cwd[0] == '/' && cwd[1] == '\0')) {
+        uint32_t cwd_page = frame_alloc_low();
+        if (cwd_page == 0) {
+            vma_destroy(&vmas);
+            paging_destroy_user_space(directory);
+            return PROC_ERR_MEM;
+        }
+        copy_text((char *)(uintptr_t)cwd_page, cwd, FS_PATH_MAX);
+        p->cwd = (char *)(uintptr_t)cwd_page;
+    }
+    p->waiting = NULL;
+    p->wait_ticks = 0;
+    p->wait_timedout = 0;
     /* 新进程第一次被调度前必须有一份合法的 x87 镜像（fninit 的默认状态）：
      * 必须在 p->state = PROC_READY 之前——READY 之后调度器就可能把 CPU 切给它。
      * proc_spawn 只在 pid 0（shell）里调用；fpu_init_state 会把当前 CPU 的 x87
@@ -431,9 +545,9 @@ int proc_spawn(const char *path, int argc, char **argv, uint32_t budget,
 }
 
 int proc_spawn_piped(const char *path, int argc, char **argv, uint32_t budget,
-                     int pipe_in, int pipe_out, int *load_error)
+                     const char *cwd, int pipe_in, int pipe_out, int *load_error)
 {
-    int pid = proc_spawn(path, argc, argv, budget, load_error);
+    int pid = proc_spawn(path, argc, argv, budget, cwd, load_error);
 
     if (pid < 0) {
         /* 子进程没建成：把管道两端还回去，否则两个引用计数永远挂着 */
@@ -462,10 +576,10 @@ int proc_pipe_out(void)
     return (proc_current == NULL) ? -1 : proc_current->pipe_out;
 }
 
-int proc_run_file(const char *path, int argc, char **argv, int *status,
-                  int *load_error)
+int proc_run_file(const char *path, int argc, char **argv, const char *cwd,
+                  int *status, int *load_error)
 {
-    int pid = proc_spawn(path, argc, argv, PROC_FOREGROUND_TICKS, load_error);
+    int pid = proc_spawn(path, argc, argv, PROC_FOREGROUND_TICKS, cwd, load_error);
 
     if (pid < 0) {
         return pid;
@@ -549,7 +663,25 @@ void proc_tick(registers_t *regs)
 {
     process_t *p = proc_current;
 
-    if (!proc_started || !p->user) {
+    if (!proc_started) {
+        return;
+    }
+    /* 等待队列超时：不管当前跑的是谁，所有阻塞进程的剩余节拍都要减 */
+    for (int i = 0; i < PROC_MAX; i++) {
+        process_t *w = &table[i];
+
+        if (w->state == PROC_BLOCKED && w->waiting != NULL && w->wait_ticks > 0) {
+            w->wait_ticks--;
+            if (w->wait_ticks == 0) {
+                w->waiting->mask &= ~(1u << i);
+                w->waiting = NULL;
+                w->wait_timedout = 1;
+                w->state = PROC_READY;
+                resched_needed = 1;
+            }
+        }
+    }
+    if (!p->user) {
         return;
     }
     /* 中断打断的是内核（程序正在 int 0x80 里）：这一拍不算用户态时间 */
@@ -642,6 +774,8 @@ void proc_exit(int status)
         pipe_release_writer(proc_current->pipe_out);
         proc_current->pipe_out = -1;
     }
+    wait_detach(proc_current);
+    proc_fd_close_all(proc_current);
     if (proc_current->pid != 0) {
         wake_shell();
     }

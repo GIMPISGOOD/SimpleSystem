@@ -15,6 +15,7 @@
 #include "proc.h"
 #include "program.h"
 #include "rtc.h"
+#include "string.h"
 #include "time.h"
 #include "types.h"
 
@@ -50,12 +51,27 @@ static int copy_user_string(uint32_t address, char *out, uint32_t capacity)
     return 0;                                      /* 太长或者没有结束符 */
 }
 
+/* 把用户路径拷进内核并按当前进程 cwd 归一化成绝对路径 */
+static int copy_user_path(uint32_t user_path, char *out, uint32_t capacity)
+{
+    char raw[FS_PATH_MAX];
+
+    if (!copy_user_string(user_path, raw, sizeof(raw))) {
+        return SYS_ERR_FAULT;
+    }
+    if (!proc_resolve_path(raw, out, capacity)) {
+        return FS_ERR_BAD_NAME;
+    }
+    return 0;
+}
+
 static int handle_open(uint32_t user_path, uint32_t flags)
 {
     char path[FS_PATH_MAX];
+    int resolved = copy_user_path(user_path, path, sizeof(path));
 
-    if (!copy_user_string(user_path, path, sizeof(path))) {
-        return SYS_ERR_FAULT;
+    if (resolved != 0) {
+        return resolved;
     }
     /* flags 的完整语义（access 位、CREAT/TRUNC/APPEND、裸 1 的旧 ABI 兼容）
      * 在 proc_fd_open_flags 里统一翻译，定义见 kernel/include/syscall.h。 */
@@ -122,15 +138,16 @@ static int handle_read_in(uint32_t buffer, uint32_t length)
     if (!paging_user_range_ok(buffer, length, 1)) {
         return SYS_ERR_FAULT;
     }
-    for (int spins = 0; spins < 10000; spins++) {
+    for (;;) {
         int count = pipe_read(id, (void *)(uintptr_t)buffer, length);
 
         if (count != 0) {
             return count;                /* >0 有数据；-1 = EOF */
         }
-        proc_yield();                    /* 空：让出 CPU 等写端 */
+        if (!pipe_wait_readable(id, 1000)) {
+            return 0;                    /* 超时兜底：别真的挂死 */
+        }
     }
-    return 0;                            /* 兜底：别真的挂死 */
 }
 
 /* 按 fd 写：缓冲来自用户空间，内核要读它 */
@@ -149,12 +166,14 @@ static int handle_pwrite(uint32_t fd, uint32_t buffer, uint32_t length)
 static int handle_fwrite(uint32_t user_path, uint32_t buffer, uint32_t length)
 {
     char path[FS_PATH_MAX];
+    int resolved;
 
     if (length > PROGRAM_MAX_BYTES) {
         return SYS_ERR_FAULT;
     }
-    if (!copy_user_string(user_path, path, sizeof(path))) {
-        return SYS_ERR_FAULT;
+    resolved = copy_user_path(user_path, path, sizeof(path));
+    if (resolved != 0) {
+        return resolved;
     }
     /* 内核要**读**用户缓冲，所以 need_write = 0 */
     if (!paging_user_range_ok(buffer, length, 0)) {
@@ -168,9 +187,10 @@ static int handle_fwrite(uint32_t user_path, uint32_t buffer, uint32_t length)
 static int handle_delete(uint32_t user_path)
 {
     char path[FS_PATH_MAX];
+    int resolved = copy_user_path(user_path, path, sizeof(path));
 
-    if (!copy_user_string(user_path, path, sizeof(path))) {
-        return SYS_ERR_FAULT;
+    if (resolved != 0) {
+        return resolved;
     }
     return fs_delete(path);
 }
@@ -181,12 +201,15 @@ static int handle_rename(uint32_t user_old_path, uint32_t user_new_path)
 {
     char old_path[FS_PATH_MAX];
     char new_path[FS_PATH_MAX];
+    int resolved;
 
-    if (!copy_user_string(user_old_path, old_path, sizeof(old_path))) {
-        return SYS_ERR_FAULT;
+    resolved = copy_user_path(user_old_path, old_path, sizeof(old_path));
+    if (resolved != 0) {
+        return resolved;
     }
-    if (!copy_user_string(user_new_path, new_path, sizeof(new_path))) {
-        return SYS_ERR_FAULT;
+    resolved = copy_user_path(user_new_path, new_path, sizeof(new_path));
+    if (resolved != 0) {
+        return resolved;
     }
     return fs_rename(old_path, new_path);
 }
@@ -204,14 +227,15 @@ static int handle_write(uint32_t buffer, uint32_t length)
         if (!paging_user_range_ok(buffer, length, 0)) {
             return SYS_ERR_FAULT;
         }
-        for (int spins = 0; spins < 10000; spins++) {
+        for (;;) {
             int written = pipe_write(pipe_out, (const void *)(uintptr_t)buffer, length);
             if (written != 0) {
                 return written;          /* >0 写完；-1 = 没有读者 */
             }
-            proc_yield();                /* 管道满：让出 CPU 等读端 */
+            if (!pipe_wait_writable(pipe_out, 1000)) {
+                return 0;                /* 超时兜底 */
+            }
         }
-        return 0;
     }
 
     const char *text = (const char *)(uintptr_t)buffer;
@@ -248,6 +272,80 @@ static int handle_time(void)
 static int handle_ticks(void)
 {
     return (int)time_ticks();
+}
+
+/* 阶段 28a：stat/fstat/dup/dup2/fcntl/getdents/chdir/getcwd */
+static int handle_stat(uint32_t user_path, uint32_t user_buf)
+{
+    char path[FS_PATH_MAX];
+    sys_stat_t stat;
+    int result;
+
+    if (!paging_user_range_ok(user_buf, sizeof(stat), 1)) {
+        return SYS_ERR_FAULT;
+    }
+    result = copy_user_path(user_path, path, sizeof(path));
+    if (result != 0) {
+        return result;
+    }
+    result = proc_stat_path(path, &stat);
+    if (result == 0) {
+        memcpy((void *)(uintptr_t)user_buf, &stat, sizeof(stat));
+    }
+    return result;
+}
+
+static int handle_fstat(uint32_t fd, uint32_t user_buf)
+{
+    sys_stat_t stat;
+    int result;
+    int fileno = (int)fd;
+
+    if (!paging_user_range_ok(user_buf, sizeof(stat), 1)) {
+        return SYS_ERR_FAULT;
+    }
+    result = proc_fstat_fd(fileno, &stat);
+    if (result == 0) {
+        memcpy((void *)(uintptr_t)user_buf, &stat, sizeof(stat));
+    }
+    return result;
+}
+
+static int handle_getdents(uint32_t fd, uint32_t user_buf, uint32_t count)
+{
+    uint32_t bytes;
+
+    if (count > 32) {
+        return SYS_ERR_INVAL;
+    }
+    bytes = count * (uint32_t)sizeof(sys_dirent_t);
+    if (bytes > 0 && !paging_user_range_ok(user_buf, bytes, 1)) {
+        return SYS_ERR_FAULT;
+    }
+    return proc_fd_getdents((int)fd, (void *)(uintptr_t)user_buf, (int)count);
+}
+
+static int handle_chdir(uint32_t user_path)
+{
+    char raw[FS_PATH_MAX];
+
+    if (!copy_user_string(user_path, raw, sizeof(raw))) {
+        return SYS_ERR_FAULT;
+    }
+    return proc_chdir(raw);
+}
+
+static int handle_getcwd(uint32_t user_buf, uint32_t size)
+{
+    uint32_t capacity = (size > FS_PATH_MAX) ? FS_PATH_MAX : size;
+
+    if (capacity == 0) {
+        return SYS_ERR_INVAL;
+    }
+    if (!paging_user_range_ok(user_buf, capacity, 1)) {
+        return SYS_ERR_FAULT;
+    }
+    return proc_getcwd((char *)(uintptr_t)user_buf, capacity);
 }
 
 /* isr_dispatch() 调到这里时，栈帧属于“用户态进来的中断”，
@@ -320,6 +418,31 @@ static int syscall_dispatch(registers_t *regs)
         break;
     case SYS_MPROTECT:
         regs->eax = (uint32_t)proc_mprotect(regs->ebx, regs->ecx, regs->edx);
+        break;
+    case SYS_STAT:
+        regs->eax = (uint32_t)handle_stat(regs->ebx, regs->ecx);
+        break;
+    case SYS_FSTAT:
+        regs->eax = (uint32_t)handle_fstat(regs->ebx, regs->ecx);
+        break;
+    case SYS_DUP:
+        regs->eax = (uint32_t)proc_fd_dup((int)regs->ebx);
+        break;
+    case SYS_DUP2:
+        regs->eax = (uint32_t)proc_fd_dup2((int)regs->ebx, (int)regs->ecx);
+        break;
+    case SYS_FCNTL:
+        regs->eax = (uint32_t)proc_fd_fcntl((int)regs->ebx, (int)regs->ecx,
+                                            regs->edx);
+        break;
+    case SYS_GETDENTS:
+        regs->eax = (uint32_t)handle_getdents(regs->ebx, regs->ecx, regs->edx);
+        break;
+    case SYS_CHDIR:
+        regs->eax = (uint32_t)handle_chdir(regs->ebx);
+        break;
+    case SYS_GETCWD:
+        regs->eax = (uint32_t)handle_getcwd(regs->ebx, regs->ecx);
         break;
     default:
         regs->eax = (uint32_t)SYS_ERR_INVALID;

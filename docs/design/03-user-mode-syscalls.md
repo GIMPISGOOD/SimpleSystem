@@ -51,12 +51,26 @@ program exited with status 0
 | `SYS_MMAP` | 17 | 期望地址（0 = 自动） | 长度 | prot（esi=flags） | 映射起的页地址，或负错误码 |
 | `SYS_MUNMAP` | 18 | 地址 | 长度 | — | 0，或负错误码 |
 | `SYS_MPROTECT` | 19 | 地址 | 长度 | prot | 0，或负错误码 |
+| `SYS_STAT` | 20 | 路径 | 输出 `sys_stat_t` | — | 0，或负错误码 |
+| `SYS_FSTAT` | 21 | fd | 输出 `sys_stat_t` | — | 0，或负错误码 |
+| `SYS_DUP` | 22 | fd | — | — | 新 fd，或负错误码 |
+| `SYS_DUP2` | 23 | 旧 fd | 新 fd | — | 新 fd，或负错误码 |
+| `SYS_FCNTL` | 24 | fd | 命令 | 参数 | 命令相关（失败为负错误码） |
+| `SYS_GETDENTS` | 25 | 目录 fd | 输出数组 | 最大条目数 | 读到的条目数（0 = 结束） |
+| `SYS_CHDIR` | 26 | 路径 | — | — | 0，或负错误码 |
+| `SYS_GETCWD` | 27 | 缓冲区 | 大小 | — | 0，或负错误码；缓冲里是 NUL 结尾路径 |
 
 `SYS_OPEN` 的 flags 是位组合：`SYS_O_RDONLY/WRONLY/RDWR`（低 2 位模式）、
-`SYS_O_CREAT=4`、`SYS_O_TRUNC=8`、`SYS_O_APPEND=16`；旧程序用的裸 `1` 特判成
-WRONLY|CREAT|TRUNC。错误码分段：系统调用自身 -201（未知调用）、-202（用户地址非法）、
--203（fd 无效）、-501（mmap/munmap/mprotect 参数或区间非法）、FS -101..-111、进程
--301..-304（-302 也用于分配失败/ENOMEM）、加载 -401。阶段 26 起用户侧 `errno` 是
+`SYS_O_CREAT=4`、`SYS_O_TRUNC=8`、`SYS_O_APPEND=16`、`SYS_O_DIRECTORY=32`（阶段 28a
+起打开目录必须带它，否则打开目录返回 `FS_ERR_IS_DIR`）；旧程序用的裸 `1` 特判成
+WRONLY|CREAT|TRUNC。`SYS_FCNTL` 的命令是 `SYS_F_GETFD/SETFD/GETFL/SETFL`
+（`SYS_FD_CLOEXEC=1` 存在 per-fd 标志位里；`GETFL` 返回 access + append 位）。
+`SYS_GETDENTS` 的输出元素是 `sys_dirent_t`（`name[256]/size/attr`），一次最多
+32 条，目录偏移保存在共享文件对象的 `dir_index` 里。
+错误码分段：系统调用自身 -201（未知调用/非法参数）、-202（用户地址非法）、
+-203（打开时 fd 表满）、-501（mmap/munmap/mprotect/目录参数非法）、FS -101..-111、进程
+-301..-304（-302 也用于分配失败/ENOMEM，-304 是坏 fd/无此 fd，dup/dup2/fcntl/
+getdents/read 等在阶段 28a 起多用它）、加载 -401。阶段 26 起用户侧 `errno` 是
 标准正数（`userlib/errno.h`），系统调用内联包装在失败时经 `errno_set_kernel()` 把
 负码转一次，见 [10-userlib.md](10-userlib.md)；直接看原始返回值的程序仍可按 `< 0` 判断。
 内核不会直接相信用户指针：缓冲区那段必须逐页合法（阶段 27 起是程序自己的
@@ -79,8 +93,9 @@ sys_exit(0);
 2. 入口签名是 `void program_entry(void)`，并且**不能 return**：用户栈上没有返回
    地址，`ret` 只会跳到垃圾地址。结束程序只能调用 `sys_exit()`；
 3. 系统调用有 exit/write/open/read/close/brk/fwrite/pwrite/pipe/read_in/seek/
-   delete/rename/time/ticks/mmap/munmap/mprotect；用户侧 libc 在 `userlib/`
-   （阶段 25 补全、阶段 27 加 mmap，见 10-userlib.md）；
+   delete/rename/time/ticks/mmap/munmap/mprotect/stat/fstat/dup/dup2/fcntl/
+   getdents/chdir/getcwd；用户侧 libc 在 `userlib/`（阶段 25 补全、阶段 27 加 mmap、
+   阶段 28a 加 stat/fd/目录/cwd，见 10-userlib.md）；
 4. `.bss` 由 PE 的 `VirtualSize > SizeOfRawData` 表达，内核加载时补零。
 
 ## 用户态出错会怎样

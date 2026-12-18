@@ -16,6 +16,11 @@ int  pipe_write(int id, const void *data, uint32_t length);
 int  pipe_read(int id, void *buffer, uint32_t length);
 int  pipe_available(int id);
 
+/* 阶段 28：统一等待队列。读端没数据/写端满时调用，返回 1 = 被唤醒，
+ * 0 = 超时；调用者醒来后必须重新读写判断。 */
+int  pipe_wait_readable(int id, uint32_t timeout_ticks);
+int  pipe_wait_writable(int id, uint32_t timeout_ticks);
+
 /* 初始化 + 自检；返回 0 = 全部断言通过（启动自检会打印这一行） */
 int  pipe_init(void);
 

@@ -268,6 +268,39 @@ VT100/备用屏、PS/2 鼠标与全屏程序的终端增强可作为阶段 34 �
   cwd、stat/chmod/chown、权限拒绝、元数据持久化与 fsck 修复测试；模拟外部
   工具删除/改名文件后 fsck 能报孤儿/缺失，文件流用例仍兼容。
 
+#### 阶段 28a 实现结果（2026-12-18）
+
+- 文件对象：`kernel/include/file.h` + `kernel/proc/file.c`，低池页框承载的
+  `file_obj_t`（普通文件/目录共用，记录读写方向、append、偏移、大小、flags、
+  `dir_index`、路径），引用计数；`proc_file_t` 从内嵌路径/偏移缩成
+  `{file_obj_t *obj; uint32_t flags;}`，`PROC_MAX_FDS` 4 → 16，`.bss` 余量回到
+  约 31 KiB。管道仍走独立管道表，不改成文件对象。
+- 系统调用 20–27：`SYS_STAT/FSTAT/DUP/DUP2/FCNTL/GETDENTS/CHDIR/GETCWD`；
+  `SYS_O_DIRECTORY=32`、`SYS_F_GETFD/SETFD/GETFL/SETFL`、`SYS_FD_CLOEXEC`。
+  dup/dup2 共享文件对象偏移；坏 fd 统一返回 `PROC_ERR_NO_FD(-304)`（历史
+  `read/write` 的越界/未打开语义保持不变）。
+- 目录与 cwd：`kernel/proc/proc_dir.c` 做词法路径归一化（合并 `//`、消掉 `.`/`..`），
+  cwd 用低池一页承载（NULL = `/`）；`open` 支持 `O_DIRECTORY`、`getdents` 逐批
+  返回条目、`stat/fstat` 按 FAT 属性映射到 mode（只读文件 0444、普通文件 0644、
+  只读目录 0555、可写目录 0755）。子进程从 shell 继承 cwd
+  （`proc_spawn(..., cwd, ...)`，`shell_proc.c` 传 `shell_current_dir`）。
+- 等待队列：`kernel/include/wait.h`，实现在 `proc.c`（`waitq_init/wake_all/
+  wake_one/sleep`），进程新增 `waiting/wait_ticks/wait_timedout`；管道读写改用
+  等待队列（带 1000 拍超时兜底），`proc_tick` 扫描超时，旧轮询保留为兜底。
+- userlib：`userlib/sys/stat.h` + `userlib/stat.c`（`stat/fstat` 包装），
+  新 fd/目录/路径调用经 `kernel/include/syscall.h` 的包装接入；errno 正负转换沿用。
+- 测试：新增 `programs/fdtest.c`（dup 共享偏移、stat/fcntl/append、目录遍历、
+  cwd/相对路径、错误路径），6 个 smoke tag（`fdtest_dup/stat/dir/cwd/errors/pass`）
+  与 `cwd_inherit`（`cd a/b` 后 `run wc.exe inside.txt`）；矩阵 187 → 194 项，
+  `-Fast` 175 → 182，主机单测仍 277 条。
+- 验证：`mingw32-make -j8` 零警告；按用户要求阶段内只跑受影响用例，FAT32 与
+  FAT16 的目标子集全过；全量 194 项留到大阶段收尾。
+- 踩坑：(1) userlib 的 `.c` 编译没有 `-Iuserlib`，`userlib/stat.c` 写
+  `<sys/stat.h>` 会落到 MinGW 系统头，`stat` 被改名成 `_stat64i32` 导致链接
+  未定义；要写 `"sys/stat.h"`；(2) 根目录不是 FAT 目录项，`fs_stat("/")` 返回
+  NOT_FOUND，`open("/", O_DIRECTORY)` 要单独按目录处理（`stat`/`chdir` 已有特判）；
+  (3) 只加新系统调用时别忘了 `userlib` 的 `.d` 依赖（阶段 26 坑）和 `-Only` 精确 tag。
+
 ### 阶段 29 — fork/exec/wait 与环境变量
 
 - 内核侧：`fork`（基于阶段 27 的 COW）、`execve`（仍加载 PE32，支持参数和

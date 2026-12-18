@@ -56,9 +56,10 @@ quote them) and are case insensitive:
 The programs are PE32 images linked at 0x400000, built from
 programs/: hello.exe prints, more.exe reads this file, grep.exe and
 wc.exe stream stdin, ed.exe edits text files, libctest.exe checks the C library,
-mmaptest.exe exercises mmap/COW and large malloc, and crash/fault/guard/spin
-deliberately misbehave. In every case only the program dies, the kernel keeps
-running.
+mmaptest.exe exercises mmap/COW and large malloc, fdtest.exe exercises fd
+dup/fcntl, stat, directory listing and the current directory, and
+crash/fault/guard/spin deliberately misbehave. In every case only the program
+dies, the kernel keeps running.
 
 Programs link a small C library in userlib/: string, ctype, stdlib
 (malloc/calloc/realloc, rand, atexit, getenv, system), stdio (FILE,

@@ -82,14 +82,16 @@ int shell_run_program(const char *command, int argc, char **argv, int start)
         }
 
         int left_pid = proc_spawn_piped(path, bar - start, &argv[start],
-                                        PROC_FOREGROUND_TICKS, -1, pipe_id, &load_error);
+                                        PROC_FOREGROUND_TICKS, shell_current_dir,
+                                        -1, pipe_id, &load_error);
         if (left_pid < 0) {
             report_spawn_error(command, argv[start], left_pid, load_error);
             pipe_release_reader(pipe_id);       /* 写端已被 spawn 还回来 */
             return 1;
         }
         int right_pid = proc_spawn_piped(right, argc - bar - 1, &argv[bar + 1],
-                                         PROC_FOREGROUND_TICKS, pipe_id, -1, &load_error);
+                                         PROC_FOREGROUND_TICKS, shell_current_dir,
+                                         pipe_id, -1, &load_error);
         if (right_pid < 0) {
             report_spawn_error(command, argv[bar + 1], right_pid, load_error);
             proc_kill(left_pid);
@@ -107,7 +109,8 @@ int shell_run_program(const char *command, int argc, char **argv, int start)
 
     /* 前台：spawn 之后 pid 0 阻塞在这个调用里，CPU 交给子进程 */
     /* argv[start] 就是程序名，后面原样传给程序（run hello.exe a b） */
-    int result = proc_run_file(path, argc - start, &argv[start], &status, &load_error);
+    int result = proc_run_file(path, argc - start, &argv[start], shell_current_dir,
+                               &status, &load_error);
     if (result != 0) {
         report_spawn_error(command, argv[start], result, load_error);
         return 1;
@@ -148,7 +151,7 @@ int cmd_spawn(int argc, char **argv)
     }
 
     /* 后台：预算 0 = 不限。它和 shell 一起被轮转，靠 kill 收掉。 */
-    int pid = proc_spawn(path, argc - 1, &argv[1], 0, &load_error);
+    int pid = proc_spawn(path, argc - 1, &argv[1], 0, shell_current_dir, &load_error);
     if (pid < 0) {
         report_spawn_error("spawn", argv[1], pid, load_error);
         return 1;

@@ -6,11 +6,13 @@
 
 `tools\smoke_test.ps1` 无头启动 QEMU，通过 monitor 的 `sendkey` 真实敲入命令，
 然后直接读字符网格镜像（内核 `.bss` 符号 `g_display_mirror`，地址从
-`build/layout.json` 读取）校验屏幕文字（不依赖截图）。当前全量矩阵 **187 项**
-（阶段 27 新增 `mmaptest_*` 5 项；全量只在大阶段收尾跑）：
+`build/layout.json` 读取）校验屏幕文字（不依赖截图）。当前全量矩阵 **194 项**
+（阶段 27 新增 `mmaptest_*` 5 项，阶段 28a 新增 `fdtest_*` 6 项与 `cwd_inherit`；
+全量只在大阶段收尾跑）：
 文件系统读写、只读属性、目录增删、长文件名、ring 3 与系统调用、两种 `#PF`、
 CPU 预算终止、页表自检、进程表与后台程序、程序读文件、字形切换、`cd`/`pwd`/`df`、
-`help <cmd>`、`ls`/`cat` 分页、大文件、255 字符名、满盘、匿名 `mmap`/COW 用户测试。
+`help <cmd>`、`ls`/`cat` 分页、大文件、255 字符名、满盘、匿名 `mmap`/COW 用户测试、
+dup/fd 标志/目录遍历/cwd 继承。
 
 （VBE 像素模式成为默认后，脚本改为读内核字符网格镜像；不再写死 `0x83000` 这类
 地址。`pmemsave 0xb8000` 在图形模式下读回全 0，见 [11-display.md](11-display.md)。）

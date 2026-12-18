@@ -40,6 +40,14 @@
 #define SYS_MMAP   17      /* mmap(addr, length, prot, flags)：匿名映射，返回地址 */
 #define SYS_MUNMAP 18      /* munmap(addr, length)：解除匿名映射 */
 #define SYS_MPROTECT 19    /* mprotect(addr, length, prot)：改匿名映射权限 */
+#define SYS_STAT   20      /* stat(path, buf)：文件元数据 */
+#define SYS_FSTAT  21      /* fstat(fd, buf)：fd 的元数据 */
+#define SYS_DUP    22      /* dup(fd)：复制 fd（共享文件对象） */
+#define SYS_DUP2   23      /* dup2(oldfd, newfd)：复制到指定 fd */
+#define SYS_FCNTL  24      /* fcntl(fd, cmd, arg) */
+#define SYS_GETDENTS 25    /* getdents(fd, buf, count)：目录 fd 读条目 */
+#define SYS_CHDIR  26      /* chdir(path)：切换当前目录 */
+#define SYS_GETCWD 27      /* getcwd(buf, size)：读当前目录 */
 
 /* ---- SYS_MMAP 的 prot / flags（阶段 27；值尽量跟 Linux 一致，方便用户程序）---- */
 #define SYS_PROT_NONE   0u
@@ -65,6 +73,31 @@
 #define SYS_O_CREAT    4u
 #define SYS_O_TRUNC    8u
 #define SYS_O_APPEND   16u
+#define SYS_O_DIRECTORY 32u  /* 打开目录（不开目录时打开目录返回 FS_ERR_IS_DIR） */
+
+/* ---- fcntl 命令与 fd 标志（阶段 28a）---- */
+#define SYS_F_GETFD    1
+#define SYS_F_SETFD    2
+#define SYS_F_GETFL    3
+#define SYS_F_SETFL    4
+#define SYS_FD_CLOEXEC 1u
+
+/* ---- stat 结构（阶段 28；userlib/sys/stat.h 有同布局的 struct stat）---- */
+typedef struct {
+    uint32_t st_size;
+    uint32_t st_mode;
+    uint32_t st_uid;
+    uint32_t st_gid;
+    uint32_t st_mtime;
+    uint32_t st_pad;
+} sys_stat_t;
+
+/* ---- 目录项（阶段 28a；userlib/sys/dirent.h 有同布局包装）---- */
+typedef struct {
+    char     name[256];
+    uint32_t size;
+    uint32_t attr;
+} sys_dirent_t;
 
 /* ---- 错误码 ---- */
 #define SYS_ERR_INVALID -201   /* 不认识的调用号 */
@@ -337,6 +370,118 @@ static inline int sys_mprotect(void *address, uint32_t length, uint32_t prot)
                          : "=a"(result)
                          : "a"(SYS_MPROTECT), "b"(address),
                            "c"(length), "d"(prot)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_stat(const char *path, void *buffer)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_STAT), "b"(path), "c"(buffer)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_fstat(int fd, void *buffer)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_FSTAT), "b"(fd), "c"(buffer)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_dup(int fd)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_DUP), "b"(fd)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_dup2(int oldfd, int newfd)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_DUP2), "b"(oldfd), "c"(newfd)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_fcntl(int fd, int command, uint32_t argument)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_FCNTL), "b"(fd), "c"(command), "d"(argument)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_getdents(int fd, void *buffer, uint32_t count)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_GETDENTS), "b"(fd), "c"(buffer), "d"(count)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_chdir(const char *path)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_CHDIR), "b"(path)
+                         : "memory");
+    if (result < 0) {
+        errno_set_kernel(result);
+    }
+    return result;
+}
+
+static inline int sys_getcwd(char *buffer, uint32_t size)
+{
+    int result;
+
+    __asm__ __volatile__("int $0x80"
+                         : "=a"(result)
+                         : "a"(SYS_GETCWD), "b"(buffer), "c"(size)
                          : "memory");
     if (result < 0) {
         errno_set_kernel(result);
